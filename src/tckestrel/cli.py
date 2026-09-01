@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 
 from pathlib import Path
 
@@ -235,10 +236,16 @@ def _cmd_submit(
     dry_run: bool,
     pool: str | None,
     schedd: str | None,
+    accounting_group: str | None,
 ) -> int:
     do_submit = not dry_run
     try:
         config = load_config(config_path)
+        if accounting_group:
+            config = replace(
+                config,
+                auth=replace(config.auth, accounting_group=accounting_group),
+            )
         jobs = submit_plan(
             config,
             job_id=job_id,
@@ -413,6 +420,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write job.sub without contacting the schedd",
     )
+    submit.add_argument(
+        "--accounting-group",
+        dest="accounting_group",
+        help="Condor accounting_group / +AccountingGroup; default YAML auth.accounting_group",
+    )
     sub.add_parser(
         "jobs",
         parents=[config, condor],
@@ -453,6 +465,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.dry_run,
             args.pool,
             args.schedd,
+            args.accounting_group,
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config, args.pool, args.schedd)

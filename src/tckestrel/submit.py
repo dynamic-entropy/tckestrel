@@ -52,6 +52,17 @@ def packaged_wrapper() -> Path:
     return Path(__file__).resolve().parent / WRAPPER_NAME
 
 
+def _job_proxy(config: Config) -> Path | None:
+    if config.auth.proxy is None:
+        return None
+    path = proxy_path()
+    if path is None:
+        raise SubmitError(
+            "auth.proxy is set but X509_USER_PROXY is unset or not a file"
+        )
+    return path
+
+
 def install_wrapper(job_dir: Path) -> Path:
     dest = job_dir / WRAPPER_NAME
     dest.write_bytes(packaged_wrapper().read_bytes())
@@ -73,7 +84,7 @@ def make_spec(
         source=rendered.source,
         run_id=rendered.run_id,
         job_id=rendered.job_id,
-        proxy=proxy_path(),
+        proxy=_job_proxy(config),
         required_os=config.payload.required_os,
         request_cpus=config.submit.request_cpus,
         request_memory_mb=config.submit.request_memory_mb,
@@ -86,6 +97,7 @@ def make_spec(
         payload=payload.resolve(),
         cmssw=config.payload.cmssw,
         keep_claim_idle_s=config.submit.keep_claim_idle_s,
+        accounting_group=config.auth.accounting_group,
     )
 
 

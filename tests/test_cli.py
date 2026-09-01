@@ -164,6 +164,61 @@ def test_submit_cli_dry_run_writes_sub(
     assert "+DESIRED_Sites" in text
     assert '"T1_US_FNAL"' in text
     assert "run job.json" in text
+    assert "accounting_group" not in text
+
+
+def test_submit_cli_accounting_group_override(
+    tmp_path: Path, fixtures_dir: Path, capsys: object, monkeypatch: object
+) -> None:
+    backend = MappingBackend(
+        {
+            "/store/mc/PREMIX/cern-fnal.root": (
+                "root://eoscms.cern.ch:1094//eos/cms/store/mc/PREMIX/cern-fnal.root"
+            )
+        }
+    )
+    binary = tmp_path / "xrdhover"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
+    monkeypatch.setattr(
+        "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
+    )
+    monkeypatch.setattr(
+        "tckestrel.submit.ensure_payload",
+        lambda config, arch: Payload(
+            path=binary, version="0.2.0", arch=arch, fetched=False
+        ),
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="acct",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        auth={"accounting_group": "group_CMS.yaml"},
+    )
+    out = tmp_path / "submitted"
+    code = main(
+        [
+            "submit",
+            "--config",
+            str(yaml_path),
+            "--out",
+            str(out),
+            "--job-id",
+            "cli.acct.0",
+            "--dry-run",
+            "--accounting-group",
+            "group_CMS.cli",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    text = (out / "job.sub").read_text(encoding="utf-8")
+    assert "accounting_group" in text
+    assert "group_CMS.cli" in text
+    assert "group_CMS.yaml" not in text
 
 
 def test_submit_cli_queues_with_mock(

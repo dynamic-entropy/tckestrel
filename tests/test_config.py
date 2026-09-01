@@ -27,7 +27,8 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.plan.target_rate_sum_gbps is None
     assert config.loop.max_idle_jobs_per_cell == 4
     assert config.loop.rate_deadband_frac == 0.05
-    assert config.submit.proxy_min_ttl_s is None
+    assert config.auth.accounting_group is None
+    assert config.auth.proxy is None
 
 
 def test_xrdhover_expands_home(tmp_path: Path, fixtures_dir: Path, monkeypatch: object) -> None:
@@ -108,6 +109,58 @@ def test_missing_required_field(tmp_path: Path, fixtures_dir: Path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="pushgateway_url"):
+        load_config(path)
+
+
+def test_load_accounting_group(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={"accounting_group": "group_CMS.analysis"},
+    )
+    config = load_config(yaml_path)
+    assert config.auth.accounting_group == "group_CMS.analysis"
+    assert config.auth.proxy is None
+
+
+def test_load_auth_proxy(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={"proxy": {"min_ttl_s": 25200}},
+    )
+    config = load_config(yaml_path)
+    assert config.auth.proxy is not None
+    assert config.auth.proxy.min_ttl_s == 25200
+
+
+def test_rejects_submit_accounting_group(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"accounting_group": "group_CMS.analysis"},
+    )
+    with pytest.raises(ConfigError, match="auth.accounting_group"):
+        load_config(path)
+
+
+def test_rejects_submit_proxy_min_ttl(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"proxy_min_ttl_s": 25200},
+    )
+    with pytest.raises(ConfigError, match="auth.proxy.min_ttl_s"):
+        load_config(path)
+
+
+def test_auth_proxy_requires_min_ttl_s(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={"proxy": {}},
+    )
+    with pytest.raises(ConfigError, match="auth.proxy.min_ttl_s"):
         load_config(path)
 
 

@@ -17,6 +17,7 @@ def dump_controller(
     plan: dict | None = None,
     payload: dict | None = None,
     submit: dict | None = None,
+    auth: dict | None = None,
     loop: dict | None = None,
 ) -> Path:
     body: dict = {
@@ -38,6 +39,8 @@ def dump_controller(
         body["site_map"] = str(site_map)
     if payload:
         body["payload"] = payload
+    if auth:
+        body["auth"] = auth
     if loop:
         body["loop"] = loop
     path.write_text(yaml.safe_dump(body), encoding="utf-8")

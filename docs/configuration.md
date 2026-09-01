@@ -4,7 +4,7 @@ tckestrel reads one nested YAML file (`--config`). Keys live under the CLI comma
 
 Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to this file, then the current working directory. `$HOME` and `~` are expanded.
 
-`plan` and `submit` are required sections. `payload` and `loop` are optional (defaults apply). The live file is edited on the CMS Connect schedd (`cmscon`); a local `examples/controller.yaml` is not used on submit.
+`plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional (defaults apply). The live file is edited on the CMS Connect schedd (`cmscon`); a local `examples/controller.yaml` is not used on submit.
 
 ```yaml
 campaign_id: premix-2026-08-29
@@ -30,7 +30,13 @@ submit:
   request_cpus: 1
   request_memory_mb: 1024
   request_disk_mb: 1024
-  proxy_min_ttl_s: 25200
+  keep_claim_idle_s: 600
+
+auth:
+  accounting_group: group_CMS.<your-group>
+  # Omit `proxy` for IDTOKENS-only submit (no x509userproxy in the JDL).
+  # proxy:
+  #   min_ttl_s: 25200
 
 loop:
   max_idle_jobs_per_cell: 4
@@ -101,7 +107,18 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | `request_memory_mb` | no | `2048` | Condor `request_memory`. |
 | `request_disk_mb` | no | `2048` | Condor `request_disk`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
-| `proxy_min_ttl_s` | no | unset | Loaded; not checked yet. Intended remaining proxy TTL at Execute (≥ duration + 300s). |
+
+## `auth`
+
+Optional. Omit the whole section if you have no accounting group and the job should not carry an x509 proxy. Condor **client** auth (IDTOKENS vs x509) is still the process environment (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, token files). This section is the **job** credential and accounting ClassAds.
+
+| Key | Required | Default | What it does |
+|---|---|---|---|
+| `accounting_group` | no | unset | Written as `accounting_group` and `+AccountingGroup`. Use the group the schedd maps you into (SI / JWT docs). Override with `--accounting-group` on `submit`. |
+| `proxy` | no | omitted | Mapping. If present, the JDL sets `use_x509userproxy` / `x509userproxy` from `X509_USER_PROXY` (must be a file). If omitted, those JDL lines are not written even if a proxy is in the environment. |
+| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining proxy TTL intended at Execute (≥ duration + 300s). Loaded; not checked yet. |
+
+`submit.accounting_group` and `submit.proxy_min_ttl_s` are rejected.
 
 ## `loop`
 

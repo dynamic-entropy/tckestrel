@@ -75,6 +75,7 @@ tckestrel COMMAND -c/--config YAML
 | `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is Pushgateway `replica`, not a Grafana dimension |
 | `--site-map` | resolve, render, submit | If the sidecar has no `rse` column. Else YAML `site_map:` or `filelists_dir/site_map.csv` |
 | `--pool` / `--schedd` | submit, jobs, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
+| `--accounting-group` | submit | Override YAML `auth.accounting_group` (`accounting_group` / `+AccountingGroup` in the JDL) |
 | `--arch` | payload | Default `linux-amd64` (el9) |
 
 ```sh
@@ -113,7 +114,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
 | `log` | `{filelists_dir}/.tckestrel/condor.log` (campaign event log) |
 | `job_machine_attrs` | `GLIDEIN_CMSSite` (copied onto the job as `MachineAttrGLIDEIN_CMSSite0`) |
-| `x509userproxy` | `$ENV(X509_USER_PROXY)` when that file exists |
+| `x509userproxy` | path of `X509_USER_PROXY` only if YAML `auth.proxy` is set and that file exists |
 | `request_cpus` | `submit.request_cpus` (default `1`) |
 | `request_memory` | `submit.request_memory_mb` (default `2048`) |
 | `request_disk` | `submit.request_disk_mb` (default `2048`) |

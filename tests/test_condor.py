@@ -1,5 +1,8 @@
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
+from helpers import dump_controller
 from tckestrel.cache import PrefixCache
 from tckestrel.condor import (
     RecordingCondor,
@@ -12,7 +15,7 @@ from tckestrel.condor import (
 from tckestrel.config import DEFAULT_CMSSW, load_config
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
-from tckestrel.submit import submit_cell, submit_plan
+from tckestrel.submit import SubmitError, submit_cell, submit_plan
 
 CERN_LFN = "/store/mc/PREMIX/cern-fnal.root"
 CERN_PFN = "root://eoscms.cern.ch:1094//eos/cms/store/mc/PREMIX/cern-fnal.root"
@@ -74,7 +77,8 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["error"] == "logs/$(Cluster).$(Process).err"
     assert items["log"] == "logs/$(Cluster).$(Process).log"
     assert items["job_machine_attrs"] == "GLIDEIN_CMSSite"
-    assert items["x509userproxy"] == "$ENV(X509_USER_PROXY)"
+    assert "x509userproxy" not in items
+    assert "use_x509userproxy" not in items
     assert items["+DESIRED_Sites"] == '"T1_US_FNAL"'
     assert items["+REQUIRED_OS"] == '"rhel9"'
     assert items["+TckestrelCampaign"] == '"test-6cell"'
@@ -82,11 +86,11 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["+TckestrelDest"] == '"T1_US_FNAL"'
     assert items["+TckestrelRunId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL"'
     assert items["+TckestrelJobId"] == '"job.0"'
-    assert items["use_x509userproxy"] == "true"
     assert items["request_cpus"] == "1"
     assert items["request_memory"] == "2048MB"
     assert items["request_disk"] == "2048MB"
     assert items["keep_claim_idle"] == "600"
+    assert "accounting_group" not in items
     assert text.endswith("queue\n")
     assert "transfer_executable" in text and "= true" in text
     assert "arguments" in text and f"-C {DEFAULT_CMSSW}" in text
@@ -106,7 +110,25 @@ def test_submit_text_includes_proxy(tmp_path: Path) -> None:
         job_id="1",
         proxy=proxy,
     )
-    assert submit_items(spec)["x509userproxy"] == "$ENV(X509_USER_PROXY)"
+    items = submit_items(spec)
+    assert items["use_x509userproxy"] == "true"
+    assert items["x509userproxy"] == str(proxy)
+
+
+def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
+    spec = SubmitSpec(
+        executable=tmp_path / "xrdhover",
+        job_dir=tmp_path / "job",
+        dest="T1_US_FNAL",
+        campaign_id="c",
+        source="S",
+        run_id="c/S__T1_US_FNAL",
+        job_id="1",
+        accounting_group="group_CMS.analysis",
+    )
+    items = submit_items(spec)
+    assert items["accounting_group"] == "group_CMS.analysis"
+    assert items["+AccountingGroup"] == '"group_CMS.analysis"'
 
 
 def test_condor_argv_remote_pool() -> None:
@@ -180,6 +202,110 @@ def test_submit_cell_dry_run_writes_sub(
     assert "request_memory" in text
     assert "keep_claim_idle" in text
     assert "600" in text
+
+
+def test_submit_cell_honors_keep_claim_idle_s(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    config = load_config(fixtures_dir / "controller.yaml")
+    config = replace(
+        config, submit=replace(config.submit, keep_claim_idle_s=0)
+    )
+    result = submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="idle.0",
+        out_dir=tmp_path / "job",
+        backend=MappingBackend({CERN_LFN: CERN_PFN}),
+        cache=PrefixCache(tmp_path / "cache.json"),
+        payload=_payload(tmp_path),
+        submit=False,
+    )
+    assert result.spec.keep_claim_idle_s == 0
+    assert submit_items(result.spec)["keep_claim_idle"] == "0"
+
+
+def test_submit_cell_omits_proxy_without_auth_proxy(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: object
+) -> None:
+    proxy = tmp_path / "x509up"
+    proxy.write_text("proxy", encoding="utf-8")
+    monkeypatch.setenv("X509_USER_PROXY", str(proxy))
+    config = load_config(fixtures_dir / "controller.yaml")
+    result = submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="noproxy.0",
+        out_dir=tmp_path / "job",
+        backend=MappingBackend({CERN_LFN: CERN_PFN}),
+        cache=PrefixCache(tmp_path / "cache.json"),
+        payload=_payload(tmp_path),
+        submit=False,
+    )
+    assert result.spec.proxy is None
+    items = submit_items(result.spec)
+    assert "x509userproxy" not in items
+    assert "use_x509userproxy" not in items
+
+
+def test_submit_cell_attaches_proxy_when_auth_proxy_set(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: object
+) -> None:
+    proxy = tmp_path / "x509up"
+    proxy.write_text("proxy", encoding="utf-8")
+    monkeypatch.setenv("X509_USER_PROXY", str(proxy))
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="proxy",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        auth={"proxy": {"min_ttl_s": 25200}},
+    )
+    config = load_config(yaml_path)
+    result = submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="proxy.0",
+        out_dir=tmp_path / "job",
+        backend=MappingBackend({CERN_LFN: CERN_PFN}),
+        cache=PrefixCache(tmp_path / "cache.json"),
+        payload=_payload(tmp_path),
+        submit=False,
+    )
+    assert result.spec.proxy == proxy
+    items = submit_items(result.spec)
+    assert items["use_x509userproxy"] == "true"
+    assert items["x509userproxy"] == str(proxy)
+
+
+def test_submit_cell_errors_if_auth_proxy_missing_file(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="proxy",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        auth={"proxy": {"min_ttl_s": 25200}},
+    )
+    config = load_config(yaml_path)
+    with pytest.raises(SubmitError, match="X509_USER_PROXY"):
+        submit_cell(
+            config,
+            "T2_CH_CERN",
+            "T1_US_FNAL",
+            job_id="proxy.0",
+            out_dir=tmp_path / "job",
+            backend=MappingBackend({CERN_LFN: CERN_PFN}),
+            cache=PrefixCache(tmp_path / "cache.json"),
+            payload=_payload(tmp_path),
+            submit=False,
+        )
 
 
 def test_submit_cell_queues_via_backend(

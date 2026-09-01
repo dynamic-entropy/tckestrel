@@ -49,7 +49,19 @@ class SubmitConfig:
     condor_pool: str | None = None
     condor_schedd: str | None = None
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
-    proxy_min_ttl_s: int | None = None
+
+
+@dataclass(frozen=True)
+class ProxyConfig:
+    """Job x509 proxy transferred in the JDL. Omit ``auth.proxy`` for IDTOKENS-only submit."""
+
+    min_ttl_s: int
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    accounting_group: str | None = None
+    proxy: ProxyConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +88,7 @@ class Config:
     filelists_dir: Path | None = None
     site_map: Path | None = None
     payload: PayloadConfig = field(default_factory=PayloadConfig)
+    auth: AuthConfig = field(default_factory=AuthConfig)
     loop: LoopConfig = field(default_factory=LoopConfig)
     source_path: Path | None = None
 
@@ -149,6 +162,10 @@ def _require_frac(name: str, value: object) -> float:
 
 
 def _optional_host(value: object) -> str | None:
+    return _optional_text(value)
+
+
+def _optional_text(value: object) -> str | None:
     if value in (None, ""):
         return None
     text = str(value).strip()
@@ -200,6 +217,39 @@ def _optional_path(section: dict, key: str, config_dir: Path) -> Path | None:
     return resolve_path(str(value), config_dir)
 
 
+MOVED_SUBMIT_KEYS = {
+    "accounting_group": "auth.accounting_group",
+    "proxy_min_ttl_s": "auth.proxy.min_ttl_s",
+}
+
+
+def _reject_moved_keys(section: dict, moved: dict[str, str], section_name: str) -> None:
+    for old, new in moved.items():
+        if old in section:
+            raise ConfigError(f"{section_name}.{old} moved to {new}")
+
+
+def _load_auth(raw: dict) -> AuthConfig:
+    auth = _section(raw, "auth")
+    if "proxy_min_ttl_s" in auth:
+        raise ConfigError("auth.proxy_min_ttl_s is invalid; use auth.proxy.min_ttl_s")
+    proxy_raw = auth.get("proxy") if auth else None
+    proxy: ProxyConfig | None = None
+    if proxy_raw not in (None, ""):
+        if not isinstance(proxy_raw, dict):
+            raise ConfigError(
+                "auth.proxy must be a mapping (omit it if the job has no x509 proxy)"
+            )
+        min_ttl = _need(proxy_raw, "min_ttl_s", "auth.proxy.min_ttl_s")
+        proxy = ProxyConfig(
+            min_ttl_s=_require_int("auth.proxy.min_ttl_s", min_ttl, minimum=1)
+        )
+    return AuthConfig(
+        accounting_group=_optional_text(_opt(auth, "accounting_group")),
+        proxy=proxy,
+    )
+
+
 def _xrdhover_version(raw: object) -> str:
     text = str(raw).strip()
     if text.lower() == "latest":
@@ -229,9 +279,9 @@ def load_config(path: str | Path) -> Config:
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
     loop = _section(raw, "loop")
+    _reject_moved_keys(submit, MOVED_SUBMIT_KEYS, "submit")
     config_dir = config_path.parent
 
-    proxy_raw = _opt(submit, "proxy_min_ttl_s")
     return Config(
         campaign_id=str(campaign_id),
         matrix=resolve_path(str(matrix_raw), config_dir),
@@ -304,12 +354,8 @@ def load_config(path: str | Path) -> Config:
                 _opt(submit, "keep_claim_idle_s", DEFAULT_KEEP_CLAIM_IDLE_S),
                 minimum=0,
             ),
-            proxy_min_ttl_s=(
-                None
-                if proxy_raw in (None, "")
-                else _require_int("submit.proxy_min_ttl_s", proxy_raw, minimum=1)
-            ),
         ),
+        auth=_load_auth(raw),
         loop=LoopConfig(
             max_idle_jobs_per_cell=_require_int(
                 "loop.max_idle_jobs_per_cell",

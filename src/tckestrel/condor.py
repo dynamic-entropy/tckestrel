@@ -49,6 +49,7 @@ class SubmitSpec:
     payload: Path | None = None
     cmssw: str = DEFAULT_CMSSW
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
+    accounting_group: str | None = None
 
 
 @dataclass(frozen=True)
@@ -130,8 +131,6 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
         if spec.event_log is not None
         else f"{LOG_DIR}/$(Cluster).$(Process).log",
         "job_machine_attrs": "GLIDEIN_CMSSite",
-        "use_x509userproxy": "true",
-        "x509userproxy": "$ENV(X509_USER_PROXY)",
         "request_cpus": str(spec.request_cpus),
         "request_memory": f"{spec.request_memory_mb}MB",
         "request_disk": f"{spec.request_disk_mb}MB",
@@ -145,6 +144,12 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
         "+TckestrelJobId": ad_string(spec.job_id),
         "+DESIRED_Sites": ad_string(spec.dest),
     }
+    if spec.accounting_group:
+        items["accounting_group"] = spec.accounting_group
+        items["+AccountingGroup"] = ad_string(spec.accounting_group)
+    if spec.proxy is not None:
+        items["use_x509userproxy"] = "true"
+        items["x509userproxy"] = str(spec.proxy)
     return items
 
 
