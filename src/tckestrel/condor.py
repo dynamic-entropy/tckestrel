@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from tckestrel.config import DEFAULT_CMSSW, DEFAULT_KEEP_CLAIM_IDLE_S
+from tckestrel.config import DEFAULT_CMSSW, DEFAULT_CONDOR_ARCH, DEFAULT_KEEP_CLAIM_IDLE_S
 
 _CLUSTER_RE = re.compile(r"submitted to cluster (\d+)", re.I)
 
@@ -50,6 +50,8 @@ class SubmitSpec:
     cmssw: str = DEFAULT_CMSSW
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
     accounting_group: str | None = None
+    arch: str = DEFAULT_CONDOR_ARCH
+    opsys: str = "LINUX"
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,10 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
         "request_memory": f"{spec.request_memory_mb}MB",
         "request_disk": f"{spec.request_disk_mb}MB",
         "keep_claim_idle": str(spec.keep_claim_idle_s),
+        "requirements": (
+            f"(TARGET.Arch == {ad_string(spec.arch)})"
+            f" && (TARGET.OpSys == {ad_string(spec.opsys)})"
+        ),
         "+REQUIRED_OS": ad_string(spec.required_os),
         "+DesiredOS": "REQUIRED_OS",
         "+TckestrelCampaign": ad_string(spec.campaign_id),

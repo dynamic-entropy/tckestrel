@@ -90,6 +90,7 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["request_memory"] == "2048MB"
     assert items["request_disk"] == "2048MB"
     assert items["keep_claim_idle"] == "600"
+    assert items["requirements"] == '(TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")'
     assert "accounting_group" not in items
     assert text.endswith("queue\n")
     assert "transfer_executable" in text and "= true" in text
@@ -129,6 +130,23 @@ def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
     items = submit_items(spec)
     assert items["accounting_group"] == "group_CMS.analysis"
     assert items["+AccountingGroup"] == '"group_CMS.analysis"'
+
+
+def test_submit_text_uses_spec_arch(tmp_path: Path) -> None:
+    spec = SubmitSpec(
+        executable=tmp_path / "xrdhover",
+        job_dir=tmp_path / "job",
+        dest="T1_US_FNAL",
+        campaign_id="c",
+        source="S",
+        run_id="c/S__T1_US_FNAL",
+        job_id="1",
+        arch="aarch64",
+        opsys="LINUX",
+    )
+    assert submit_items(spec)["requirements"] == (
+        '(TARGET.Arch == "aarch64") && (TARGET.OpSys == "LINUX")'
+    )
 
 
 def test_condor_argv_remote_pool() -> None:
@@ -202,6 +220,7 @@ def test_submit_cell_dry_run_writes_sub(
     assert "request_memory" in text
     assert "keep_claim_idle" in text
     assert "600" in text
+    assert "X86_64" in text
 
 
 def test_submit_cell_honors_keep_claim_idle_s(
@@ -227,6 +246,33 @@ def test_submit_cell_honors_keep_claim_idle_s(
     assert submit_items(result.spec)["keep_claim_idle"] == "0"
 
 
+def test_submit_cell_writes_yaml_arch(
+    fixtures_dir: Path, tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="arch",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        submit={"requirements": {"arch": "X86_64"}},
+    )
+    config = load_config(yaml_path)
+    result = submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="arch.0",
+        out_dir=tmp_path / "job",
+        backend=MappingBackend({CERN_LFN: CERN_PFN}),
+        cache=PrefixCache(tmp_path / "cache.json"),
+        payload=_payload(tmp_path),
+        submit=False,
+    )
+    assert result.spec.arch == "X86_64"
+    assert 'TARGET.Arch == "X86_64"' in result.submit_file.read_text(encoding="utf-8")
+
+
 def test_submit_cell_omits_proxy_without_auth_proxy(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
@@ -249,6 +295,7 @@ def test_submit_cell_omits_proxy_without_auth_proxy(
     items = submit_items(result.spec)
     assert "x509userproxy" not in items
     assert "use_x509userproxy" not in items
+    assert result.rendered.workload["auth"] == {"mode": "x509"}
 
 
 def test_submit_cell_attaches_proxy_when_auth_proxy_set(
@@ -280,6 +327,7 @@ def test_submit_cell_attaches_proxy_when_auth_proxy_set(
     items = submit_items(result.spec)
     assert items["use_x509userproxy"] == "true"
     assert items["x509userproxy"] == str(proxy)
+    assert result.rendered.workload["auth"] == {"mode": "x509"}
 
 
 def test_submit_cell_errors_if_auth_proxy_missing_file(

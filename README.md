@@ -26,7 +26,7 @@ source /cvmfs/cms.cern.ch/rucio/setup.sh
 
 Rucio and HTCondor are imported when the corresponding command runs.
 
-YAML is nested under `plan` / `payload` / `submit` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to the config file, then the current working directory. `$HOME` and `~` are expanded.
+YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to the config file, then the current working directory. `$HOME` and `~` are expanded.
 
 ```yaml
 campaign_id: premix-2026-08-29
@@ -48,6 +48,12 @@ payload:
 submit:
   pushgateway_url: https://xrdprom.cern.ch:2094
   condor_pool: vocms4100.cern.ch
+  requirements:
+    arch: X86_64
+    opsys: LINUX
+    cpus: 1
+    memory_mb: 2048
+    disk_mb: 2048
 ```
 
 ## CLI
@@ -76,7 +82,7 @@ tckestrel COMMAND -c/--config YAML
 | `--site-map` | resolve, render, submit | If the sidecar has no `rse` column. Else YAML `site_map:` or `filelists_dir/site_map.csv` |
 | `--pool` / `--schedd` | submit, jobs, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
 | `--accounting-group` | submit | Override YAML `auth.accounting_group` (`accounting_group` / `+AccountingGroup` in the JDL) |
-| `--arch` | payload | Default `linux-amd64` (el9) |
+| `--arch` | payload | Override YAML `submit.requirements.arch`. Condor (`X86_64`) or GitHub (`linux-amd64`) names both work. |
 
 ```sh
 uv run tckestrel plan --config examples/controller.yaml
@@ -114,11 +120,12 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
 | `log` | `{filelists_dir}/.tckestrel/condor.log` (campaign event log) |
 | `job_machine_attrs` | `GLIDEIN_CMSSite` (copied onto the job as `MachineAttrGLIDEIN_CMSSite0`) |
-| `x509userproxy` | path of `X509_USER_PROXY` only if YAML `auth.proxy` is set and that file exists |
-| `request_cpus` | `submit.request_cpus` (default `1`) |
-| `request_memory` | `submit.request_memory_mb` (default `2048`) |
-| `request_disk` | `submit.request_disk_mb` (default `2048`) |
+| `x509userproxy` | storage proxy for xrdhover: path of `X509_USER_PROXY` only if YAML `auth.proxy` is set and that file exists. Independent of Condor IDTOKENS. |
+| `request_cpus` | `submit.requirements.cpus` (default `1`) |
+| `request_memory` | `submit.requirements.memory_mb` (default `2048`) |
+| `request_disk` | `submit.requirements.disk_mb` (default `2048`) |
 | `keep_claim_idle` | `submit.keep_claim_idle_s` (default `600` seconds) |
+| `requirements` | `TARGET.Arch` / `TARGET.OpSys` from YAML `submit.requirements` (do not inherit the submit host) |
 | `+DESIRED_Sites` | dest CMS site (where the job runs) |
 | `+REQUIRED_OS` | `payload.required_os` (default `rhel9`) |
 | `+DesiredOS` | `REQUIRED_OS` (CMS Connect, same as test.jdl) |

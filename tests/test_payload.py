@@ -7,9 +7,10 @@ from tckestrel.config import load_config
 from tckestrel.payload import (
     DEFAULT_ARCH,
     PayloadError,
+    artifact_arch,
     cached_binary,
     ensure_payload,
-    payload_arch_for_dest,
+    payload_arch,
     release_url,
     resolve_release_version,
 )
@@ -41,8 +42,25 @@ def _make_tarball(
     return tarball
 
 
-def test_payload_arch_for_dest_is_amd64() -> None:
-    assert payload_arch_for_dest("T1_DE_KIT") == DEFAULT_ARCH
+def test_artifact_arch_accepts_condor_and_github_names() -> None:
+    assert artifact_arch("linux-amd64") == DEFAULT_ARCH
+    assert artifact_arch("X86_64") == DEFAULT_ARCH
+    assert artifact_arch("amd64") == DEFAULT_ARCH
+    assert artifact_arch("linux-aarch64") == "linux-aarch64"
+    assert artifact_arch("aarch64") == "linux-aarch64"
+    with pytest.raises(PayloadError, match="not 'ppc64le'"):
+        artifact_arch("ppc64le")
+
+
+def test_payload_arch_follows_submit_arch(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"read_size_bytes": 1},
+        submit={"requirements": {"arch": "aarch64"}},
+    )
+    config = load_config(yaml_path)
+    assert payload_arch(config) == "linux-aarch64"
 
 
 def test_release_url() -> None:
@@ -144,6 +162,27 @@ def test_ensure_second_arch(
     assert result.path.is_file()
 
 
+def test_ensure_canonicalizes_condor_arch(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    tarball = _make_tarball(tmp_path, "0.2.0", "linux-amd64")
+    config = load_config(
+        _write_config(
+            tmp_path,
+            fixtures_dir,
+            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+        )
+    )
+
+    def copy_tarball(url: str, dest: Path) -> None:
+        assert "linux-amd64" in url
+        dest.write_bytes(tarball.read_bytes())
+
+    result = ensure_payload(config, "X86_64", download=copy_tarball)
+    assert result.arch == DEFAULT_ARCH
+    assert result.path == cached_binary(config, DEFAULT_ARCH, "0.2.0")
+
+
 def test_pinned_file_skips_download(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
@@ -234,3 +273,38 @@ def test_el10_build_os_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
 
     with pytest.raises(PayloadError, match="el9 build"):
         ensure_payload(config, download=copy_tarball)
+
+
+def test_aarch64_el9_build_os_is_accepted(tmp_path: Path, fixtures_dir: Path) -> None:
+    tarball = _make_tarball(tmp_path, "0.2.0", "linux-aarch64", build_os="el9-aarch64")
+    config = load_config(
+        _write_config(
+            tmp_path,
+            fixtures_dir,
+            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+        )
+    )
+
+    def copy_tarball(url: str, dest: Path) -> None:
+        dest.write_bytes(tarball.read_bytes())
+
+    result = ensure_payload(config, "linux-aarch64", download=copy_tarball)
+    assert result.fetched is True
+    assert result.arch == "linux-aarch64"
+
+
+def test_aarch64_el10_build_os_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+    tarball = _make_tarball(tmp_path, "0.2.0", "linux-aarch64", build_os="el10-aarch64")
+    config = load_config(
+        _write_config(
+            tmp_path,
+            fixtures_dir,
+            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+        )
+    )
+
+    def copy_tarball(url: str, dest: Path) -> None:
+        dest.write_bytes(tarball.read_bytes())
+
+    with pytest.raises(PayloadError, match="el9 build"):
+        ensure_payload(config, "linux-aarch64", download=copy_tarball)

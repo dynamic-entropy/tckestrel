@@ -15,11 +15,9 @@ from tckestrel.condor import LOG_DIR, CondorError, CondorJob, campaign_constrain
 from tckestrel.config import ConfigError, load_config
 from tckestrel.matrix import MatrixError
 from tckestrel.payload import (
-    DEFAULT_ARCH,
     Payload,
     PayloadError,
     ensure_payload,
-    payload_arch_for_dest,
 )
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
 from tckestrel.render import RenderError, RenderedJob, link_id, render_cell, validate_workload
@@ -126,7 +124,7 @@ def format_payload(result: Payload) -> str:
 def _cmd_payload(config_path: str, arch: str | None) -> int:
     try:
         config = load_config(config_path)
-        result = ensure_payload(config, arch or DEFAULT_ARCH)
+        result = ensure_payload(config, arch)
     except (ConfigError, PayloadError) as exc:
         print(f"tckestrel payload: {exc}", file=sys.stderr)
         return 1
@@ -167,7 +165,7 @@ def _cmd_render(
         xrdhover = None
         validator = None
         if validate:
-            xrdhover = ensure_payload(config, payload_arch_for_dest(rows[0].dest)).path
+            xrdhover = ensure_payload(config).path
             validator = validate_workload
         single = len(rows) == 1 and rows[0].n_jobs == 1
         results = []
@@ -404,7 +402,13 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[config],
         help="fetch the xrdhover release binary if missing",
     )
-    payload.add_argument("--arch", default=DEFAULT_ARCH, help=f"release arch (default {DEFAULT_ARCH})")
+    payload.add_argument(
+        "--arch",
+        help=(
+            "GitHub or Condor arch (linux-amd64 / X86_64, linux-aarch64 / aarch64); "
+            "default YAML submit.requirements.arch"
+        ),
+    )
     sub.add_parser(
         "render",
         parents=[config, site_map, job_files],

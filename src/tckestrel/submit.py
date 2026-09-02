@@ -18,7 +18,7 @@ from tckestrel.condor import (
     submit_text,
 )
 from tckestrel.config import Config
-from tckestrel.payload import Payload, PayloadError, ensure_payload, payload_arch_for_dest
+from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import build_plan
 from tckestrel.render import RenderError, RenderedJob, link_id, render_cell, validate_workload
 from tckestrel.resolve import ResolveError, cache_file
@@ -58,7 +58,8 @@ def _job_proxy(config: Config) -> Path | None:
     path = proxy_path()
     if path is None:
         raise SubmitError(
-            "auth.proxy is set but X509_USER_PROXY is unset or not a file"
+            "auth.proxy is set but X509_USER_PROXY is unset or not a file "
+            "(storage proxy for xrdhover, not Condor IDTOKENS)"
         )
     return path
 
@@ -86,9 +87,9 @@ def make_spec(
         job_id=rendered.job_id,
         proxy=_job_proxy(config),
         required_os=config.payload.required_os,
-        request_cpus=config.submit.request_cpus,
-        request_memory_mb=config.submit.request_memory_mb,
-        request_disk_mb=config.submit.request_disk_mb,
+        request_cpus=config.submit.requirements.cpus,
+        request_memory_mb=config.submit.requirements.memory_mb,
+        request_disk_mb=config.submit.requirements.disk_mb,
         event_log=(
             config.filelists_dir / ".tckestrel" / "condor.log"
             if config.filelists_dir is not None
@@ -98,6 +99,8 @@ def make_spec(
         cmssw=config.payload.cmssw,
         keep_claim_idle_s=config.submit.keep_claim_idle_s,
         accounting_group=config.auth.accounting_group,
+        arch=config.submit.requirements.arch,
+        opsys=config.submit.requirements.opsys,
     )
 
 
@@ -117,7 +120,7 @@ def submit_cell(
     submit: bool = False,
 ) -> SubmittedJob:
     try:
-        binary = payload or ensure_payload(config, payload_arch_for_dest(dest))
+        binary = payload or ensure_payload(config)
         rendered = render_cell(
             config,
             source,
@@ -180,7 +183,7 @@ def submit_plan(
     if missing:
         raise SubmitError(f"no links.csv row or sidecar for {', '.join(missing)}")
 
-    binary = payload or ensure_payload(config, payload_arch_for_dest(rows[0].dest))
+    binary = payload or ensure_payload(config)
     single = len(rows) == 1 and rows[0].n_jobs == 1
     jobs: list[SubmittedJob] = []
     for row in rows:

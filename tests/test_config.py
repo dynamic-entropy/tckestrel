@@ -16,12 +16,14 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.plan.min_jobs_per_cell == 1
     assert config.plan.job_duration_s == 7200
     assert config.payload.required_os == "rhel9"
-    assert config.submit.request_cpus == 1
-    assert config.submit.request_memory_mb == 2048
-    assert config.submit.request_disk_mb == 2048
+    assert config.submit.requirements.cpus == 1
+    assert config.submit.requirements.memory_mb == 2048
+    assert config.submit.requirements.disk_mb == 2048
     assert config.submit.condor_pool is None
     assert config.payload.cmssw == "CMSSW_20_1_0_pre2"
     assert config.submit.keep_claim_idle_s == 600
+    assert config.submit.requirements.arch == "X86_64"
+    assert config.submit.requirements.opsys == "LINUX"
     assert config.plan.max_bytes_per_file == 32_000_000
     assert config.plan.read_size_bytes == 8_000_000
     assert config.plan.target_rate_sum_gbps is None
@@ -123,6 +125,91 @@ def test_load_accounting_group(tmp_path: Path, fixtures_dir: Path) -> None:
     assert config.auth.proxy is None
 
 
+def test_load_submit_arch(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"requirements": {"arch": "aarch64"}},
+    )
+    config = load_config(yaml_path)
+    assert config.submit.requirements.arch == "aarch64"
+
+
+def test_submit_arch_aliases_x86(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"requirements": {"arch": "amd64"}},
+    )
+    config = load_config(yaml_path)
+    assert config.submit.requirements.arch == "X86_64"
+
+
+def test_rejects_unknown_submit_arch(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"requirements": {"arch": "ppc64le"}},
+    )
+    with pytest.raises(ConfigError, match="submit.requirements.arch"):
+        load_config(path)
+
+
+def test_load_requirements_slot(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={
+            "requirements": {
+                "arch": "X86_64",
+                "opsys": "Linux",
+                "cpus": 2,
+                "memory_mb": 1024,
+                "disk_mb": 4096,
+            }
+        },
+    )
+    config = load_config(yaml_path)
+    req = config.submit.requirements
+    assert req.arch == "X86_64"
+    assert req.opsys == "LINUX"
+    assert req.cpus == 2
+    assert req.memory_mb == 1024
+    assert req.disk_mb == 4096
+
+
+def test_rejects_unknown_requirements_key(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"requirements": {"gpus": 1}},
+    )
+    with pytest.raises(ConfigError, match="unknown keys: gpus"):
+        load_config(path)
+
+
+def test_rejects_top_level_requirements(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+    )
+    body = yaml.safe_load(path.read_text(encoding="utf-8"))
+    body["requirements"] = {"arch": "X86_64"}
+    path.write_text(yaml.safe_dump(body), encoding="utf-8")
+    with pytest.raises(ConfigError, match="submit.requirements"):
+        load_config(path)
+
+
+def test_rejects_submit_request_cpus(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"request_cpus": 2},
+    )
+    with pytest.raises(ConfigError, match="submit.requirements.cpus"):
+        load_config(path)
+
+
 def test_load_auth_proxy(tmp_path: Path, fixtures_dir: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
@@ -162,6 +249,75 @@ def test_auth_proxy_requires_min_ttl_s(tmp_path: Path, fixtures_dir: Path) -> No
     )
     with pytest.raises(ConfigError, match="auth.proxy.min_ttl_s"):
         load_config(path)
+
+
+def test_rejects_unknown_submit_key(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"universe": "vanilla"},
+    )
+    with pytest.raises(ConfigError, match="submit unknown keys: universe"):
+        load_config(path)
+
+
+def test_rejects_unknown_auth_key(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={"token": "x"},
+    )
+    with pytest.raises(ConfigError, match="auth unknown keys: token"):
+        load_config(path)
+
+
+def test_rejects_leftover_top_level_key(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+    )
+    body = yaml.safe_load(path.read_text(encoding="utf-8"))
+    body["max_job_rate_gbps"] = 0.2
+    path.write_text(yaml.safe_dump(body), encoding="utf-8")
+    with pytest.raises(ConfigError, match="unknown keys: max_job_rate_gbps"):
+        load_config(path)
+
+
+def test_requirements_aliases(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={
+            "requirements": {
+                "request_cpus": 2,
+                "memory": 1024,
+                "disk": 4096,
+            }
+        },
+    )
+    req = load_config(yaml_path).submit.requirements
+    assert req.cpus == 2
+    assert req.memory_mb == 1024
+    assert req.disk_mb == 4096
+
+
+def test_rejects_duplicate_requirements_cpus(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"requirements": {"cpus": 1, "request_cpus": 2}},
+    )
+    with pytest.raises(ConfigError, match="set more than once"):
+        load_config(path)
+
+
+def test_submit_arch_linux_amd64_alias(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"requirements": {"arch": "linux-amd64"}},
+    )
+    assert load_config(yaml_path).submit.requirements.arch == "X86_64"
 
 
 def test_rejects_non_positive_rate(tmp_path: Path, fixtures_dir: Path) -> None:

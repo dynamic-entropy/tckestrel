@@ -1,6 +1,6 @@
 # Controller YAML
 
-tckestrel reads one nested YAML file (`--config`). Keys live under the CLI command that uses them. Flat (unsectioned) keys are rejected.
+tckestrel reads one nested YAML file (`--config`). Keys live under the CLI command that uses them. Flat (unsectioned) keys and unknown keys in any section are rejected.
 
 Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to this file, then the current working directory. `$HOME` and `~` are expanded.
 
@@ -27,14 +27,18 @@ submit:
   pushgateway_url: https://xrdprom.cern.ch:2094
   snapshot_interval_s: 15
   condor_pool: vocms4100.cern.ch
-  request_cpus: 1
-  request_memory_mb: 1024
-  request_disk_mb: 1024
   keep_claim_idle_s: 600
+  requirements:
+    arch: X86_64
+    opsys: LINUX
+    cpus: 1
+    memory_mb: 1024
+    disk_mb: 1024
 
 auth:
   accounting_group: group_CMS.<your-group>
-  # Omit `proxy` for IDTOKENS-only submit (no x509userproxy in the JDL).
+  # Storage proxy for xrdhover (JDL x509userproxy). Independent of Condor IDTOKENS.
+  # Omit if you are not transferring a submit-host proxy; job.json is still auth.mode x509.
   # proxy:
   #   min_ttl_s: 25200
 
@@ -95,7 +99,7 @@ Used by `tckestrel payload` and by submit (which fetches if needed). The WN glid
 
 ## `submit`
 
-Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`.
+Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -103,20 +107,35 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | `snapshot_interval_s` | no | `15` | How often xrdhover snapshots / pushes (`sinks.snapshot_interval`). |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
-| `request_cpus` | no | `1` | Condor `request_cpus`. |
-| `request_memory_mb` | no | `2048` | Condor `request_memory`. |
-| `request_disk_mb` | no | `2048` | Condor `request_disk`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
+| `requirements` | no | defaults below | Mapping of matchmaking pins. Unknown keys are rejected (add a named field; do not dump free-form JDL). |
+
+### `submit.requirements`
+
+| Key | Required | Default | What it does |
+|---|---|---|---|
+| `arch` | no | `X86_64` | Condor `TARGET.Arch`. `X86_64` or `aarch64` (`x86_64` / `amd64` / `linux-amd64` / `arm64` / `linux-aarch64` accepted). Also selects the xrdhover artifact (`linux-amd64` / `linux-aarch64`). CMS glideins are `X86_64`. |
+| `opsys` | no | `LINUX` | Condor `TARGET.OpSys`. Only `LINUX` (`Linux` / `linux` accepted). |
+| `cpus` | no | `1` | Condor `request_cpus`. Alias: `request_cpus`. |
+| `memory_mb` | no | `2048` | Condor `request_memory`. Aliases: `memory`, `request_memory_mb`. |
+| `disk_mb` | no | `2048` | Condor `request_disk`. Aliases: `disk`, `request_disk_mb`. |
+
+`submit.request_cpus`, `submit.request_memory_mb`, `submit.request_disk_mb`, and `submit.arch` are rejected. A top-level `requirements:` section is rejected.
 
 ## `auth`
 
-Optional. Omit the whole section if you have no accounting group and the job should not carry an x509 proxy. Condor **client** auth (IDTOKENS vs x509) is still the process environment (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, token files). This section is the **job** credential and accounting ClassAds.
+Two credentials, not one:
+
+- **Condor client** (schedd / collector) is the process environment (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, IDTOKEN files, or an x509 proxy used only to talk to HTCondor). Not a YAML key. IDTOKEN submit does not need a proxy file on the submit host.
+- **xrdhover / storage** is x509 via `X509_USER_PROXY` on the worker (`job.json` always has `auth.mode: x509`). That is how reads authenticate. Storage tokens are not implemented.
+
+You can use IDTOKENS for the schedd and still ship a storage proxy to the job. `auth.proxy` is that storage proxy (JDL `x509userproxy`), not Condor client auth.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `accounting_group` | no | unset | Written as `accounting_group` and `+AccountingGroup`. Use the group the schedd maps you into (SI / JWT docs). Override with `--accounting-group` on `submit`. |
-| `proxy` | no | omitted | Mapping. If present, the JDL sets `use_x509userproxy` / `x509userproxy` from `X509_USER_PROXY` (must be a file). If omitted, those JDL lines are not written even if a proxy is in the environment. |
-| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining proxy TTL intended at Execute (≥ duration + 300s). Loaded; not checked yet. |
+| `proxy` | no | omitted | Mapping. If present, the JDL sets `use_x509userproxy` / `x509userproxy` from `X509_USER_PROXY` (must be a file) so xrdhover has a storage proxy at Execute. If omitted, those JDL lines are not written; `job.json` is still `auth.mode: x509` (glidein-injected proxy, or fail at start). |
+| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL intended at Execute (≥ duration + 300s). Loaded; not checked yet. |
 
 `submit.accounting_group` and `submit.proxy_min_ttl_s` are rejected.
 

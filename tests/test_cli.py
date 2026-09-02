@@ -139,7 +139,7 @@ def test_submit_cli_dry_run_writes_sub(
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
-        lambda config, arch: Payload(
+            lambda config, arch=None: Payload(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
@@ -187,7 +187,7 @@ def test_submit_cli_accounting_group_override(
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
-        lambda config, arch: Payload(
+            lambda config, arch=None: Payload(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
@@ -245,7 +245,7 @@ def test_submit_cli_queues_with_mock(
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
-        lambda config, arch: Payload(
+            lambda config, arch=None: Payload(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
@@ -313,7 +313,7 @@ def test_submit_cli_queues_plan(
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
-        lambda config, arch: Payload(
+            lambda config, arch=None: Payload(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )

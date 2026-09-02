@@ -13,14 +13,22 @@ from pathlib import Path
 from typing import Callable
 from urllib.error import URLError
 
-from tckestrel.config import DEFAULT_XRDHOVER_VERSION, Config
+from tckestrel.config import (
+    ALLOWED_ARCH,
+    ARTIFACT_ARCH,
+    DEFAULT_XRDHOVER_VERSION,
+    Config,
+)
 
 DEFAULT_VERSION = DEFAULT_XRDHOVER_VERSION
 # Artifact name is arch-only. The GitHub linux-amd64 tarball is an AlmaLinux 9
 # build (glibc 2.34). That matches required_os=rhel9. Do not rename this string
 # and do not fetch an el10 binary under this name.
 DEFAULT_ARCH = "linux-amd64"
-EXPECTED_BUILD_OS = {DEFAULT_ARCH: "el9-amd64"}
+EXPECTED_BUILD_OS = {
+    DEFAULT_ARCH: "el9-amd64",
+    "linux-aarch64": "el9-aarch64",
+}
 DEFAULT_DIR = Path("vendor") / "xrdhover"
 LATEST_API = "https://api.github.com/repos/dynamic-entropy/xrdhover/releases/latest"
 RELEASE_URL = (
@@ -48,10 +56,23 @@ def default_payload_dir() -> Path:
     return Path.home() / DEFAULT_DIR
 
 
-def payload_arch_for_dest(dest: str) -> str:
-    """WN architecture for ``DESIRED_Sites``. v1 is linux-amd64 (el9) for every dest."""
-    _ = dest
-    return DEFAULT_ARCH
+def artifact_arch(raw: str) -> str:
+    """Map a Condor or GitHub arch name to the xrdhover tarball suffix."""
+    text = raw.strip()
+    if text in ARTIFACT_ARCH.values():
+        return text
+    condor = ALLOWED_ARCH.get(text)
+    if condor is not None:
+        return ARTIFACT_ARCH[condor]
+    raise PayloadError(
+        "arch must be linux-amd64, linux-aarch64, X86_64, or aarch64, "
+        f"not {raw!r}"
+    )
+
+
+def payload_arch(config: Config) -> str:
+    """GitHub artifact arch that matches ``submit.requirements.arch``."""
+    return ARTIFACT_ARCH[config.submit.requirements.arch]
 
 
 def release_url(version: str, arch: str) -> str:
@@ -165,7 +186,7 @@ def ensure_payload(
     download: Downloader = download_url,
     resolve: VersionResolver = resolve_release_version,
 ) -> Payload:
-    chosen = arch or DEFAULT_ARCH
+    chosen = artifact_arch(arch) if arch else payload_arch(config)
     pinned = config.payload.binary is not None and chosen == DEFAULT_ARCH
     version = (
         config.payload.xrdhover_version

@@ -14,6 +14,21 @@ DEFAULT_KEEP_CLAIM_IDLE_S = 600
 DEFAULT_SESSION_MAX_BYTES = 32_000_000
 DEFAULT_READ_SIZE_BYTES = 8_000_000
 MAX_READ_SIZE_BYTES = 8_000_000
+DEFAULT_CONDOR_ARCH = "X86_64"
+ALLOWED_ARCH = {
+    "X86_64": "X86_64",
+    "x86_64": "X86_64",
+    "amd64": "X86_64",
+    "linux-amd64": "X86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+    "AARCH64": "aarch64",
+    "linux-aarch64": "aarch64",
+}
+ARTIFACT_ARCH = {
+    "X86_64": "linux-amd64",
+    "aarch64": "linux-aarch64",
+}
 
 
 class ConfigError(ValueError):
@@ -40,20 +55,32 @@ class PayloadConfig:
 
 
 @dataclass(frozen=True)
+class RequirementsConfig:
+    """Condor matchmaking: Arch, OpSys, and slot size. Unknown YAML keys are rejected."""
+
+    arch: str = DEFAULT_CONDOR_ARCH
+    opsys: str = "LINUX"
+    cpus: int = 1
+    memory_mb: int = 2048
+    disk_mb: int = 2048
+
+
+@dataclass(frozen=True)
 class SubmitConfig:
     pushgateway_url: str
     snapshot_interval_s: int = 15
-    request_cpus: int = 1
-    request_memory_mb: int = 2048
-    request_disk_mb: int = 2048
     condor_pool: str | None = None
     condor_schedd: str | None = None
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
+    requirements: RequirementsConfig = field(default_factory=RequirementsConfig)
 
 
 @dataclass(frozen=True)
 class ProxyConfig:
-    """Job x509 proxy transferred in the JDL. Omit ``auth.proxy`` for IDTOKENS-only submit."""
+    """Storage x509 proxy transferred in the JDL for xrdhover reads.
+
+    Independent of Condor client auth (IDTOKENS vs x509 for schedd/collector).
+    """
 
     min_ttl_s: int
 
@@ -179,6 +206,26 @@ def _require_os(value: object) -> str:
     return text
 
 
+def _require_arch(value: object) -> str:
+    text = str(value).strip()
+    canonical = ALLOWED_ARCH.get(text)
+    if canonical is None:
+        raise ConfigError(
+            "submit.requirements.arch must be X86_64 or aarch64 "
+            "(linux-amd64 / linux-aarch64 also accepted)"
+        )
+    return canonical
+
+
+def _require_opsys(value: object) -> str:
+    text = str(value).strip()
+    aliases = {"LINUX": "LINUX", "Linux": "LINUX", "linux": "LINUX"}
+    canonical = aliases.get(text)
+    if canonical is None:
+        raise ConfigError("submit.requirements.opsys must be LINUX")
+    return canonical
+
+
 def _require_cmssw(value: object) -> str:
     text = str(value).strip()
     if not text.startswith("CMSSW_"):
@@ -217,10 +264,149 @@ def _optional_path(section: dict, key: str, config_dir: Path) -> Path | None:
     return resolve_path(str(value), config_dir)
 
 
+def _reject_unknown_keys(section: dict, allowed: frozenset[str], path: str) -> None:
+    unknown = sorted(key for key in section if key not in allowed)
+    if unknown:
+        raise ConfigError(f"{path} unknown keys: {', '.join(unknown)}")
+
+
+def _first_present(
+    section: dict, names: tuple[str, ...], path: str, default: object
+) -> object:
+    present = [
+        name for name in names if name in section and section[name] not in (None, "")
+    ]
+    if len(present) > 1:
+        raise ConfigError(f"{path} set more than once ({', '.join(present)})")
+    if not present:
+        return default
+    return section[present[0]]
+
+
 MOVED_SUBMIT_KEYS = {
     "accounting_group": "auth.accounting_group",
     "proxy_min_ttl_s": "auth.proxy.min_ttl_s",
+    "request_cpus": "submit.requirements.cpus",
+    "request_memory_mb": "submit.requirements.memory_mb",
+    "request_disk_mb": "submit.requirements.disk_mb",
+    "arch": "submit.requirements.arch",
 }
+
+TOP_LEVEL_KEYS = frozenset(
+    {
+        "campaign_id",
+        "matrix",
+        "filelists_dir",
+        "site_map",
+        "plan",
+        "payload",
+        "submit",
+        "auth",
+        "loop",
+    }
+)
+PLAN_KEYS = frozenset(
+    {
+        "max_job_rate_gbps",
+        "min_jobs_per_cell",
+        "read_size_bytes",
+        "max_bytes_per_file",
+        "job_duration_s",
+        "target_rate_sum_gbps",
+    }
+)
+PAYLOAD_KEYS = frozenset(
+    {"xrdhover_version", "cache_dir", "binary", "cmssw", "required_os"}
+)
+SUBMIT_KEYS = frozenset(
+    {
+        "pushgateway_url",
+        "snapshot_interval_s",
+        "condor_pool",
+        "condor_schedd",
+        "keep_claim_idle_s",
+        "requirements",
+    }
+)
+AUTH_KEYS = frozenset({"accounting_group", "proxy"})
+PROXY_KEYS = frozenset({"min_ttl_s"})
+LOOP_KEYS = frozenset(
+    {
+        "max_idle_jobs_per_cell",
+        "max_idle_jobs_per_dest",
+        "max_jobs_per_dest",
+        "max_jobs_global",
+        "submits_per_minute",
+        "min_job_lifetime_s",
+        "recycle_lfn_after_s",
+        "rate_deadband_frac",
+        "ramp_jobs_per_tick",
+    }
+)
+REQUIREMENTS_KEYS = frozenset(
+    {
+        "arch",
+        "opsys",
+        "cpus",
+        "request_cpus",
+        "memory_mb",
+        "memory",
+        "request_memory_mb",
+        "disk_mb",
+        "disk",
+        "request_disk_mb",
+    }
+)
+
+
+def _load_requirements(raw: dict, submit: dict) -> RequirementsConfig:
+    if "requirements" in raw and raw["requirements"] not in (None, ""):
+        raise ConfigError(
+            "requirements must be submit.requirements, not a top-level section"
+        )
+    req = submit.get("requirements")
+    if req in (None, ""):
+        req = {}
+    if not isinstance(req, dict):
+        raise ConfigError("submit.requirements must be a mapping")
+    unknown = sorted(key for key in req if key not in REQUIREMENTS_KEYS)
+    if unknown:
+        raise ConfigError(
+            "submit.requirements unknown keys: "
+            + ", ".join(unknown)
+            + " (supported: arch, opsys, cpus, memory_mb, disk_mb)"
+        )
+    return RequirementsConfig(
+        arch=_require_arch(_opt(req, "arch", DEFAULT_CONDOR_ARCH)),
+        opsys=_require_opsys(_opt(req, "opsys", "LINUX")),
+        cpus=_require_int(
+            "submit.requirements.cpus",
+            _first_present(
+                req, ("cpus", "request_cpus"), "submit.requirements.cpus", 1
+            ),
+            minimum=1,
+        ),
+        memory_mb=_require_int(
+            "submit.requirements.memory_mb",
+            _first_present(
+                req,
+                ("memory_mb", "memory", "request_memory_mb"),
+                "submit.requirements.memory_mb",
+                2048,
+            ),
+            minimum=1,
+        ),
+        disk_mb=_require_int(
+            "submit.requirements.disk_mb",
+            _first_present(
+                req,
+                ("disk_mb", "disk", "request_disk_mb"),
+                "submit.requirements.disk_mb",
+                2048,
+            ),
+            minimum=1,
+        ),
+    )
 
 
 def _reject_moved_keys(section: dict, moved: dict[str, str], section_name: str) -> None:
@@ -233,6 +419,7 @@ def _load_auth(raw: dict) -> AuthConfig:
     auth = _section(raw, "auth")
     if "proxy_min_ttl_s" in auth:
         raise ConfigError("auth.proxy_min_ttl_s is invalid; use auth.proxy.min_ttl_s")
+    _reject_unknown_keys(auth, AUTH_KEYS, "auth")
     proxy_raw = auth.get("proxy") if auth else None
     proxy: ProxyConfig | None = None
     if proxy_raw not in (None, ""):
@@ -240,6 +427,7 @@ def _load_auth(raw: dict) -> AuthConfig:
             raise ConfigError(
                 "auth.proxy must be a mapping (omit it if the job has no x509 proxy)"
             )
+        _reject_unknown_keys(proxy_raw, PROXY_KEYS, "auth.proxy")
         min_ttl = _need(proxy_raw, "min_ttl_s", "auth.proxy.min_ttl_s")
         proxy = ProxyConfig(
             min_ttl_s=_require_int("auth.proxy.min_ttl_s", min_ttl, minimum=1)
@@ -279,7 +467,16 @@ def load_config(path: str | Path) -> Config:
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
     loop = _section(raw, "loop")
+    if "requirements" in raw and raw["requirements"] not in (None, ""):
+        raise ConfigError(
+            "requirements must be submit.requirements, not a top-level section"
+        )
+    _reject_unknown_keys(raw, TOP_LEVEL_KEYS, "controller YAML")
+    _reject_unknown_keys(plan, PLAN_KEYS, "plan")
+    _reject_unknown_keys(payload, PAYLOAD_KEYS, "payload")
     _reject_moved_keys(submit, MOVED_SUBMIT_KEYS, "submit")
+    _reject_unknown_keys(submit, SUBMIT_KEYS, "submit")
+    _reject_unknown_keys(loop, LOOP_KEYS, "loop")
     config_dir = config_path.parent
 
     return Config(
@@ -334,19 +531,6 @@ def load_config(path: str | Path) -> Config:
                 _opt(submit, "snapshot_interval_s", 15),
                 minimum=1,
             ),
-            request_cpus=_require_int(
-                "submit.request_cpus", _opt(submit, "request_cpus", 1), minimum=1
-            ),
-            request_memory_mb=_require_int(
-                "submit.request_memory_mb",
-                _opt(submit, "request_memory_mb", 2048),
-                minimum=1,
-            ),
-            request_disk_mb=_require_int(
-                "submit.request_disk_mb",
-                _opt(submit, "request_disk_mb", 2048),
-                minimum=1,
-            ),
             condor_pool=_optional_host(_opt(submit, "condor_pool")),
             condor_schedd=_optional_host(_opt(submit, "condor_schedd")),
             keep_claim_idle_s=_require_int(
@@ -354,6 +538,7 @@ def load_config(path: str | Path) -> Config:
                 _opt(submit, "keep_claim_idle_s", DEFAULT_KEEP_CLAIM_IDLE_S),
                 minimum=0,
             ),
+            requirements=_load_requirements(raw, submit),
         ),
         auth=_load_auth(raw),
         loop=LoopConfig(
