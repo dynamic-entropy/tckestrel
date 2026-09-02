@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -141,3 +142,46 @@ def test_render_validate_nonzero(fixtures_dir: Path, tmp_path: Path) -> None:
             validate=validate_workload,
             xrdhover=binary,
         )
+
+
+def test_render_includes_chirp_when_prom_path_set(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    config = load_config(fixtures_dir / "controller.yaml")
+    config = replace(
+        config,
+        submit=replace(
+            config.submit,
+            chirp_prom_path="/var/lib/node_exporter/textfile_collector/",
+        ),
+    )
+    backend = MappingBackend({CERN_LFN: CERN_PFN})
+    result = render_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="chirp.0",
+        out_dir=tmp_path / "job",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+    )
+    chirp = result.workload["sinks"]["chirp"]
+    assert chirp["classads"] is True
+    assert chirp["prom_path"] == "/var/lib/node_exporter/textfile_collector/"
+
+
+def test_render_omits_chirp_when_prom_path_empty(
+    fixtures_dir: Path, tmp_path: Path
+) -> None:
+    config = load_config(fixtures_dir / "controller.yaml")
+    backend = MappingBackend({CERN_LFN: CERN_PFN})
+    result = render_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="nochirp.0",
+        out_dir=tmp_path / "job",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+    )
+    assert "chirp" not in result.workload["sinks"]

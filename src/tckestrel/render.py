@@ -159,6 +159,16 @@ def build_workload(
                 "job": "xrdhover",
                 "keep": False,
             },
+            **(
+                {
+                    "chirp": {
+                        "classads": True,
+                        "prom_path": config.submit.chirp_prom_path,
+                    }
+                }
+                if config.submit.chirp_prom_path
+                else {}
+            ),
         },
     }
 

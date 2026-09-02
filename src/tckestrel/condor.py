@@ -75,6 +75,13 @@ class CondorJob:
     campaign_id: str
     run_id: str
     job_id: str
+    chirp_achieved_rate: float | None = None
+    chirp_bytes_total: int | None = None
+    chirp_sessions_ok: int | None = None
+    chirp_sessions_fail: int | None = None
+    chirp_errors_total: int | None = None
+    chirp_inflight: int | None = None
+    chirp_wall_s: float | None = None
 
 
 class CondorBackend(Protocol):
@@ -150,6 +157,7 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
         "+TckestrelRunId": ad_string(spec.run_id),
         "+TckestrelJobId": ad_string(spec.job_id),
         "+DESIRED_Sites": ad_string(spec.dest),
+        "want_io_proxy": "true",
     }
     if spec.accounting_group:
         items["accounting_group"] = spec.accounting_group
@@ -215,6 +223,37 @@ def _run_condor(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         raise CondorError(f"{cmd[0]} failed: {exc}") from exc
 
 
+CHIRP_ATTRS = [
+    "ChirpXrdhoverAchievedRate",
+    "ChirpXrdhoverBytesTotal",
+    "ChirpXrdhoverSessionsOk",
+    "ChirpXrdhoverSessionsFail",
+    "ChirpXrdhoverErrorsTotal",
+    "ChirpXrdhoverInflight",
+    "ChirpXrdhoverWallS",
+]
+
+
+def _opt_float(ad: object, key: str) -> float | None:
+    v = ad.get(key)
+    if v is None or v == "undefined":
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(ad: object, key: str) -> int | None:
+    v = ad.get(key)
+    if v is None or v == "undefined":
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def _job_from_ad(ad: object) -> CondorJob:
     status = int(ad.get("JobStatus", 0))
     return CondorJob(
@@ -226,6 +265,13 @@ def _job_from_ad(ad: object) -> CondorJob:
         campaign_id=str(ad.get("TckestrelCampaign") or ""),
         run_id=str(ad.get("TckestrelRunId") or ""),
         job_id=str(ad.get("TckestrelJobId") or ""),
+        chirp_achieved_rate=_opt_float(ad, "ChirpXrdhoverAchievedRate"),
+        chirp_bytes_total=_opt_int(ad, "ChirpXrdhoverBytesTotal"),
+        chirp_sessions_ok=_opt_int(ad, "ChirpXrdhoverSessionsOk"),
+        chirp_sessions_fail=_opt_int(ad, "ChirpXrdhoverSessionsFail"),
+        chirp_errors_total=_opt_int(ad, "ChirpXrdhoverErrorsTotal"),
+        chirp_inflight=_opt_int(ad, "ChirpXrdhoverInflight"),
+        chirp_wall_s=_opt_float(ad, "ChirpXrdhoverWallS"),
     )
 
 
@@ -273,6 +319,7 @@ class LiveCondor:
             "TckestrelDest",
             "TckestrelRunId",
             "TckestrelJobId",
+            *CHIRP_ATTRS,
         ]
         try:
             ads = htcondor.Schedd().query(constraint=constraint, projection=projection)

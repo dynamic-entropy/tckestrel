@@ -68,11 +68,12 @@ class RequirementsConfig:
 
 @dataclass(frozen=True)
 class SubmitConfig:
-    pushgateway_url: str
+    pushgateway_url: str = ""
     snapshot_interval_s: int = 15
     condor_pool: str | None = None
     condor_schedd: str | None = None
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
+    chirp_prom_path: str = ""
     requirements: RequirementsConfig = field(default_factory=RequirementsConfig)
 
 
@@ -325,6 +326,7 @@ SUBMIT_KEYS = frozenset(
         "condor_pool",
         "condor_schedd",
         "keep_claim_idle_s",
+        "chirp_prom_path",
         "requirements",
     }
 )
@@ -534,9 +536,7 @@ def load_config(path: str | Path) -> Config:
             xrd_loglevel=_optional_xrd_loglevel(_opt(payload, "xrd_loglevel")),
         ),
         submit=SubmitConfig(
-            pushgateway_url=str(
-                _need(submit, "pushgateway_url", "submit.pushgateway_url")
-            ),
+            pushgateway_url=str(_opt(submit, "pushgateway_url", "") or ""),
             snapshot_interval_s=_require_int(
                 "submit.snapshot_interval_s",
                 _opt(submit, "snapshot_interval_s", 15),
@@ -549,6 +549,7 @@ def load_config(path: str | Path) -> Config:
                 _opt(submit, "keep_claim_idle_s", DEFAULT_KEEP_CLAIM_IDLE_S),
                 minimum=0,
             ),
+            chirp_prom_path=str(_opt(submit, "chirp_prom_path", "") or ""),
             requirements=_load_requirements(raw, submit),
         ),
         auth=_load_auth(raw),

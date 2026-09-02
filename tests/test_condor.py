@@ -91,6 +91,7 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["request_disk"] == "2048MB"
     assert items["keep_claim_idle"] == "600"
     assert items["requirements"] == '(TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")'
+    assert items["want_io_proxy"] == "true"
     assert "accounting_group" not in items
     assert "environment" not in items
     assert text.endswith("queue\n")

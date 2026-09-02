@@ -102,7 +102,8 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `pushgateway_url` | yes | | Pushgateway base URL written into `job.json`. Campaign: `https://xrdprom.cern.ch:2094`. |
+| `pushgateway_url` | no | `""` (disabled) | Pushgateway base URL written into `job.json`. Campaign: `https://xrdprom.cern.ch:2094`. Optional when chirp is used. |
+| `chirp_prom_path` | no | `""` (disabled) | Remote directory on the AP for `.prom` files written by `condor_chirp put`. Set to the Alloy textfile collector directory (e.g. `/home/grid/rchauhan/alloy/textfile_collector/`). When set, `sinks.chirp` is included in `job.json` and `want_io_proxy = true` is added to the JDL. |
 | `snapshot_interval_s` | no | `15` | How often xrdhover snapshots / pushes (`sinks.snapshot_interval`). |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |

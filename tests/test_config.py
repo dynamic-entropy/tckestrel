@@ -125,13 +125,13 @@ def test_missing_required_field(tmp_path: Path, fixtures_dir: Path) -> None:
             {
                 "campaign_id": "x",
                 "matrix": str(fixtures_dir / "matrix.csv"),
-                "plan": {"max_job_rate_gbps": 0.1, "min_jobs_per_cell": 1},
+                "plan": {"min_jobs_per_cell": 1},
                 "submit": {},
             }
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigError, match="pushgateway_url"):
+    with pytest.raises(ConfigError, match="max_job_rate_gbps"):
         load_config(path)
 
 
