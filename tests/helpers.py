@@ -7,6 +7,14 @@ from pathlib import Path
 import yaml
 
 
+def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
+    """Point ``X509_USER_PROXY`` at a dummy file (xrdhover storage proxy)."""
+    path = tmp_path / "x509up"
+    path.write_text("proxy", encoding="utf-8")
+    monkeypatch.setenv("X509_USER_PROXY", str(path))
+    return path
+
+
 def dump_controller(
     path: Path,
     *,

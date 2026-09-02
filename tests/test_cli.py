@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import dump_controller
+from helpers import dump_controller, set_x509_proxy
 from tckestrel.cli import main
 from tckestrel.condor import RecordingCondor, SubmitSpec
 from tckestrel.payload import Payload
@@ -132,7 +132,7 @@ def test_submit_cli_dry_run_writes_sub(
     binary = tmp_path / "xrdhover"
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
@@ -164,6 +164,7 @@ def test_submit_cli_dry_run_writes_sub(
     assert "+DESIRED_Sites" in text
     assert '"T1_US_FNAL"' in text
     assert "run job.json" in text
+    assert "x509userproxy" in text
     assert "accounting_group" not in text
 
 
@@ -180,7 +181,7 @@ def test_submit_cli_accounting_group_override(
     binary = tmp_path / "xrdhover"
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
@@ -235,7 +236,7 @@ def test_submit_cli_queues_with_mock(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     recorder = RecordingCondor()
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
@@ -303,7 +304,7 @@ def test_submit_cli_queues_plan(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     recorder = RecordingCondor()
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"

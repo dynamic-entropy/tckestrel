@@ -52,7 +52,7 @@ submit:
     arch: X86_64
     opsys: LINUX
     cpus: 1
-    memory_mb: 2048
+    memory_mb: 1024
     disk_mb: 2048
 ```
 
@@ -93,6 +93,8 @@ uv run tckestrel jobs --config examples/controller.yaml
 uv run tckestrel rm --config examples/controller.yaml
 ```
 
+`submit` always needs `X509_USER_PROXY` to be a file (xrdhover storage reads). Condor IDTOKENS are a separate process env (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`) and do not replace that proxy. `export X509_USER_PROXY=$(voms-proxy-info --path)` before submit.
+
 `resolve` needs a CMS VOMS proxy (`source /cvmfs/cms.cern.ch/rucio/setup.sh`). Packaged client endpoints: `cms-rucio.cern.ch`, `x509_proxy`. `ca_cert` from `X509_CERT_DIR`, then CVMFS grid certs, then `/etc/grid-security/certificates`. Override with `RUCIO_CONFIG`.
 
 ## payload
@@ -106,6 +108,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `payload.binary` | (unset; pin a file) |
 | `payload.cmssw` | `CMSSW_20_1_0_pre2` (XRootD 6.0.2; must stay 6.x) |
 | `payload.required_os` | `rhel9` (must match `cmssw` arch) |
+| `payload.xrd_loglevel` | unset; `Debug` sets JDL `XRD_LOGLEVEL` (XrdCl) |
 
 ## submit file
 
@@ -120,9 +123,9 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
 | `log` | `{filelists_dir}/.tckestrel/condor.log` (campaign event log) |
 | `job_machine_attrs` | `GLIDEIN_CMSSite` (copied onto the job as `MachineAttrGLIDEIN_CMSSite0`) |
-| `x509userproxy` | storage proxy for xrdhover: path of `X509_USER_PROXY` only if YAML `auth.proxy` is set and that file exists. Independent of Condor IDTOKENS. |
+| `x509userproxy` | always `X509_USER_PROXY` (must be a file at submit). Storage proxy for xrdhover, not Condor IDTOKENS. |
 | `request_cpus` | `submit.requirements.cpus` (default `1`) |
-| `request_memory` | `submit.requirements.memory_mb` (default `2048`) |
+| `request_memory` | `submit.requirements.memory_mb` (default `1024`) |
 | `request_disk` | `submit.requirements.disk_mb` (default `2048`) |
 | `keep_claim_idle` | `submit.keep_claim_idle_s` (default `600` seconds) |
 | `requirements` | `TARGET.Arch` / `TARGET.OpSys` from YAML `submit.requirements` (do not inherit the submit host) |

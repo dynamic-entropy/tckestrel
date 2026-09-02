@@ -2,7 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from helpers import dump_controller
+from helpers import dump_controller, set_x509_proxy
 from tckestrel.cache import PrefixCache
 from tckestrel.condor import (
     RecordingCondor,
@@ -87,11 +87,12 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["+TckestrelRunId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL"'
     assert items["+TckestrelJobId"] == '"job.0"'
     assert items["request_cpus"] == "1"
-    assert items["request_memory"] == "2048MB"
+    assert items["request_memory"] == "1024MB"
     assert items["request_disk"] == "2048MB"
     assert items["keep_claim_idle"] == "600"
     assert items["requirements"] == '(TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")'
     assert "accounting_group" not in items
+    assert "environment" not in items
     assert text.endswith("queue\n")
     assert "transfer_executable" in text and "= true" in text
     assert "arguments" in text and f"-C {DEFAULT_CMSSW}" in text
@@ -114,6 +115,21 @@ def test_submit_text_includes_proxy(tmp_path: Path) -> None:
     items = submit_items(spec)
     assert items["use_x509userproxy"] == "true"
     assert items["x509userproxy"] == str(proxy)
+
+
+def test_submit_text_includes_xrd_loglevel(tmp_path: Path) -> None:
+    spec = SubmitSpec(
+        executable=tmp_path / "xrdhover",
+        job_dir=tmp_path / "job",
+        dest="T1_US_FNAL",
+        campaign_id="c",
+        source="S",
+        run_id="c/S__T1_US_FNAL",
+        job_id="1",
+        xrd_loglevel="Debug",
+    )
+    items = submit_items(spec)
+    assert items["environment"] == '"XRD_LOGLEVEL=Debug"'
 
 
 def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
@@ -185,7 +201,7 @@ def test_campaign_constraint() -> None:
 def test_submit_cell_dry_run_writes_sub(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    proxy = set_x509_proxy(tmp_path, monkeypatch)
     config = load_config(fixtures_dir / "controller.yaml")
     recorder = RecordingCondor()
     result = submit_cell(
@@ -221,12 +237,14 @@ def test_submit_cell_dry_run_writes_sub(
     assert "keep_claim_idle" in text
     assert "600" in text
     assert "X86_64" in text
+    assert "x509userproxy" in text
+    assert str(proxy) in text
 
 
 def test_submit_cell_honors_keep_claim_idle_s(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     config = load_config(fixtures_dir / "controller.yaml")
     config = replace(
         config, submit=replace(config.submit, keep_claim_idle_s=0)
@@ -249,7 +267,7 @@ def test_submit_cell_honors_keep_claim_idle_s(
 def test_submit_cell_writes_yaml_arch(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="arch",
@@ -273,45 +291,39 @@ def test_submit_cell_writes_yaml_arch(
     assert 'TARGET.Arch == "X86_64"' in result.submit_file.read_text(encoding="utf-8")
 
 
-def test_submit_cell_omits_proxy_without_auth_proxy(
+def test_submit_cell_sets_xrd_loglevel(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    proxy = tmp_path / "x509up"
-    proxy.write_text("proxy", encoding="utf-8")
-    monkeypatch.setenv("X509_USER_PROXY", str(proxy))
-    config = load_config(fixtures_dir / "controller.yaml")
+    set_x509_proxy(tmp_path, monkeypatch)
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="debug",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        payload={"xrd_loglevel": "Debug"},
+    )
+    config = load_config(yaml_path)
     result = submit_cell(
         config,
         "T2_CH_CERN",
         "T1_US_FNAL",
-        job_id="noproxy.0",
+        job_id="debug.0",
         out_dir=tmp_path / "job",
         backend=MappingBackend({CERN_LFN: CERN_PFN}),
         cache=PrefixCache(tmp_path / "cache.json"),
         payload=_payload(tmp_path),
         submit=False,
     )
-    assert result.spec.proxy is None
-    items = submit_items(result.spec)
-    assert "x509userproxy" not in items
-    assert "use_x509userproxy" not in items
-    assert result.rendered.workload["auth"] == {"mode": "x509"}
+    assert result.spec.xrd_loglevel == "Debug"
+    assert 'XRD_LOGLEVEL=Debug' in result.submit_file.read_text(encoding="utf-8")
 
 
-def test_submit_cell_attaches_proxy_when_auth_proxy_set(
+def test_submit_cell_transfers_proxy_without_yaml_auth_proxy(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    proxy = tmp_path / "x509up"
-    proxy.write_text("proxy", encoding="utf-8")
-    monkeypatch.setenv("X509_USER_PROXY", str(proxy))
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        campaign_id="proxy",
-        matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
-        auth={"proxy": {"min_ttl_s": 25200}},
-    )
-    config = load_config(yaml_path)
+    proxy = set_x509_proxy(tmp_path, monkeypatch)
+    config = load_config(fixtures_dir / "controller.yaml")
+    assert config.auth.proxy is None
     result = submit_cell(
         config,
         "T2_CH_CERN",
@@ -330,18 +342,11 @@ def test_submit_cell_attaches_proxy_when_auth_proxy_set(
     assert result.rendered.workload["auth"] == {"mode": "x509"}
 
 
-def test_submit_cell_errors_if_auth_proxy_missing_file(
+def test_submit_cell_errors_if_x509_proxy_missing(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
     monkeypatch.delenv("X509_USER_PROXY", raising=False)
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        campaign_id="proxy",
-        matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
-        auth={"proxy": {"min_ttl_s": 25200}},
-    )
-    config = load_config(yaml_path)
+    config = load_config(fixtures_dir / "controller.yaml")
     with pytest.raises(SubmitError, match="X509_USER_PROXY"):
         submit_cell(
             config,
@@ -359,7 +364,7 @@ def test_submit_cell_errors_if_auth_proxy_missing_file(
 def test_submit_cell_queues_via_backend(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     config = load_config(fixtures_dir / "controller.yaml")
     recorder = RecordingCondor()
     result = submit_cell(
@@ -387,7 +392,7 @@ def test_submit_cell_queues_via_backend(
 def test_submit_plan_queues_n_per_cell(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     config = load_config(fixtures_dir / "controller.yaml")
     recorder = RecordingCondor()
     jobs = submit_plan(
@@ -419,7 +424,7 @@ def test_submit_plan_queues_n_per_cell(
 def test_submit_plan_fetches_payload_once(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    set_x509_proxy(tmp_path, monkeypatch)
     calls = {"n": 0}
 
     def _once(config: object, arch: str | None = None) -> Payload:

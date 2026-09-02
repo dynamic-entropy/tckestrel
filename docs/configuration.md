@@ -37,10 +37,8 @@ submit:
 
 auth:
   accounting_group: group_CMS.<your-group>
-  # Storage proxy for xrdhover (JDL x509userproxy). Independent of Condor IDTOKENS.
-  # Omit if you are not transferring a submit-host proxy; job.json is still auth.mode x509.
-  # proxy:
-  #   min_ttl_s: 25200
+  proxy:
+    min_ttl_s: 25200
 
 loop:
   max_idle_jobs_per_cell: 4
@@ -96,6 +94,7 @@ Used by `tckestrel payload` and by submit (which fetches if needed). The WN glid
 | `binary` | no | unset | Pin a file; skips fetch for `linux-amd64`. Other arches still use `cache_dir`. Pin an el9 binary. |
 | `cmssw` | no | `CMSSW_20_1_0_pre2` | CVMFS release for cmsenv. Must ship XRootD 6 (`libXrdCl.so.6`). 15.x–20.0 still ship XRootD 5. |
 | `required_os` | no | `rhel9` | Condor `+REQUIRED_OS`. Must match `cmssw` (`el9_*` → `rhel9`) and the payload ABI. |
+| `xrd_loglevel` | no | unset (XrdCl default) | JDL `environment` `XRD_LOGLEVEL` (`Dump` / `Debug` / `Info` / `Warning` / `Error`). `Debug` for FNAL Auth failed. Wrapper also prints `voms-proxy-info --all` on the WN. |
 
 ## `submit`
 
@@ -117,24 +116,24 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | `arch` | no | `X86_64` | Condor `TARGET.Arch`. `X86_64` or `aarch64` (`x86_64` / `amd64` / `linux-amd64` / `arm64` / `linux-aarch64` accepted). Also selects the xrdhover artifact (`linux-amd64` / `linux-aarch64`). CMS glideins are `X86_64`. |
 | `opsys` | no | `LINUX` | Condor `TARGET.OpSys`. Only `LINUX` (`Linux` / `linux` accepted). |
 | `cpus` | no | `1` | Condor `request_cpus`. Alias: `request_cpus`. |
-| `memory_mb` | no | `2048` | Condor `request_memory`. Aliases: `memory`, `request_memory_mb`. |
+| `memory_mb` | no | `1024` | Condor `request_memory`. Aliases: `memory`, `request_memory_mb`. |
 | `disk_mb` | no | `2048` | Condor `request_disk`. Aliases: `disk`, `request_disk_mb`. |
 
 `submit.request_cpus`, `submit.request_memory_mb`, `submit.request_disk_mb`, and `submit.arch` are rejected. A top-level `requirements:` section is rejected.
 
 ## `auth`
 
-Two credentials, not one:
+Two independent credentials. Do not mix them.
 
-- **Condor client** (schedd / collector) is the process environment (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, IDTOKEN files, or an x509 proxy used only to talk to HTCondor). Not a YAML key. IDTOKEN submit does not need a proxy file on the submit host.
-- **xrdhover / storage** is x509 via `X509_USER_PROXY` on the worker (`job.json` always has `auth.mode: x509`). That is how reads authenticate. Storage tokens are not implemented.
+- **Condor client** (schedd / collector): process environment only (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, IDTOKEN files). Not a YAML key.
+- **xrdhover / storage**: `X509_USER_PROXY` must be a file at `tckestrel submit`. That path is always written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
 
-You can use IDTOKENS for the schedd and still ship a storage proxy to the job. `auth.proxy` is that storage proxy (JDL `x509userproxy`), not Condor client auth.
+Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `accounting_group` | no | unset | Written as `accounting_group` and `+AccountingGroup`. Use the group the schedd maps you into (SI / JWT docs). Override with `--accounting-group` on `submit`. |
-| `proxy` | no | omitted | Mapping. If present, the JDL sets `use_x509userproxy` / `x509userproxy` from `X509_USER_PROXY` (must be a file) so xrdhover has a storage proxy at Execute. If omitted, those JDL lines are not written; `job.json` is still `auth.mode: x509` (glidein-injected proxy, or fail at start). |
+| `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. Override with `--accounting-group` on `submit`. |
+| `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
 | `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL intended at Execute (≥ duration + 300s). Loaded; not checked yet. |
 
 `submit.accounting_group` and `submit.proxy_min_ttl_s` are rejected.

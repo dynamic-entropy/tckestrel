@@ -52,6 +52,7 @@ class PayloadConfig:
     binary: Path | None = None
     cmssw: str = DEFAULT_CMSSW
     required_os: str = "rhel9"
+    xrd_loglevel: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ class RequirementsConfig:
     arch: str = DEFAULT_CONDOR_ARCH
     opsys: str = "LINUX"
     cpus: int = 1
-    memory_mb: int = 2048
+    memory_mb: int = 1024
     disk_mb: int = 2048
 
 
@@ -77,16 +78,15 @@ class SubmitConfig:
 
 @dataclass(frozen=True)
 class ProxyConfig:
-    """Storage x509 proxy transferred in the JDL for xrdhover reads.
-
-    Independent of Condor client auth (IDTOKENS vs x509 for schedd/collector).
-    """
+    """xrdhover storage-proxy TTL. The file is always ``X509_USER_PROXY`` at submit."""
 
     min_ttl_s: int
 
 
 @dataclass(frozen=True)
 class AuthConfig:
+    """Job accounting and xrdhover proxy TTL. Condor client auth is process env only."""
+
     accounting_group: str | None = None
     proxy: ProxyConfig | None = None
 
@@ -316,7 +316,7 @@ PLAN_KEYS = frozenset(
     }
 )
 PAYLOAD_KEYS = frozenset(
-    {"xrdhover_version", "cache_dir", "binary", "cmssw", "required_os"}
+    {"xrdhover_version", "cache_dir", "binary", "cmssw", "required_os", "xrd_loglevel"}
 )
 SUBMIT_KEYS = frozenset(
     {
@@ -392,7 +392,7 @@ def _load_requirements(raw: dict, submit: dict) -> RequirementsConfig:
                 req,
                 ("memory_mb", "memory", "request_memory_mb"),
                 "submit.requirements.memory_mb",
-                2048,
+                1024,
             ),
             minimum=1,
         ),
@@ -424,9 +424,7 @@ def _load_auth(raw: dict) -> AuthConfig:
     proxy: ProxyConfig | None = None
     if proxy_raw not in (None, ""):
         if not isinstance(proxy_raw, dict):
-            raise ConfigError(
-                "auth.proxy must be a mapping (omit it if the job has no x509 proxy)"
-            )
+            raise ConfigError("auth.proxy must be a mapping")
         _reject_unknown_keys(proxy_raw, PROXY_KEYS, "auth.proxy")
         min_ttl = _need(proxy_raw, "min_ttl_s", "auth.proxy.min_ttl_s")
         proxy = ProxyConfig(
@@ -445,6 +443,18 @@ def _xrdhover_version(raw: object) -> str:
     text = text.lstrip("v")
     if not text:
         raise ConfigError("payload.xrdhover_version must be non-empty")
+    return text
+
+
+def _optional_xrd_loglevel(raw: object) -> str | None:
+    text = _optional_text(raw)
+    if text is None:
+        return None
+    allowed = {"Dump", "Debug", "Info", "Warning", "Error"}
+    if text not in allowed:
+        raise ConfigError(
+            "payload.xrd_loglevel must be Dump, Debug, Info, Warning, or Error"
+        )
     return text
 
 
@@ -521,6 +531,7 @@ def load_config(path: str | Path) -> Config:
             binary=_optional_path(payload, "binary", config_dir),
             cmssw=_require_cmssw(_opt(payload, "cmssw", DEFAULT_CMSSW)),
             required_os=_require_os(_opt(payload, "required_os", "rhel9")),
+            xrd_loglevel=_optional_xrd_loglevel(_opt(payload, "xrd_loglevel")),
         ),
         submit=SubmitConfig(
             pushgateway_url=str(

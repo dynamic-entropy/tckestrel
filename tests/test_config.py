@@ -17,10 +17,11 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.plan.job_duration_s == 7200
     assert config.payload.required_os == "rhel9"
     assert config.submit.requirements.cpus == 1
-    assert config.submit.requirements.memory_mb == 2048
+    assert config.submit.requirements.memory_mb == 1024
     assert config.submit.requirements.disk_mb == 2048
     assert config.submit.condor_pool is None
     assert config.payload.cmssw == "CMSSW_20_1_0_pre2"
+    assert config.payload.xrd_loglevel is None
     assert config.submit.keep_claim_idle_s == 600
     assert config.submit.requirements.arch == "X86_64"
     assert config.submit.requirements.opsys == "LINUX"
@@ -56,6 +57,26 @@ def test_xrdhover_version_strips_v(tmp_path: Path, fixtures_dir: Path) -> None:
     )
     config = load_config(yaml_path)
     assert config.payload.xrdhover_version == "0.2.0"
+
+
+def test_load_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        payload={"xrd_loglevel": "Debug"},
+    )
+    config = load_config(yaml_path)
+    assert config.payload.xrd_loglevel == "Debug"
+
+
+def test_rejects_unknown_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        payload={"xrd_loglevel": "verbose"},
+    )
+    with pytest.raises(ConfigError, match="payload.xrd_loglevel"):
+        load_config(path)
 
 
 def test_filelists_dir_optional(fixtures_dir: Path) -> None:

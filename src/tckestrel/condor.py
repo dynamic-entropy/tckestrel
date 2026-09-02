@@ -40,10 +40,10 @@ class SubmitSpec:
     source: str
     run_id: str
     job_id: str
-    proxy: Path | None = None
+    proxy: Path | None = None  # xrdhover storage; make_spec always sets X509_USER_PROXY
     required_os: str = "rhel9"
     request_cpus: int = 1
-    request_memory_mb: int = 2048
+    request_memory_mb: int = 1024
     request_disk_mb: int = 2048
     event_log: Path | None = None
     payload: Path | None = None
@@ -52,6 +52,7 @@ class SubmitSpec:
     accounting_group: str | None = None
     arch: str = DEFAULT_CONDOR_ARCH
     opsys: str = "LINUX"
+    xrd_loglevel: str | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,8 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
     if spec.proxy is not None:
         items["use_x509userproxy"] = "true"
         items["x509userproxy"] = str(spec.proxy)
+    if spec.xrd_loglevel:
+        items["environment"] = f'"XRD_LOGLEVEL={spec.xrd_loglevel}"'
     return items
 
 
@@ -166,6 +169,7 @@ def submit_text(spec: SubmitSpec) -> str:
 
 
 def proxy_path() -> Path | None:
+    """xrdhover storage proxy. Independent of Condor client auth (IDTOKENS)."""
     raw = os.environ.get("X509_USER_PROXY")
     if not raw:
         return None

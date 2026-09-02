@@ -52,14 +52,12 @@ def packaged_wrapper() -> Path:
     return Path(__file__).resolve().parent / WRAPPER_NAME
 
 
-def _job_proxy(config: Config) -> Path | None:
-    if config.auth.proxy is None:
-        return None
+def _xrdhover_proxy() -> Path:
     path = proxy_path()
     if path is None:
         raise SubmitError(
-            "auth.proxy is set but X509_USER_PROXY is unset or not a file "
-            "(storage proxy for xrdhover, not Condor IDTOKENS)"
+            "xrdhover needs X509_USER_PROXY to be a file (storage reads); "
+            "Condor IDTOKENS do not provide this"
         )
     return path
 
@@ -85,7 +83,7 @@ def make_spec(
         source=rendered.source,
         run_id=rendered.run_id,
         job_id=rendered.job_id,
-        proxy=_job_proxy(config),
+        proxy=_xrdhover_proxy(),
         required_os=config.payload.required_os,
         request_cpus=config.submit.requirements.cpus,
         request_memory_mb=config.submit.requirements.memory_mb,
@@ -101,6 +99,7 @@ def make_spec(
         accounting_group=config.auth.accounting_group,
         arch=config.submit.requirements.arch,
         opsys=config.submit.requirements.opsys,
+        xrd_loglevel=config.payload.xrd_loglevel,
     )
 
 

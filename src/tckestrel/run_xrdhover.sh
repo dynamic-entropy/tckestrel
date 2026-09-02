@@ -26,6 +26,7 @@ XRDHOVER="${SANDBOX}/xrdhover"
 SAVED_PROXY="${X509_USER_PROXY:-}"
 SAVED_CERT_DIR="${X509_CERT_DIR:-}"
 SAVED_HOME="${HOME:-}"
+SAVED_XRD_LOGLEVEL="${XRD_LOGLEVEL:-}"
 
 if [ ! -x "$XRDHOVER" ]; then
   echo "tckestrel: xrdhover is not in the sandbox" >&2
@@ -124,6 +125,21 @@ if [ -z "${HOME:-}" ] || [ ! -w "${HOME:-/}" ]; then
 fi
 if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR}" ]; then
   export TMPDIR="$SANDBOX"
+fi
+if [ -n "$SAVED_XRD_LOGLEVEL" ]; then
+  export XRD_LOGLEVEL="$SAVED_XRD_LOGLEVEL"
+fi
+
+echo "tckestrel: XRD_LOGLEVEL=${XRD_LOGLEVEL:-} X509_USER_PROXY=${X509_USER_PROXY:-unset} X509_CERT_DIR=${X509_CERT_DIR:-unset}" >&2
+if [ -n "${X509_USER_PROXY:-}" ]; then
+  ls -l "$X509_USER_PROXY" >&2 || true
+fi
+if command -v voms-proxy-info >/dev/null 2>&1; then
+  echo "tckestrel: voms-proxy-info --all" >&2
+  voms-proxy-info --all >&2 || true
+elif [ -n "${X509_USER_PROXY:-}" ] && [ -f "${X509_USER_PROXY}" ]; then
+  echo "tckestrel: voms-proxy-info not on PATH; openssl x509" >&2
+  openssl x509 -in "$X509_USER_PROXY" -noout -subject -issuer -dates >&2 || true
 fi
 # Host /lib64 is a fallback only. Prepending it hid gcc's libstdc++ and broke
 # CMSSW libXrdCl.so.6 (GLIBCXX_3.4.3x / CXXABI_1.3.15). scram's path stays first.
