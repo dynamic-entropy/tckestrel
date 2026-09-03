@@ -13,7 +13,7 @@ plan:
   job_duration_s: 300
 
 payload:
-  xrdhover_version: "0.4.1"
+  xrdhover_version: "0.4.3"
   required_os: rhel9
 
 submit:

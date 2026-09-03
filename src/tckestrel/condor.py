@@ -76,6 +76,7 @@ class CondorJob:
     run_id: str
     job_id: str
     chirp_achieved_rate: float | None = None
+    chirp_target_rate: float | None = None
     chirp_bytes_total: int | None = None
     chirp_sessions_ok: int | None = None
     chirp_sessions_fail: int | None = None
@@ -225,6 +226,7 @@ def _run_condor(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 
 CHIRP_ATTRS = [
     "ChirpXrdhoverAchievedRate",
+    "ChirpXrdhoverTargetRate",
     "ChirpXrdhoverBytesTotal",
     "ChirpXrdhoverSessionsOk",
     "ChirpXrdhoverSessionsFail",
@@ -233,10 +235,27 @@ CHIRP_ATTRS = [
     "ChirpXrdhoverWallS",
 ]
 
+Q_IDENTITY_ATTRS = [
+    "ClusterId",
+    "ProcId",
+    "JobStatus",
+    "DESIRED_Sites",
+    "TckestrelSource",
+    "TckestrelCampaign",
+    "TckestrelDest",
+    "TckestrelRunId",
+    "TckestrelJobId",
+]
+Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS]
+
+
+def _cli_undefined(value: str) -> bool:
+    return value in ("", "-", "undefined", "undefined.")
+
 
 def _opt_float(ad: object, key: str) -> float | None:
     v = ad.get(key)
-    if v is None or v == "undefined":
+    if v is None or (isinstance(v, str) and _cli_undefined(v)):
         return None
     try:
         return float(v)
@@ -246,12 +265,22 @@ def _opt_float(ad: object, key: str) -> float | None:
 
 def _opt_int(ad: object, key: str) -> int | None:
     v = ad.get(key)
-    if v is None or v == "undefined":
+    if v is None or (isinstance(v, str) and _cli_undefined(v)):
         return None
     try:
-        return int(v)
+        return int(float(v))
     except (TypeError, ValueError):
         return None
+
+
+def job_from_q_fields(fields: list[str]) -> CondorJob | None:
+    """Parse one ``condor_q -af`` line (identity attrs, then ``CHIRP_ATTRS``)."""
+    need = len(Q_AF_ATTRS)
+    if len(fields) < len(Q_IDENTITY_ATTRS):
+        return None
+    padded = fields + ["undefined"] * (need - len(fields))
+    ad = dict(zip(Q_AF_ATTRS, padded, strict=False))
+    return _job_from_ad(ad)
 
 
 def _job_from_ad(ad: object) -> CondorJob:
@@ -266,6 +295,7 @@ def _job_from_ad(ad: object) -> CondorJob:
         run_id=str(ad.get("TckestrelRunId") or ""),
         job_id=str(ad.get("TckestrelJobId") or ""),
         chirp_achieved_rate=_opt_float(ad, "ChirpXrdhoverAchievedRate"),
+        chirp_target_rate=_opt_float(ad, "ChirpXrdhoverTargetRate"),
         chirp_bytes_total=_opt_int(ad, "ChirpXrdhoverBytesTotal"),
         chirp_sessions_ok=_opt_int(ad, "ChirpXrdhoverSessionsOk"),
         chirp_sessions_fail=_opt_int(ad, "ChirpXrdhoverSessionsFail"),
@@ -310,15 +340,7 @@ class LiveCondor:
         htcondor = _import_htcondor()
         constraint = campaign_constraint(campaign_id, source, dest)
         projection = [
-            "ClusterId",
-            "ProcId",
-            "JobStatus",
-            "DESIRED_Sites",
-            "TckestrelCampaign",
-            "TckestrelSource",
-            "TckestrelDest",
-            "TckestrelRunId",
-            "TckestrelJobId",
+            *Q_IDENTITY_ATTRS,
             *CHIRP_ATTRS,
         ]
         try:
@@ -340,15 +362,7 @@ class LiveCondor:
                 "-const",
                 constraint,
                 "-af",
-                "ClusterId",
-                "ProcId",
-                "JobStatus",
-                "DESIRED_Sites",
-                "TckestrelSource",
-                "TckestrelCampaign",
-                "TckestrelDest",
-                "TckestrelRunId",
-                "TckestrelJobId",
+                *Q_AF_ATTRS,
                 pool=self.pool,
                 schedd=self.schedd,
             )
@@ -358,22 +372,9 @@ class LiveCondor:
             raise CondorError(f"condor_q failed ({proc.returncode}): {err}")
         rows: list[CondorJob] = []
         for line in proc.stdout.splitlines():
-            fields = line.split(None, 8)
-            if len(fields) < 9:
-                continue
-            status = int(fields[2]) if fields[2].isdigit() else 0
-            rows.append(
-                CondorJob(
-                    cluster=int(fields[0]),
-                    proc=int(fields[1]) if fields[1].isdigit() else 0,
-                    status=JOB_STATUS.get(status, fields[2]),
-                    dest=fields[3],
-                    source=fields[4],
-                    campaign_id=fields[5],
-                    run_id=fields[7],
-                    job_id=fields[8],
-                )
-            )
+            job = job_from_q_fields(line.split())
+            if job is not None:
+                rows.append(job)
         return rows
 
     def remove(

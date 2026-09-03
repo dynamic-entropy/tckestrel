@@ -9,6 +9,7 @@ from tckestrel.condor import (
     SubmitSpec,
     campaign_constraint,
     condor_argv,
+    job_from_q_fields,
     submit_items,
     submit_text,
 )
@@ -197,6 +198,66 @@ def test_campaign_constraint() -> None:
         'TckestrelCampaign == "camp" && TckestrelSource == "T2_CH_CERN" '
         '&& TckestrelDest == "T1_US_FNAL"'
     )
+
+
+def test_job_from_q_fields_chirp() -> None:
+    job = job_from_q_fields(
+        [
+            "1391501",
+            "0",
+            "2",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN",
+            "rate-hold-n1",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            "24800000",
+            "25000000",
+            "3200000000",
+            "40",
+            "0",
+            "0",
+            "8",
+            "180.5",
+        ]
+    )
+    assert job is not None
+    assert job.cluster == 1391501
+    assert job.status == "Running"
+    assert job.dest == "T2_ES_CIEMAT"
+    assert job.chirp_achieved_rate == 24800000
+    assert job.chirp_target_rate == 25000000
+    assert job.chirp_bytes_total == 3200000000
+    assert job.chirp_sessions_ok == 40
+    assert job.chirp_sessions_fail == 0
+    assert job.chirp_wall_s == 180.5
+
+
+def test_job_from_q_fields_undefined_chirp() -> None:
+    job = job_from_q_fields(
+        [
+            "100",
+            "0",
+            "1",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN",
+            "rate-hold-n1",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+        ]
+    )
+    assert job is not None
+    assert job.status == "Idle"
+    assert job.chirp_achieved_rate is None
+    assert job.chirp_target_rate is None
+    assert job.chirp_bytes_total is None
+    assert job.chirp_wall_s is None
+
+
+def test_job_from_q_fields_short_line() -> None:
+    assert job_from_q_fields(["100", "0"]) is None
 
 
 def test_submit_cell_dry_run_writes_sub(

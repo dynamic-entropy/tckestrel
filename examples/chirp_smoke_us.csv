@@ -1,2 +1,2 @@
-source,T2_US_Nebraska
-T2_CH_CERN,0.2
+source,T2_US_Caltech,T2_US_MIT,T2_US_Nebraska,T2_US_Purdue,T2_US_UCSD,T2_US_Wisconsin
+T2_CH_CERN,0.2,0.2,0.2,0.2,0.2,0.2

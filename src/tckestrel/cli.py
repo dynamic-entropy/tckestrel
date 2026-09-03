@@ -274,8 +274,33 @@ def _cmd_submit(
     return 0
 
 
+def _fmt_opt(value: float | int | None, spec: str) -> str:
+    if value is None:
+        return "-"
+    return format(value, spec)
+
+
+def _fmt_ok_fail(ok: int | None, fail: int | None) -> str:
+    if ok is None and fail is None:
+        return "-"
+    left = "-" if ok is None else str(ok)
+    right = "-" if fail is None else str(fail)
+    return f"{left}/{right}"
+
+
 def format_jobs(rows: list[CondorJob]) -> str:
-    headers = ("cluster", "status", "source", "dest", "job_id")
+    headers = (
+        "cluster",
+        "status",
+        "source",
+        "dest",
+        "job_id",
+        "achieved",
+        "target",
+        "bytes",
+        "ok/fail",
+        "wall_s",
+    )
     body = [
         [
             f"{row.cluster}.{row.proc}",
@@ -283,6 +308,11 @@ def format_jobs(rows: list[CondorJob]) -> str:
             row.source,
             row.dest,
             row.job_id,
+            _fmt_opt(row.chirp_achieved_rate, ".4g"),
+            _fmt_opt(row.chirp_target_rate, ".4g"),
+            _fmt_opt(row.chirp_bytes_total, "d"),
+            _fmt_ok_fail(row.chirp_sessions_ok, row.chirp_sessions_fail),
+            _fmt_opt(row.chirp_wall_s, ".1f"),
         ]
         for row in rows
     ]

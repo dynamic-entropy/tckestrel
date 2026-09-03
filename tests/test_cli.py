@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 
 from helpers import dump_controller, set_x509_proxy
-from tckestrel.cli import main
-from tckestrel.condor import RecordingCondor, SubmitSpec
+from tckestrel.cli import format_jobs, main
+from tckestrel.condor import CondorJob, RecordingCondor, SubmitSpec
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 
@@ -355,6 +355,10 @@ def test_jobs_and_rm_cli(
     assert "100.0" in captured.out
     assert "listed.0" in captured.out
     assert "T1_US_FNAL" in captured.out
+    assert "achieved" in captured.out
+    assert "target" in captured.out
+    assert "ok/fail" in captured.out
+    assert "wall_s" in captured.out
     code = main(
         [
             "rm",
@@ -367,6 +371,67 @@ def test_jobs_and_rm_cli(
     assert "removed 1" in captured.out
     assert 'TckestrelCampaign == "test-6cell"' in captured.out
     assert recorder.query("test-6cell") == []
+
+
+def test_format_jobs_prints_chirp_rates() -> None:
+    text = format_jobs(
+        [
+            CondorJob(
+                cluster=1391501,
+                proc=0,
+                status="Running",
+                dest="T2_ES_CIEMAT",
+                source="T2_CH_CERN",
+                campaign_id="rate-hold-n1",
+                run_id="T2_CH_CERN__T2_ES_CIEMAT",
+                job_id="T2_CH_CERN__T2_ES_CIEMAT",
+                chirp_achieved_rate=2.48e7,
+                chirp_target_rate=2.5e7,
+                chirp_bytes_total=3_200_000_000,
+                chirp_sessions_ok=40,
+                chirp_sessions_fail=0,
+                chirp_wall_s=180.5,
+            )
+        ]
+    )
+    header = text.splitlines()[0]
+    assert header.split() == [
+        "cluster",
+        "status",
+        "source",
+        "dest",
+        "job_id",
+        "achieved",
+        "target",
+        "bytes",
+        "ok/fail",
+        "wall_s",
+    ]
+    assert "2.48e+07" in text
+    assert "2.5e+07" in text
+    assert "3200000000" in text
+    assert "40/0" in text
+    assert "180.5" in text
+
+
+def test_format_jobs_dashes_missing_chirp() -> None:
+    text = format_jobs(
+        [
+            CondorJob(
+                cluster=100,
+                proc=0,
+                status="Idle",
+                dest="T2_ES_CIEMAT",
+                source="T2_CH_CERN",
+                campaign_id="rate-hold-n1",
+                run_id="T2_CH_CERN__T2_ES_CIEMAT",
+                job_id="T2_CH_CERN__T2_ES_CIEMAT",
+            )
+        ]
+    )
+    row = text.splitlines()[1]
+    assert "Idle" in row
+    assert row.count("-") >= 4
 
 
 def test_payload_cli_uses_cache(
