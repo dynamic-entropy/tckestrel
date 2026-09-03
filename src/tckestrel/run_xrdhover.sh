@@ -28,6 +28,13 @@ SAVED_CERT_DIR="${X509_CERT_DIR:-}"
 SAVED_HOME="${HOME:-}"
 SAVED_XRD_LOGLEVEL="${XRD_LOGLEVEL:-}"
 
+# condor_chirp in CMS glideins is a Python script (htchirp).  CMSSW's
+# Python 3.12 removes inspect.getargspec, breaking htchirp.  Save the
+# pre-cmsenv PATH so xrdhover can restore it when fork/exec-ing chirp.
+export XRDHOVER_ORIG_PATH="${PATH:-}"
+export XRDHOVER_ORIG_PYTHONPATH="${PYTHONPATH:-}"
+export XRDHOVER_ORIG_PYTHONHOME="${PYTHONHOME:-}"
+
 if [ ! -x "$XRDHOVER" ]; then
   echo "tckestrel: xrdhover is not in the sandbox" >&2
   exit 2
@@ -155,6 +162,21 @@ if command -v ldd >/dev/null 2>&1; then
   if ldd "$XRDHOVER" 2>/dev/null | grep -q "not found"; then
     echo "tckestrel: xrdhover has unresolved libraries (exit 2)" >&2
     exit 2
+  fi
+fi
+
+echo "tckestrel: _CONDOR_CHIRP_CONFIG=${_CONDOR_CHIRP_CONFIG:-unset}" >&2
+if [ -n "${_CONDOR_CHIRP_CONFIG:-}" ]; then
+  chirp_dir=$(dirname "$_CONDOR_CHIRP_CONFIG")
+  echo "tckestrel: chirp config dir: ${chirp_dir}" >&2
+  ls -la "${chirp_dir}/condor_chirp" "${chirp_dir}/../bin/condor_chirp" 2>&1 >&2 || true
+  if [ -x "${chirp_dir}/condor_chirp" ]; then
+    echo "tckestrel: condor_chirp found at ${chirp_dir}/condor_chirp" >&2
+  elif [ -x "${chirp_dir}/../bin/condor_chirp" ]; then
+    echo "tckestrel: condor_chirp found at ${chirp_dir}/../bin/condor_chirp" >&2
+  else
+    echo "tckestrel: condor_chirp NOT found near chirp config" >&2
+    command -v condor_chirp >&2 && echo "tckestrel: condor_chirp on PATH: $(command -v condor_chirp)" >&2 || echo "tckestrel: condor_chirp NOT on PATH" >&2
   fi
 fi
 
