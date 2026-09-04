@@ -28,6 +28,7 @@ def test_format_si_bit_rate() -> None:
 def test_format_duration() -> None:
     assert format_duration(7200) == "2h"
     assert format_duration(15) == "15s"
+    assert format_duration(30) == "30s"
     assert format_duration(120) == "2m"
 
 

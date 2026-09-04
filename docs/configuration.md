@@ -104,7 +104,7 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 |---|---|---|---|
 | `pushgateway_url` | no | `""` (disabled) | Pushgateway base URL written into `job.json`. Campaign: `https://xrdprom.cern.ch:2094`. Optional when chirp is used. |
 | `chirp_prom_path` | no | `""` (disabled) | Remote directory on the AP for `.prom` files written by `condor_chirp put`. Set to the Alloy textfile collector directory (e.g. `/home/grid/rchauhan/alloy/textfile_collector/`). When set, `sinks.chirp` is included in `job.json` and `want_io_proxy = true` is added to the JDL. |
-| `snapshot_interval_s` | no | `15` | How often xrdhover snapshots / pushes (`sinks.snapshot_interval`). |
+| `snapshot_interval_s` | no | `15` without chirp; `30` when `chirp_prom_path` is set | How often xrdhover snapshots / pushes (`sinks.snapshot_interval`). Chirp ClassAds and `.prom` puts share this clock with the Pushgateway PUT. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |

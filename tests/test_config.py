@@ -32,6 +32,8 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.loop.rate_deadband_frac == 0.05
     assert config.auth.accounting_group is None
     assert config.auth.proxy is None
+    assert config.submit.snapshot_interval_s == 15
+    assert config.submit.chirp_prom_path == ""
 
 
 def test_xrdhover_expands_home(tmp_path: Path, fixtures_dir: Path, monkeypatch: object) -> None:
@@ -369,3 +371,42 @@ def test_rejects_max_bytes_per_file_zero(tmp_path: Path, fixtures_dir: Path) -> 
     )
     with pytest.raises(ConfigError, match="max_bytes_per_file"):
         load_config(path)
+
+
+def test_snapshot_interval_defaults_to_15_without_chirp(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+    )
+    config = load_config(yaml_path)
+    assert config.submit.snapshot_interval_s == 15
+
+
+def test_snapshot_interval_defaults_to_30_with_chirp(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"chirp_prom_path": "/var/lib/node_exporter/textfile_collector/"},
+    )
+    config = load_config(yaml_path)
+    assert config.submit.chirp_prom_path.endswith("textfile_collector/")
+    assert config.submit.snapshot_interval_s == 30
+
+
+def test_chirp_snapshot_interval_explicit_wins(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={
+            "chirp_prom_path": "/var/lib/node_exporter/textfile_collector/",
+            "snapshot_interval_s": 15,
+        },
+    )
+    config = load_config(yaml_path)
+    assert config.submit.snapshot_interval_s == 15

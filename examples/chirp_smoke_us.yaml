@@ -19,7 +19,7 @@ payload:
 submit:
   chirp_prom_path: /home/grid/rchauhan/alloy/textfile_collector/
   pushgateway_url: ""
-  snapshot_interval_s: 15
+  snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   condor_schedd: crab3@vocms059.cern.ch
   keep_claim_idle_s: 600

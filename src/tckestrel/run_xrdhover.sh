@@ -26,6 +26,39 @@ done
 SANDBOX=$(pwd)
 XRDHOVER="${SANDBOX}/xrdhover"
 
+# Locate condor_chirp before cmsset_default.sh rewrites PATH. On CMS Connect
+# glideins the config file is often /srv/... while the binary lives in the
+# glidein Condor tree or on the original PATH.
+find_condor_chirp() {
+  local d c
+  if [ -n "${_CONDOR_CHIRP_CONFIG:-}" ]; then
+    d=$(dirname "$_CONDOR_CHIRP_CONFIG")
+    for c in "$d/condor_chirp" "$d/../bin/condor_chirp" "$d/../libexec/condor_chirp"; do
+      if [ -x "$c" ]; then
+        printf '%s' "$c"
+        return 0
+      fi
+    done
+  fi
+  for d in \
+    ${CONDOR_LOCATION:+"$CONDOR_LOCATION/bin"} \
+    ${CONDOR_LOCATION:+"$CONDOR_LOCATION/sbin"} \
+    ${CONDOR_LOCATION:+"$CONDOR_LOCATION/libexec"} \
+    ${GLIDEIN_CONDOR_DIR:+"$GLIDEIN_CONDOR_DIR/bin"} \
+    /usr/libexec/condor \
+    /usr/bin \
+    /usr/sbin
+  do
+    if [ -x "$d/condor_chirp" ]; then
+      printf '%s' "$d/condor_chirp"
+      return 0
+    fi
+  done
+  command -v condor_chirp 2>/dev/null || return 1
+}
+
+CHIRP=$(find_condor_chirp || true)
+
 if [ ! -x "$XRDHOVER" ]; then
   echo "tckestrel: xrdhover is not in the sandbox" >&2
   exit 2
@@ -157,19 +190,12 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
-echo "tckestrel: _CONDOR_CHIRP_CONFIG=${_CONDOR_CHIRP_CONFIG:-unset}" >&2
-if [ -n "${_CONDOR_CHIRP_CONFIG:-}" ]; then
-  chirp_dir=$(dirname "$_CONDOR_CHIRP_CONFIG")
-  echo "tckestrel: chirp config dir: ${chirp_dir}" >&2
-  ls -la "${chirp_dir}/condor_chirp" "${chirp_dir}/../bin/condor_chirp" 2>&1 >&2 || true
-  if [ -x "${chirp_dir}/condor_chirp" ]; then
-    echo "tckestrel: condor_chirp found at ${chirp_dir}/condor_chirp" >&2
-  elif [ -x "${chirp_dir}/../bin/condor_chirp" ]; then
-    echo "tckestrel: condor_chirp found at ${chirp_dir}/../bin/condor_chirp" >&2
-  else
-    echo "tckestrel: condor_chirp NOT found near chirp config" >&2
-    command -v condor_chirp >&2 && echo "tckestrel: condor_chirp on PATH: $(command -v condor_chirp)" >&2 || echo "tckestrel: condor_chirp NOT on PATH" >&2
-  fi
+echo "tckestrel: _CONDOR_CHIRP_CONFIG=${_CONDOR_CHIRP_CONFIG:-unset} CONDOR_LOCATION=${CONDOR_LOCATION:-unset} GLIDEIN_CONDOR_DIR=${GLIDEIN_CONDOR_DIR:-unset}" >&2
+if [ -n "$CHIRP" ]; then
+  echo "tckestrel: condor_chirp ${CHIRP}" >&2
+  export PATH="$(dirname "$CHIRP"):${PATH:-}"
+else
+  echo "tckestrel: condor_chirp not found (chirp metrics disabled)" >&2
 fi
 
 exec "$XRDHOVER" "$@"
