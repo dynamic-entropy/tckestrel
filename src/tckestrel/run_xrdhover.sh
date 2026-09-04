@@ -1,7 +1,9 @@
 #!/bin/bash
-# CMS Connect-style wrapper: cmsenv a host-OS-matching CMSSW, then exec xrdhover.
-# xrdhover only needs libXrdCl.so.6 from that release. Do not trust cmsset's
-# SCRAM_ARCH (it is usually el8) and do not cmsrel on the WN.
+# CMS Connect-style wrapper: take LD_LIBRARY_PATH from a host-OS-matching
+# CMSSW (libXrdCl.so.6 + that collection's libstdc++), then exec xrdhover.
+# Do not eval the rest of scram runtime (PATH / Python / X509 / ROOTSYS).
+# Do not trust cmsset's SCRAM_ARCH (it is usually el8) and do not cmsrel
+# on the WN.
 set -euo pipefail
 
 CMSSW="${CMSSW:-CMSSW_20_1_0_pre2}"
@@ -23,17 +25,6 @@ done
 
 SANDBOX=$(pwd)
 XRDHOVER="${SANDBOX}/xrdhover"
-SAVED_PROXY="${X509_USER_PROXY:-}"
-SAVED_CERT_DIR="${X509_CERT_DIR:-}"
-SAVED_HOME="${HOME:-}"
-SAVED_XRD_LOGLEVEL="${XRD_LOGLEVEL:-}"
-
-# condor_chirp in CMS glideins is a Python script (htchirp).  CMSSW's
-# Python 3.12 removes inspect.getargspec, breaking htchirp.  Save the
-# pre-cmsenv PATH so xrdhover can restore it when fork/exec-ing chirp.
-export XRDHOVER_ORIG_PATH="${PATH:-}"
-export XRDHOVER_ORIG_PYTHONPATH="${PYTHONPATH:-}"
-export XRDHOVER_ORIG_PYTHONHOME="${PYTHONHOME:-}"
 
 if [ ! -x "$XRDHOVER" ]; then
   echo "tckestrel: xrdhover is not in the sandbox" >&2
@@ -113,18 +104,22 @@ if [ -z "$rel" ]; then
 fi
 
 export SCRAM_ARCH
-echo "tckestrel: cmsenv ${rel} (SCRAM_ARCH=${SCRAM_ARCH} host=${host_os} cpu=${cpu})" >&2
+echo "tckestrel: LD_LIBRARY_PATH from ${rel} (SCRAM_ARCH=${SCRAM_ARCH} host=${host_os} cpu=${cpu})" >&2
 cd "$rel"
-eval "$(scramv1 runtime -sh)"
+# scram runtime also prints PATH/PYTHON*/X509/ROOTSYS/…. Only eval the library
+# path: xrdhover needs libXrdCl.so.6 + gcc's libstdc++; condor_chirp (htchirp)
+# needs the glidein's Python (CMSSW 3.12 dropped inspect.getargspec).
+ld_line=$(scramv1 runtime -sh | grep '^export LD_LIBRARY_PATH=' || true)
 cd "$SANDBOX"
-
-# cmsenv overwrites grid env and can point TMPDIR at a dead glidein path.
-if [ -n "$SAVED_PROXY" ] && [ -f "$SAVED_PROXY" ]; then
-  export X509_USER_PROXY="$SAVED_PROXY"
+if [ -z "$ld_line" ]; then
+  echo "tckestrel: scram runtime did not export LD_LIBRARY_PATH" >&2
+  exit 2
 fi
-if [ -n "$SAVED_CERT_DIR" ] && [ -d "$SAVED_CERT_DIR" ]; then
-  export X509_CERT_DIR="$SAVED_CERT_DIR"
-elif [ -d /cvmfs/cms.cern.ch/grid/etc/grid-security/certificates ]; then
+eval "$ld_line"
+
+# Glidein HOME/TMPDIR can be a dead path. X509_USER_PROXY is the JDL transfer
+# (not overwritten: we never eval'd scram's X509). Cert dir is a fallback only.
+if [ -z "${X509_CERT_DIR:-}" ] && [ -d /cvmfs/cms.cern.ch/grid/etc/grid-security/certificates ]; then
   export X509_CERT_DIR=/cvmfs/cms.cern.ch/grid/etc/grid-security/certificates
 fi
 if [ -z "${HOME:-}" ] || [ ! -w "${HOME:-/}" ]; then
@@ -132,9 +127,6 @@ if [ -z "${HOME:-}" ] || [ ! -w "${HOME:-/}" ]; then
 fi
 if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR}" ]; then
   export TMPDIR="$SANDBOX"
-fi
-if [ -n "$SAVED_XRD_LOGLEVEL" ]; then
-  export XRD_LOGLEVEL="$SAVED_XRD_LOGLEVEL"
 fi
 
 echo "tckestrel: XRD_LOGLEVEL=${XRD_LOGLEVEL:-} X509_USER_PROXY=${X509_USER_PROXY:-unset} X509_CERT_DIR=${X509_CERT_DIR:-unset}" >&2

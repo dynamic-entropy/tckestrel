@@ -85,14 +85,14 @@ Changing `max_job_rate_gbps` or `min_jobs_per_cell` does not require a Spark rer
 
 ## `payload`
 
-Used by `tckestrel payload` and by submit (which fetches if needed). The WN glidein does not provide `libXrdCl.so.6`; `run_xrdhover.sh` cmsenv’s `cmssw` so that library is on `LD_LIBRARY_PATH`. Fetched `linux-amd64` is an AlmaLinux 9 binary — do not cache an el10 tarball under that name.
+Used by `tckestrel payload` and by submit (which fetches if needed). The WN glidein does not provide `libXrdCl.so.6`; `run_xrdhover.sh` takes `LD_LIBRARY_PATH` from scram runtime of `cmssw`. Fetched `linux-amd64` is an AlmaLinux 9 binary — do not cache an el10 tarball under that name.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or `0.3.0`; a leading `v` is stripped). |
 | `cache_dir` | no | `$HOME/vendor/xrdhover` | Cache root: `<cache_dir>/<version>/<arch>/xrdhover`. |
 | `binary` | no | unset | Pin a file; skips fetch for `linux-amd64`. Other arches still use `cache_dir`. Pin an el9 binary. |
-| `cmssw` | no | `CMSSW_20_1_0_pre2` | CVMFS release for cmsenv. Must ship XRootD 6 (`libXrdCl.so.6`). 15.x–20.0 still ship XRootD 5. |
+| `cmssw` | no | `CMSSW_20_1_0_pre2` | CVMFS release whose scram `LD_LIBRARY_PATH` supplies `libXrdCl.so.6`. 15.x–20.0 still ship XRootD 5. |
 | `required_os` | no | `rhel9` | Condor `+REQUIRED_OS`. Must match `cmssw` (`el9_*` → `rhel9`) and the payload ABI. |
 | `xrd_loglevel` | no | unset (XrdCl default) | JDL `environment` `XRD_LOGLEVEL` (`Dump` / `Debug` / `Info` / `Warning` / `Error`). `Debug` for FNAL Auth failed. Wrapper also prints `voms-proxy-info --all` on the WN. |
 
