@@ -40,6 +40,7 @@ plan:
   max_bytes_per_file: 32000000
   job_duration_s: 1800
   target_rate_sum_gbps: 0.4
+  overshoot_percent: 10
 
 payload:
   xrdhover_version: "0.3.0"

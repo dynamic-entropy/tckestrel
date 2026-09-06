@@ -5,7 +5,13 @@ import pytest
 from helpers import dump_controller
 from tckestrel.config import load_config
 from tckestrel.matrix import Cell
-from tckestrel.plan import build_plan, has_missing, scale_cells
+from tckestrel.plan import apply_overshoot, build_plan, has_missing, scale_cells
+
+
+def test_apply_overshoot() -> None:
+    assert apply_overshoot(1.0, 10) == pytest.approx(1.1)
+    assert apply_overshoot(1.0, 0) == pytest.approx(1.0)
+    assert apply_overshoot(0.2, 10) == pytest.approx(0.22)
 
 
 def test_join_fixture_campaign(fixtures_dir: Path) -> None:
@@ -77,3 +83,36 @@ def test_target_rate_sum_scales_plan(tmp_path: Path, fixtures_dir: Path) -> None
     rows = build_plan(load_config(yaml_path))
     assert sum(r.rate_gbps for r in rows) == pytest.approx(0.06)
     assert all(r.n_jobs == 1 for r in rows)
+
+
+def test_overshoot_percent_inflates_job_rate_not_n(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,1.0\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="overshoot",
+        matrix=matrix,
+        plan={"max_job_rate_gbps": 0.2, "overshoot_percent": 10},
+    )
+    rows = build_plan(load_config(yaml_path))
+    assert len(rows) == 1
+    cell = rows[0]
+    assert cell.rate_gbps == pytest.approx(1.0)
+    assert cell.n_jobs == 5
+    assert cell.job_rate_gbps == pytest.approx(0.22)
+    assert cell.hold_rate_gbps == pytest.approx(1.1)
+
+
+def test_overshoot_percent_zero_matches_requested(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,1.0\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="no-overshoot",
+        matrix=matrix,
+        plan={"max_job_rate_gbps": 1.0},
+    )
+    cell = build_plan(load_config(yaml_path))[0]
+    assert cell.n_jobs == 1
+    assert cell.job_rate_gbps == pytest.approx(1.0)
+    assert cell.hold_rate_gbps == pytest.approx(1.0)

@@ -18,6 +18,7 @@ plan:
   max_bytes_per_file: 32000000
   job_duration_s: 1800
   target_rate_sum_gbps: 0.4
+  overshoot_percent: 10
 
 payload:
   xrdhover_version: "0.3.0"
@@ -67,10 +68,10 @@ Used by `tckestrel plan` (and by submit, which walks the plan). For each matrix 
 
 ```text
 N = max(min_jobs_per_cell, ceil(R / max_job_rate_gbps))
-job_rate_gbps = R / N
+job_rate_gbps = (R / N) × (1 + overshoot_percent / 100)
 ```
 
-`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process).
+`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket (and the LFN byte budget).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -78,10 +79,11 @@ job_rate_gbps = R / N
 | `min_jobs_per_cell` | yes | | Floor on `N`. Integer ≥ 1. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 8 MB. Not the LFN-pool slice and not bytes-per-file. |
 | `max_bytes_per_file` | no | `32000000` (32 MB) | Bytes read from one file then close (`pattern.max_bytes`). Do not set this to a PREMIX file size. |
-| `job_duration_s` | no | `7200` | Job wall clock. A submit takes sidecar LFNs until `cell_rate × job_duration_s` bytes, not the whole Spark list. Live hold: `1800`. |
+| `job_duration_s` | no | `7200` | Job wall clock. A submit takes sidecar LFNs until `hold_rate × job_duration_s` bytes, not the whole Spark list. Live hold: `1800`. |
 | `target_rate_sum_gbps` | no | unset (use matrix as-is) | Scale every matrix cell uniformly so rates sum to this. Spark 200 Gbps campaign → `10` for a 10 Gbps hold. |
+| `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Compensates for jobs that undershoot the requested rate. |
 
-Changing `max_job_rate_gbps` or `min_jobs_per_cell` does not require a Spark rerun. Changing which sites or rates are in the matrix does.
+Changing `max_job_rate_gbps`, `min_jobs_per_cell`, or `overshoot_percent` does not require a Spark rerun. Changing which sites or rates are in the matrix does.
 
 ## `payload`
 

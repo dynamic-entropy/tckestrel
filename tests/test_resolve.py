@@ -7,7 +7,14 @@ from helpers import dump_controller
 from tckestrel.cache import PrefixCache
 from tckestrel.config import load_config
 from tckestrel.campaign import SidecarRow
-from tckestrel.resolve import ResolveError, choose_sidecar_rows, resolve_cell, resolve_plan
+from tckestrel.resolve import (
+    ResolveError,
+    choose_sidecar_rows,
+    planned_cell_rate,
+    sidecar_target_bytes,
+    resolve_cell,
+    resolve_plan,
+)
 from tckestrel.rucio_backend import (
     MappingBackend,
     ensure_rucio_config,
@@ -39,6 +46,21 @@ def test_choose_sidecar_rows_fills_job_wall() -> None:
     assert [r.lfn for r in choose_sidecar_rows(unsized, 16_000_000_000)] == ["/a"]
     with pytest.raises(ResolveError, match="no LFNs"):
         choose_sidecar_rows([], 1)
+
+
+def test_planned_cell_rate_includes_overshoot(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,1.0\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        plan={"max_job_rate_gbps": 1.0, "overshoot_percent": 10, "job_duration_s": 1800},
+    )
+    config = load_config(yaml_path)
+    assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.1)
+    assert sidecar_target_bytes(1.1, 1800) == sidecar_target_bytes(
+        planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL"), 1800
+    )
 
 
 def test_eos_double_slash_normalized(fixtures_dir: Path, tmp_path: Path) -> None:

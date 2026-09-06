@@ -28,6 +28,7 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.plan.max_bytes_per_file == 32_000_000
     assert config.plan.read_size_bytes == 8_000_000
     assert config.plan.target_rate_sum_gbps is None
+    assert config.plan.overshoot_percent == 0.0
     assert config.loop.max_idle_jobs_per_cell == 4
     assert config.loop.rate_deadband_frac == 0.05
     assert config.auth.accounting_group is None
@@ -350,6 +351,26 @@ def test_rejects_non_positive_rate(tmp_path: Path, fixtures_dir: Path) -> None:
         plan={"max_job_rate_gbps": 0},
     )
     with pytest.raises(ConfigError, match="max_job_rate_gbps"):
+        load_config(path)
+
+
+def test_load_overshoot_percent(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"overshoot_percent": 10},
+    )
+    assert load_config(yaml_path).plan.overshoot_percent == 10
+    assert load_config(yaml_path).plan.overshoot_factor == pytest.approx(1.1)
+
+
+def test_rejects_negative_overshoot_percent(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"overshoot_percent": -1},
+    )
+    with pytest.raises(ConfigError, match="overshoot_percent"):
         load_config(path)
 
 

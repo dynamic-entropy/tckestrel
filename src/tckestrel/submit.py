@@ -169,7 +169,7 @@ def submit_plan(
     validate: bool = False,
     submit: bool = False,
 ) -> list[SubmittedJob]:
-    """Submit ``N`` jobs per matrix cell. Each holds ``job_rate_gbps = R / N``.
+    """Submit ``N`` jobs per matrix cell. Each holds ``job_rate_gbps`` (R/N, then overshoot).
 
     The matrix is the cell selector. ``--job-id`` / ``--out`` apply only when
     the plan is a single cell with ``N = 1``.

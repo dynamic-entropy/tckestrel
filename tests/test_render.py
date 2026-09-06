@@ -23,6 +23,7 @@ def test_format_si_bit_rate() -> None:
     assert format_si_bit_rate(0.017) == "17Mbps"
     assert format_si_bit_rate(0.1) == "100Mbps"
     assert format_si_bit_rate(1.0) == "1Gbps"
+    assert format_si_bit_rate(1.1) == "1100Mbps"
 
 
 def test_format_duration() -> None:

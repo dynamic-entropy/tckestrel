@@ -30,6 +30,11 @@ class PlannedCell:
     def n(self) -> int:
         return self.n_jobs
 
+    @property
+    def hold_rate_gbps(self) -> float:
+        """Token-bucket cell sum: requested ``rate_gbps`` × overshoot factor."""
+        return self.n_jobs * self.job_rate_gbps
+
 
 def derive_n(rate_gbps: float, max_job_rate_gbps: float, min_jobs_per_cell: int) -> int:
     if max_job_rate_gbps <= 0:
@@ -41,6 +46,17 @@ def derive_job_rate(rate_gbps: float, n_jobs: int) -> float:
     if n_jobs < 1:
         raise PlanError("N must be >= 1")
     return rate_gbps / n_jobs
+
+
+def apply_overshoot(rate_gbps: float, overshoot_percent: float) -> float:
+    """Inflate a requested rate for the xrdhover token bucket.
+
+    ``overshoot_percent`` 10 → 1.1×. ``N`` is still derived from the
+    requested rate; only the hold (and LFN byte budget) grows.
+    """
+    if overshoot_percent < 0:
+        raise PlanError("plan.overshoot_percent must be >= 0")
+    return rate_gbps * (1.0 + overshoot_percent / 100.0)
 
 
 def scale_cells(cells: list[Cell], target_sum_gbps: float | None) -> list[Cell]:
@@ -61,7 +77,9 @@ def _from_cell(cell: Cell, config: Config, link: Link | None, *, missing: bool) 
     n_jobs = derive_n(
         cell.rate_gbps, config.plan.max_job_rate_gbps, config.plan.min_jobs_per_cell
     )
-    job_rate = derive_job_rate(cell.rate_gbps, n_jobs)
+    job_rate = apply_overshoot(
+        derive_job_rate(cell.rate_gbps, n_jobs), config.plan.overshoot_percent
+    )
     if missing or link is None:
         return PlannedCell(
             source=cell.source,

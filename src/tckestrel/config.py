@@ -45,6 +45,12 @@ class PlanConfig:
     max_bytes_per_file: int = DEFAULT_SESSION_MAX_BYTES
     job_duration_s: int = 7200
     target_rate_sum_gbps: float | None = None
+    overshoot_percent: float = 0.0
+
+    @property
+    def overshoot_factor(self) -> float:
+        """Token-bucket multiplier: 10 → 1.1× requested rate."""
+        return 1.0 + self.overshoot_percent / 100.0
 
 
 @dataclass(frozen=True)
@@ -178,6 +184,16 @@ def _require_positive_float(name: str, value: object) -> float:
         raise ConfigError(f"{name} must be a number") from exc
     if number <= 0:
         raise ConfigError(f"{name} must be > 0")
+    return number
+
+
+def _require_non_negative_float(name: str, value: object) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name} must be a number") from exc
+    if number < 0:
+        raise ConfigError(f"{name} must be >= 0")
     return number
 
 
@@ -328,6 +344,7 @@ PLAN_KEYS = frozenset(
         "max_bytes_per_file",
         "job_duration_s",
         "target_rate_sum_gbps",
+        "overshoot_percent",
     }
 )
 PAYLOAD_KEYS = frozenset(
@@ -538,6 +555,9 @@ def load_config(path: str | Path) -> Config:
             ),
             target_rate_sum_gbps=_optional_positive_float(
                 "plan.target_rate_sum_gbps", _opt(plan, "target_rate_sum_gbps")
+            ),
+            overshoot_percent=_require_non_negative_float(
+                "plan.overshoot_percent", _opt(plan, "overshoot_percent", 0.0)
             ),
         ),
         payload=PayloadConfig(

@@ -117,7 +117,7 @@ def _stamp(rse: str, lfns: list[str], backend: RucioBackend, cache: PrefixCache)
 
 
 def sidecar_target_bytes(rate_gbps: float, duration_s: int) -> int:
-    """Unique bytes for one job wall at the (scaled) cell rate. Not ``read_size_bytes``."""
+    """Unique bytes for one job wall at the hold rate (requested × overshoot)."""
     if rate_gbps <= 0:
         raise ResolveError("cell rate_gbps must be > 0")
     if duration_s < 1:
@@ -126,7 +126,7 @@ def sidecar_target_bytes(rate_gbps: float, duration_s: int) -> int:
 
 
 def choose_sidecar_rows(rows: list[SidecarRow], target_bytes: int) -> list[SidecarRow]:
-    """Take LFNs until sizes sum to ``target_bytes`` (job wall × cell rate)."""
+    """Take LFNs until sizes sum to ``target_bytes`` (job wall × hold rate)."""
     if not rows:
         raise ResolveError("sidecar has no LFNs")
     if target_bytes < 1:
@@ -144,9 +144,10 @@ def choose_sidecar_rows(rows: list[SidecarRow], target_bytes: int) -> list[Sidec
 
 
 def planned_cell_rate(config: Config, source: str, dest: str) -> float:
+    """Hold rate used for the LFN byte budget (requested × overshoot)."""
     for row in build_plan(config):
         if row.source == source and row.dest == dest:
-            return row.rate_gbps
+            return row.hold_rate_gbps
     raise ResolveError(f"no matrix cell {source},{dest}")
 
 
