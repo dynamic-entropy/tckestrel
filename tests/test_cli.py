@@ -373,6 +373,54 @@ def test_jobs_and_rm_cli(
     assert recorder.query("test-6cell") == []
 
 
+def test_metrics_cli_writes_prom(
+    tmp_path: Path, fixtures_dir: Path, capsys: object, monkeypatch: object
+) -> None:
+    recorder = RecordingCondor()
+    recorder.submit(
+        SubmitSpec(
+            executable=tmp_path / "xrdhover",
+            job_dir=tmp_path,
+            dest="T1_US_FNAL",
+            campaign_id="test-6cell",
+            source="T2_CH_CERN",
+            run_id="test-6cell/T2_CH_CERN__T1_US_FNAL",
+            job_id="listed.0",
+        )
+    )
+    monkeypatch.setattr(
+        "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
+    )
+    dest = tmp_path / "tckestrel.prom"
+    code = main(
+        [
+            "metrics",
+            "--config",
+            str(fixtures_dir / "controller.yaml"),
+            "--out",
+            str(dest),
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert f"wrote {dest}" in captured.out
+    body = dest.read_text(encoding="utf-8")
+    assert 'status="Idle"' in body
+    assert "tckestrel_jobs{" in body
+
+
+def test_metrics_cli_requires_out_without_chirp_path(
+    fixtures_dir: Path, capsys: object, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(
+        "tckestrel.cli.default_condor", lambda *args, **kwargs: RecordingCondor()
+    )
+    code = main(["metrics", "--config", str(fixtures_dir / "controller.yaml")])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "chirp_prom_path" in captured.err
+
+
 def test_format_jobs_prints_chirp_rates() -> None:
     text = format_jobs(
         [

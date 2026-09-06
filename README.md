@@ -71,6 +71,7 @@ tckestrel COMMAND -c/--config YAML
 | `render` | Write `job.json` + `files.txt` for every planned cell |
 | `submit` | Resolve, render, write `job.sub`, queue N jobs per cell |
 | `jobs` | Query the campaign on the schedd |
+| `metrics` | Write campaign ClassAds as Prometheus text for Alloy (`tckestrel.prom`) |
 | `rm` | `condor_rm` the campaign |
 
 `submit` already resolves and renders. `resolve` / `render` are preflight. The matrix selects cells.
@@ -80,8 +81,9 @@ tckestrel COMMAND -c/--config YAML
 | `--dry-run` | submit | Write files; do not contact the schedd |
 | `--validate` | render, submit | `xrdhover validate job.json` |
 | `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is Pushgateway `replica`, not a Grafana dimension |
+| `--out` | metrics | Prometheus textfile path. Default `submit.chirp_prom_path/tckestrel.prom` |
 | `--site-map` | resolve, render, submit | If the sidecar has no `rse` column. Else YAML `site_map:` or `filelists_dir/site_map.csv` |
-| `--pool` / `--schedd` | submit, jobs, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
+| `--pool` / `--schedd` | submit, jobs, metrics, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
 | `--accounting-group` | submit | Override YAML `auth.accounting_group` (`accounting_group` / `+AccountingGroup` in the JDL) |
 | `--arch` | payload | Override YAML `submit.requirements.arch`. Condor (`X86_64`) or GitHub (`linux-amd64`) names both work. |
 
@@ -91,6 +93,7 @@ uv run tckestrel payload --config examples/controller.yaml
 uv run tckestrel submit --config examples/controller.yaml --dry-run
 uv run tckestrel submit --config examples/controller.yaml
 uv run tckestrel jobs --config examples/controller.yaml
+uv run tckestrel metrics --config examples/controller.yaml --out /tmp/tckestrel.prom
 uv run tckestrel rm --config examples/controller.yaml
 ```
 

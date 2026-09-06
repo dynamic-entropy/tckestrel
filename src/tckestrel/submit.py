@@ -19,9 +19,9 @@ from tckestrel.condor import (
 )
 from tckestrel.config import Config
 from tckestrel.payload import Payload, PayloadError, ensure_payload
-from tckestrel.plan import build_plan
+from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.render import RenderError, RenderedJob, link_id, render_cell, validate_workload
-from tckestrel.resolve import ResolveError, cache_file
+from tckestrel.resolve import ResolveError, ResolvedSlice, cache_file, resolve_cell
 from tckestrel.rucio_backend import RucioBackend
 
 
@@ -117,6 +117,8 @@ def submit_cell(
     payload: Payload | None = None,
     validate: bool = False,
     submit: bool = False,
+    cell: PlannedCell | None = None,
+    resolved: ResolvedSlice | None = None,
 ) -> SubmittedJob:
     try:
         binary = payload or ensure_payload(config)
@@ -131,6 +133,8 @@ def submit_cell(
             site_map=site_map,
             validate=validate_workload if validate else None,
             xrdhover=binary.path if validate else None,
+            cell=cell,
+            resolved=resolved,
         )
         wrapper = install_wrapper(rendered.job_json.parent)
         spec = make_spec(config, rendered, wrapper, binary.path)
@@ -186,6 +190,14 @@ def submit_plan(
     single = len(rows) == 1 and rows[0].n_jobs == 1
     jobs: list[SubmittedJob] = []
     for row in rows:
+        resolved = resolve_cell(
+            config,
+            row.source,
+            row.dest,
+            backend=backend,
+            cache=store,
+            site_map=site_map,
+        )
         for index in range(row.n_jobs):
             if row.n_jobs == 1:
                 issued = job_id if single else None
@@ -207,6 +219,8 @@ def submit_plan(
                     payload=binary,
                     validate=validate,
                     submit=submit,
+                    cell=row,
+                    resolved=resolved,
                 )
             )
     return jobs

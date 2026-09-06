@@ -254,6 +254,96 @@ def test_job_from_q_fields_undefined_chirp() -> None:
     assert job.chirp_target_rate is None
     assert job.chirp_bytes_total is None
     assert job.chirp_wall_s is None
+    assert job.glidein_site is None
+    assert job.memory_usage_mb is None
+    assert job.hold_reason is None
+
+
+def test_job_from_q_fields_resource_and_hold_reason() -> None:
+    job = job_from_q_fields(
+        [
+            "1391501",
+            "0",
+            "2",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN",
+            "rate-hold-n1",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            "24800000",
+            "25000000",
+            "3200000000",
+            "40",
+            "0",
+            "0",
+            "8",
+            "180.5",
+            "T2_ES_CIEMAT",
+            "412",
+            "400000",
+            "1024",
+            "0.35",
+            "1",
+            "120000",
+            "2097152",
+            "undefined",
+            "12.5",
+            "3.1",
+            "180.2",
+            "undefined",
+        ]
+    )
+    assert job is not None
+    assert job.status == "Running"
+    assert job.glidein_site == "T2_ES_CIEMAT"
+    assert job.memory_usage_mb == 412
+    assert job.resident_set_kb == 400000
+    assert job.request_memory_mb == 1024
+    assert job.cpus_usage == 0.35
+    assert job.request_cpus == 1
+    assert job.disk_usage_kb == 120000
+    assert job.request_disk_kb == 2097152
+    assert job.hold_reason_code is None
+    assert job.hold_reason is None
+    assert job.remote_user_cpu == 12.5
+    assert job.remote_sys_cpu == 3.1
+    assert job.remote_wall_s == 180.2
+
+
+def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
+    job = job_from_q_fields(
+        [
+            "100",
+            "0",
+            "5",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN",
+            "rate-hold-n1",
+            "T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            "T2_CH_CERN__T2_ES_CIEMAT",
+            *[ "undefined" ] * 8,
+            "undefined",
+            "1100",
+            "undefined",
+            "1024",
+            "undefined",
+            "1",
+            "undefined",
+            "2097152",
+            "34",
+            "undefined",
+            "undefined",
+            "undefined",
+            "Error from slot1: job used too much memory",
+        ]
+    )
+    assert job is not None
+    assert job.status == "Held"
+    assert job.hold_reason_code == 34
+    assert job.hold_reason == "Error from slot1: job used too much memory"
+    assert job.request_memory_mb == 1024
 
 
 def test_job_from_q_fields_short_line() -> None:

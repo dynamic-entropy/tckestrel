@@ -207,10 +207,12 @@ def render_cell(
     site_map: Path | None = None,
     validate: Validator | None = None,
     xrdhover: Path | None = None,
+    cell: PlannedCell | None = None,
+    resolved: ResolvedSlice | None = None,
 ) -> RenderedJob:
-    cell = find_planned_cell(config, source, dest)
+    planned = cell if cell is not None else find_planned_cell(config, source, dest)
     store = cache if cache is not None else PrefixCache(cache_file(config))
-    resolved = resolve_cell(
+    stamped = resolved if resolved is not None else resolve_cell(
         config,
         source,
         dest,
@@ -218,23 +220,23 @@ def render_cell(
         cache=store,
         site_map=site_map,
     )
-    issued = job_id or link_id(resolved.source, resolved.dest)
+    issued = job_id or link_id(stamped.source, stamped.dest)
     dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, issued)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    workload = build_workload(config, cell, resolved, issued)
+    workload = build_workload(config, planned, stamped, issued)
     job_json = dest_dir / WORKLOAD_NAME
     files_txt = dest_dir / FILELIST_NAME
-    write_filelist(files_txt, resolved)
+    write_filelist(files_txt, stamped)
     job_json.write_text(json.dumps(workload, indent=2) + "\n", encoding="utf-8")
     if validate is not None:
         if xrdhover is None:
             raise RenderError("xrdhover binary is required to validate")
         validate(job_json, xrdhover)
     return RenderedJob(
-        source=resolved.source,
-        dest=resolved.dest,
-        rse=resolved.rse,
-        endpoint=resolved.endpoint,
+        source=stamped.source,
+        dest=stamped.dest,
+        rse=stamped.rse,
+        endpoint=stamped.endpoint,
         job_id=issued,
         run_id=str(workload["run_id"]),
         job_json=job_json,

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
-from tckestrel.condor import LOG_DIR, CondorError, CondorJob, campaign_constraint
+from tckestrel.condor import CondorError, CondorJob, campaign_constraint
 from tckestrel.config import ConfigError, load_config
 from tckestrel.matrix import MatrixError
 from tckestrel.payload import (
@@ -29,6 +29,7 @@ from tckestrel.resolve import (
     resolve_plan,
 )
 from tckestrel.submit import SubmitError, SubmittedJob, default_condor, submit_plan
+from tckestrel.metrics import default_metrics_path, encode_metrics, write_metrics_file
 
 HEADERS = (
     "source",
@@ -205,24 +206,11 @@ def _cmd_render(
 
 
 def format_submit(result: SubmittedJob) -> str:
-    lines = [
-        f"source    {result.rendered.source}",
-        f"dest      {result.rendered.dest}",
-        f"run_id    {result.rendered.run_id}",
-        f"job_id    {result.rendered.job_id}",
-        f"executable {result.spec.executable}",
-        f"cmssw     {result.spec.cmssw}",
-        f"job.sub   {result.submit_file}",
-        f"job.json  {result.rendered.job_json}",
-        f"logs      {result.spec.job_dir / LOG_DIR}",
-    ]
-    if result.spec.event_log is not None:
-        lines.append(f"event_log {result.spec.event_log}")
-    if result.result is None:
-        lines.append("submitted false")
-    else:
-        lines.append(f"submitted {result.result.cluster_proc}")
-    return "\n".join(lines)
+    submitted = "false" if result.result is None else result.result.cluster_proc
+    return (
+        f"{result.rendered.source}  {result.rendered.dest}  "
+        f"{result.rendered.job_id}  submitted {submitted}"
+    )
 
 
 def _cmd_submit(
@@ -356,6 +344,28 @@ def _cmd_rm(
     return 0
 
 
+def _cmd_metrics(
+    config_path: str,
+    pool: str | None,
+    schedd: str | None,
+    out: str | None,
+) -> int:
+    try:
+        config = load_config(config_path)
+        dest = Path(out) if out else default_metrics_path(config.submit.chirp_prom_path)
+        if dest is None:
+            raise CondorError(
+                "pass --out or set submit.chirp_prom_path to the Alloy textfile directory"
+            )
+        rows = default_condor(config, pool=pool, schedd=schedd).query(config.campaign_id)
+        write_metrics_file(dest, encode_metrics(rows, config.campaign_id))
+    except (ConfigError, CondorError, OSError) as exc:
+        print(f"tckestrel metrics: {exc}", file=sys.stderr)
+        return 1
+    print(f"wrote {dest}  jobs {len(rows)}")
+    return 0
+
+
 def _cmd_plan(config_path: str) -> int:
     try:
         config = load_config(config_path)
@@ -378,7 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="tckestrel",
         description="Fleet controller for xrdhover WAN-hold jobs on HTCondor.",
         epilog=(
-            "Workflow: plan → payload → resolve → render → submit → jobs / rm. "
+            "Workflow: plan → payload → resolve → render → submit → jobs / metrics / rm. "
             "submit already resolves and renders; resolve/render are preflight. "
             "The matrix selects cells. YAML holds pool/schedd/site_map."
         ),
@@ -464,6 +474,19 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[config, condor],
         help="query campaign jobs on the schedd",
     )
+    metrics = sub.add_parser(
+        "metrics",
+        parents=[config, condor],
+        help="write campaign ClassAds as Prometheus text for Alloy",
+    )
+    metrics.add_argument(
+        "--out",
+        dest="metrics_out",
+        help=(
+            "tckestrel.prom path; default submit.chirp_prom_path/tckestrel.prom "
+            "(Alloy textfile dir)"
+        ),
+    )
     sub.add_parser(
         "rm",
         parents=[config, condor],
@@ -503,6 +526,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config, args.pool, args.schedd)
+    if args.command == "metrics":
+        return _cmd_metrics(args.config, args.pool, args.schedd, args.metrics_out)
     if args.command == "rm":
         return _cmd_rm(args.config, args.pool, args.schedd)
     parser.error(f"unknown command: {args.command}")

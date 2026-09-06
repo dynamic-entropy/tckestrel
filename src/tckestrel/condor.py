@@ -83,6 +83,19 @@ class CondorJob:
     chirp_errors_total: int | None = None
     chirp_inflight: int | None = None
     chirp_wall_s: float | None = None
+    glidein_site: str | None = None
+    memory_usage_mb: float | None = None
+    resident_set_kb: int | None = None
+    request_memory_mb: float | None = None
+    cpus_usage: float | None = None
+    request_cpus: float | None = None
+    disk_usage_kb: float | None = None
+    request_disk_kb: float | None = None
+    hold_reason_code: int | None = None
+    hold_reason: str | None = None
+    remote_user_cpu: float | None = None
+    remote_sys_cpu: float | None = None
+    remote_wall_s: float | None = None
 
 
 class CondorBackend(Protocol):
@@ -246,7 +259,25 @@ Q_IDENTITY_ATTRS = [
     "TckestrelRunId",
     "TckestrelJobId",
 ]
-Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS]
+
+# After chirp so existing identity+chirp ``condor_q -af`` lines still parse.
+# HoldReason last: it can contain spaces; ``-af:t`` keeps it one field.
+Q_RESOURCE_ATTRS = [
+    "MachineAttrGLIDEIN_CMSSite0",
+    "MemoryUsage",
+    "ResidentSetSize",
+    "RequestMemory",
+    "CpusUsage",
+    "RequestCpus",
+    "DiskUsage",
+    "RequestDisk",
+    "HoldReasonCode",
+    "RemoteUserCpu",
+    "RemoteSysCpu",
+    "RemoteWallClockTime",
+    "HoldReason",
+]
+Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS, *Q_RESOURCE_ATTRS]
 
 
 def _cli_undefined(value: str) -> bool:
@@ -273,8 +304,20 @@ def _opt_int(ad: object, key: str) -> int | None:
         return None
 
 
+def _opt_str(ad: object, key: str) -> str | None:
+    v = ad.get(key)
+    if v is None:
+        return None
+    text = str(v).strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1]
+    if _cli_undefined(text):
+        return None
+    return text
+
+
 def job_from_q_fields(fields: list[str]) -> CondorJob | None:
-    """Parse one ``condor_q -af`` line (identity attrs, then ``CHIRP_ATTRS``)."""
+    """Parse one ``condor_q -af:t`` line (identity, chirp, then resource attrs)."""
     need = len(Q_AF_ATTRS)
     if len(fields) < len(Q_IDENTITY_ATTRS):
         return None
@@ -302,6 +345,19 @@ def _job_from_ad(ad: object) -> CondorJob:
         chirp_errors_total=_opt_int(ad, "ChirpXrdhoverErrorsTotal"),
         chirp_inflight=_opt_int(ad, "ChirpXrdhoverInflight"),
         chirp_wall_s=_opt_float(ad, "ChirpXrdhoverWallS"),
+        glidein_site=_opt_str(ad, "MachineAttrGLIDEIN_CMSSite0"),
+        memory_usage_mb=_opt_float(ad, "MemoryUsage"),
+        resident_set_kb=_opt_int(ad, "ResidentSetSize"),
+        request_memory_mb=_opt_float(ad, "RequestMemory"),
+        cpus_usage=_opt_float(ad, "CpusUsage"),
+        request_cpus=_opt_float(ad, "RequestCpus"),
+        disk_usage_kb=_opt_float(ad, "DiskUsage"),
+        request_disk_kb=_opt_float(ad, "RequestDisk"),
+        hold_reason_code=_opt_int(ad, "HoldReasonCode"),
+        hold_reason=_opt_str(ad, "HoldReason"),
+        remote_user_cpu=_opt_float(ad, "RemoteUserCpu"),
+        remote_sys_cpu=_opt_float(ad, "RemoteSysCpu"),
+        remote_wall_s=_opt_float(ad, "RemoteWallClockTime"),
     )
 
 
@@ -339,12 +395,8 @@ class LiveCondor:
             return self._query_cli(campaign_id, source, dest)
         htcondor = _import_htcondor()
         constraint = campaign_constraint(campaign_id, source, dest)
-        projection = [
-            *Q_IDENTITY_ATTRS,
-            *CHIRP_ATTRS,
-        ]
         try:
-            ads = htcondor.Schedd().query(constraint=constraint, projection=projection)
+            ads = htcondor.Schedd().query(constraint=constraint, projection=Q_AF_ATTRS)
         except Exception as exc:
             raise CondorError(str(exc)) from exc
         return [_job_from_ad(ad) for ad in ads]
@@ -361,7 +413,7 @@ class LiveCondor:
                 "condor_q",
                 "-const",
                 constraint,
-                "-af",
+                "-af:t",
                 *Q_AF_ATTRS,
                 pool=self.pool,
                 schedd=self.schedd,
@@ -372,7 +424,7 @@ class LiveCondor:
             raise CondorError(f"condor_q failed ({proc.returncode}): {err}")
         rows: list[CondorJob] = []
         for line in proc.stdout.splitlines():
-            job = job_from_q_fields(line.split())
+            job = job_from_q_fields(line.split("\t"))
             if job is not None:
                 rows.append(job)
         return rows
