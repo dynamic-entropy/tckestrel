@@ -154,19 +154,28 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Max CpusUsage among Running jobs vs RequestCpus (one request line; not per dest).",
+      "description": "CpusUsage of each Running job vs one RequestCpus line. Avg is mean across those jobs.",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never" },
+          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 0, "lineWidth": 1, "showPoints": "never" },
           "unit": "short"
         },
         "overrides": [
           {
+            "matcher": { "id": "byRegexp", "options": "/^avg used$/" },
+            "properties": [
+              { "id": "custom.lineWidth", "value": 3 },
+              { "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }
+            ]
+          },
+          {
             "matcher": { "id": "byRegexp", "options": "/requested/" },
             "properties": [
               { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
-              { "id": "custom.fillOpacity", "value": 0 }
+              { "id": "custom.lineWidth", "value": 2 },
+              { "id": "custom.fillOpacity", "value": 0 },
+              { "id": "color", "value": { "fixedColor": "text", "mode": "fixed" } }
             ]
           }
         ]
@@ -174,15 +183,21 @@
       "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
       "id": 5,
       "options": {
-        "legend": { "calcs": ["last", "max"], "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
         "tooltip": { "mode": "multi", "sort": "desc" }
       },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "expr": "tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "legendFormat": "used",
+          "legendFormat": "{{dest}} {{cluster}}",
           "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "avg(tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "avg used",
+          "refId": "C"
         },
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
@@ -196,19 +211,28 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Max MemoryUsage among Running jobs vs RequestMemory. Slot/cgroup, not xrdhover process RSS. Warn near 80% of request (YAML submit.requirements.memory_mb on cmscon).",
+      "description": "MemoryUsage of each Running job vs one RequestMemory line. Slot/cgroup, not xrdhover process RSS. Warn near 80% of request (YAML submit.requirements.memory_mb on cmscon).",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never" },
+          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 0, "lineWidth": 1, "showPoints": "never" },
           "unit": "bytes"
         },
         "overrides": [
           {
+            "matcher": { "id": "byRegexp", "options": "/^avg used$/" },
+            "properties": [
+              { "id": "custom.lineWidth", "value": 3 },
+              { "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }
+            ]
+          },
+          {
             "matcher": { "id": "byRegexp", "options": "/requested/" },
             "properties": [
               { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
-              { "id": "custom.fillOpacity", "value": 0 }
+              { "id": "custom.lineWidth", "value": 2 },
+              { "id": "custom.fillOpacity", "value": 0 },
+              { "id": "color", "value": { "fixedColor": "text", "mode": "fixed" } }
             ]
           }
         ]
@@ -216,15 +240,21 @@
       "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
       "id": 6,
       "options": {
-        "legend": { "calcs": ["last", "max"], "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
         "tooltip": { "mode": "multi", "sort": "desc" }
       },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "expr": "tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "legendFormat": "used",
+          "legendFormat": "{{dest}} {{cluster}}",
           "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "avg(tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "avg used",
+          "refId": "C"
         },
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
@@ -238,19 +268,28 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Max DiskUsage among Running jobs vs RequestDisk (one request line; not per dest).",
+      "description": "DiskUsage of each Running job vs one RequestDisk line. Avg is mean across those jobs.",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never" },
+          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 0, "lineWidth": 1, "showPoints": "never" },
           "unit": "bytes"
         },
         "overrides": [
           {
+            "matcher": { "id": "byRegexp", "options": "/^avg used$/" },
+            "properties": [
+              { "id": "custom.lineWidth", "value": 3 },
+              { "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }
+            ]
+          },
+          {
             "matcher": { "id": "byRegexp", "options": "/requested/" },
             "properties": [
               { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
-              { "id": "custom.fillOpacity", "value": 0 }
+              { "id": "custom.lineWidth", "value": 2 },
+              { "id": "custom.fillOpacity", "value": 0 },
+              { "id": "color", "value": { "fixedColor": "text", "mode": "fixed" } }
             ]
           }
         ]
@@ -258,15 +297,21 @@
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
       "id": 7,
       "options": {
-        "legend": { "calcs": ["last", "max"], "displayMode": "list", "placement": "bottom", "showLegend": true },
+        "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
         "tooltip": { "mode": "multi", "sort": "desc" }
       },
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
           "expr": "tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "legendFormat": "used",
+          "legendFormat": "{{dest}} {{cluster}}",
           "refId": "A"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "expr": "avg(tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "avg used",
+          "refId": "C"
         },
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },

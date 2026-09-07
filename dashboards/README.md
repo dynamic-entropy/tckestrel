@@ -7,11 +7,13 @@ shipped here.
 | --- | --- |
 | [`tckestrel-dc27.json`](tckestrel-dc27.json) | Condor ClassAds (`tckestrel_*`; Alloy `job` is `integrations/unix`): job status, dest mismatch, slot CPU/memory/disk vs one request line, holds. |
 
-Producer: `tckestrel metrics -c controller.yaml` writes `tckestrel.prom` into the
-Alloy textfile directory (`submit.chirp_prom_path`). Alloy already scrapes that
-dir; no relabel and no Alloy restart. Series keep `job="integrations/unix"` —
-select it in the dashboard job dropdown. `tckestrel_*` names keep this view
-off the payload panels. Timer: xrdprom README section 7.7.
+Producer: `tckestrel metrics -c examples/controller.yaml` writes `tckestrel.prom`
+every `--interval` until the campaign queue is empty (`--background` forks). On
+this laptop pass `--out ~/alloy/textfile_collector/tckestrel.prom` (YAML
+`chirp_prom_path` is the cmscon dir). See [alloy/README.md](../alloy/README.md).
+On cmscon the default is `submit.chirp_prom_path`.
+Do not run metrics on both hosts for the same campaign. Alloy scrapes the
+directory; no relabel. Series keep `job="integrations/unix"`.
 
 Import: Grafana → **Dashboards → New → Import** → upload the JSON → pick the
 Prometheus datasource that receives Alloy `remote_write`.

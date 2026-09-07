@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -399,6 +400,7 @@ def test_metrics_cli_writes_prom(
             str(fixtures_dir / "controller.yaml"),
             "--out",
             str(dest),
+            "--once",
         ]
     )
     captured = capsys.readouterr()
@@ -409,16 +411,108 @@ def test_metrics_cli_writes_prom(
     assert "tckestrel_jobs{" in body
 
 
-def test_metrics_cli_requires_out_without_chirp_path(
-    fixtures_dir: Path, capsys: object, monkeypatch: object
+def test_metrics_cli_defaults_out_to_home_alloy(
+    tmp_path: Path, fixtures_dir: Path, capsys: object, monkeypatch: object
 ) -> None:
+    dest = tmp_path / "alloy" / "textfile_collector" / "tckestrel.prom"
     monkeypatch.setattr(
         "tckestrel.cli.default_condor", lambda *args, **kwargs: RecordingCondor()
     )
-    code = main(["metrics", "--config", str(fixtures_dir / "controller.yaml")])
+    monkeypatch.setattr("tckestrel.cli.default_metrics_path", lambda _p: dest)
+    code = main(["metrics", "--config", str(fixtures_dir / "controller.yaml"), "--once"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert dest.is_file()
+    assert f"wrote {dest}" in captured.out
+
+
+def test_metrics_cli_background_prints_pid(
+    tmp_path: Path, fixtures_dir: Path, capsys: object, monkeypatch: object
+) -> None:
+    monkeypatch.setattr("tckestrel.cli.detach_metrics_process", lambda _log, _pid=None: 4242)
+    dest = tmp_path / "tckestrel.prom"
+    code = main(
+        [
+            "metrics",
+            "--config",
+            str(fixtures_dir / "controller.yaml"),
+            "--out",
+            str(dest),
+            "--background",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "pid 4242" in captured.out
+    assert f"log {dest}.log" in captured.out
+    assert f"pidfile {dest}.pid" in captured.out
+    assert dest.with_name("tckestrel.prom.pid").read_text(encoding="utf-8") == "4242\n"
+    assert not dest.exists()
+
+
+def test_metrics_cli_status_and_stop(
+    tmp_path: Path, fixtures_dir: Path, capsys: object, monkeypatch: object
+) -> None:
+    dest = tmp_path / "tckestrel.prom"
+    cfg = str(fixtures_dir / "controller.yaml")
+    args = ["metrics", "--config", cfg, "--out", str(dest)]
+    code = main([*args, "--status"])
     captured = capsys.readouterr()
     assert code == 1
-    assert "chirp_prom_path" in captured.err
+    assert captured.out.strip() == "stopped"
+
+    dest.with_name("tckestrel.prom.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    code = main([*args, "--status"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert f"running  pid {os.getpid()}" in captured.out
+    assert f"pidfile  {dest}.pid" in captured.out
+
+    monkeypatch.setattr("tckestrel.cli.stop_metrics_daemon", lambda _path: 4242)
+    code = main([*args, "--stop"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "stopped  pid 4242" in captured.out
+
+
+def test_metrics_cli_background_refuses_if_running(
+    tmp_path: Path, fixtures_dir: Path, capsys: object
+) -> None:
+    dest = tmp_path / "tckestrel.prom"
+    dest.with_name("tckestrel.prom.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+    code = main(
+        [
+            "metrics",
+            "--config",
+            str(fixtures_dir / "controller.yaml"),
+            "--out",
+            str(dest),
+            "--background",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert f"already running pid {os.getpid()}" in captured.err
+
+
+def test_metrics_cli_rejects_combined_control_flags(
+    tmp_path: Path, fixtures_dir: Path, capsys: object
+) -> None:
+    dest = tmp_path / "tckestrel.prom"
+    code = main(
+        [
+            "metrics",
+            "--config",
+            str(fixtures_dir / "controller.yaml"),
+            "--out",
+            str(dest),
+            "--status",
+            "--stop",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "--status --stop cannot be combined" in captured.err
 
 
 def test_format_jobs_prints_chirp_rates() -> None:

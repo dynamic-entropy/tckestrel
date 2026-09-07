@@ -1,0 +1,22 @@
+// Local Alloy: scrape tckestrel.prom from this machine, remote_write to xrdmon.
+// Does not replace Alloy on cmscon (that path is chirp .prom from WNs).
+// Do not run tckestrel metrics on both hosts for the same campaign.
+
+prometheus.exporter.unix "tckestrel" {
+  set_collectors = ["textfile"]
+  textfile {
+    directory = sys.env("HOME") + "/alloy/textfile_collector/"
+  }
+}
+
+prometheus.scrape "tckestrel" {
+  targets         = prometheus.exporter.unix.tckestrel.targets
+  forward_to      = [prometheus.remote_write.xrdmon.receiver]
+  scrape_interval = "15s"
+}
+
+prometheus.remote_write "xrdmon" {
+  endpoint {
+    url = "http://xrdmon.cern.ch:9090/api/v1/write"
+  }
+}

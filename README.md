@@ -71,7 +71,7 @@ tckestrel COMMAND -c/--config YAML
 | `render` | Write `job.json` + `files.txt` for every planned cell |
 | `submit` | Resolve, render, write `job.sub`, queue N jobs per cell |
 | `jobs` | Query the campaign on the schedd |
-| `metrics` | Write campaign ClassAds as Prometheus text for Alloy (`tckestrel.prom`) |
+| `metrics` | Write campaign ClassAds as Prometheus text until the campaign queue is empty |
 | `rm` | `condor_rm` the campaign |
 
 `submit` already resolves and renders. `resolve` / `render` are preflight. The matrix selects cells.
@@ -81,7 +81,12 @@ tckestrel COMMAND -c/--config YAML
 | `--dry-run` | submit | Write files; do not contact the schedd |
 | `--validate` | render, submit | `xrdhover validate job.json` |
 | `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is Pushgateway `replica`, not a Grafana dimension |
-| `--out` | metrics | Prometheus textfile path. Default `submit.chirp_prom_path/tckestrel.prom` |
+| `--out` | metrics | Prometheus textfile path. Default YAML `chirp_prom_path/tckestrel.prom`, else `~/alloy/textfile_collector/tckestrel.prom` |
+| `--interval` | metrics | Seconds between scrapes (default 60) |
+| `--once` | metrics | One scrape and exit |
+| `--background` | metrics | Fork, detach the tty, print `pid` / `log` / `pidfile`; child writes `<out>.log` until the queue is empty |
+| `--status` | metrics | Print running/stopped from `<out>.pid` (exit 0 if running, 1 if stopped) |
+| `--stop` | metrics | SIGTERM the `--background` daemon in `<out>.pid` |
 | `--site-map` | resolve, render, submit | If the sidecar has no `rse` column. Else YAML `site_map:` or `filelists_dir/site_map.csv` |
 | `--pool` / `--schedd` | submit, jobs, metrics, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
 | `--accounting-group` | submit | Override YAML `auth.accounting_group` (`accounting_group` / `+AccountingGroup` in the JDL) |
@@ -93,9 +98,13 @@ uv run tckestrel payload --config examples/controller.yaml
 uv run tckestrel submit --config examples/controller.yaml --dry-run
 uv run tckestrel submit --config examples/controller.yaml
 uv run tckestrel jobs --config examples/controller.yaml
-uv run tckestrel metrics --config examples/controller.yaml --out /tmp/tckestrel.prom
+uv run tckestrel metrics --config examples/controller.yaml --background --out ~/alloy/textfile_collector/tckestrel.prom
+uv run tckestrel metrics --config examples/controller.yaml --status --out ~/alloy/textfile_collector/tckestrel.prom
+uv run tckestrel metrics --config examples/controller.yaml --stop --out ~/alloy/textfile_collector/tckestrel.prom
 uv run tckestrel rm --config examples/controller.yaml
 ```
+
+Laptop Grafana path: run Alloy on this machine ([alloy/README.md](alloy/README.md)) so it scrapes `~/alloy/textfile_collector/`. cmscon Alloy is still for chirp files from WNs.
 
 `submit` always needs `X509_USER_PROXY` to be a file (xrdhover storage reads). Condor IDTOKENS are a separate process env (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`) and do not replace that proxy. `export X509_USER_PROXY=$(voms-proxy-info --path)` before submit.
 
