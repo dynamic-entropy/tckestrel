@@ -2,9 +2,10 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from helpers import dump_controller, set_x509_proxy
+from helpers import dump_controller, set_x509_proxy, write_link_campaign
 from tckestrel.cache import PrefixCache
 from tckestrel.condor import (
+    CondorError,
     RecordingCondor,
     SubmitSpec,
     campaign_constraint,
@@ -14,6 +15,7 @@ from tckestrel.condor import (
     submit_text,
 )
 from tckestrel.config import DEFAULT_CMSSW, load_config
+from tckestrel.cursor import LfnCursor
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 from tckestrel.submit import SubmitError, submit_cell, submit_plan
@@ -554,6 +556,7 @@ def test_submit_plan_queues_n_per_cell(
         condor=recorder,
         payload=_payload(tmp_path),
         submit=True,
+        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
     )
     assert len(jobs) == 6
     dests = {(spec.source, spec.dest) for spec in recorder.submitted}
@@ -573,6 +576,115 @@ def test_submit_plan_queues_n_per_cell(
     }
 
 
+def test_submit_plan_disjoint_files_per_job(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    set_x509_proxy(tmp_path, monkeypatch)
+    campaign = write_link_campaign(tmp_path, n_files=4, file_bytes=1_000_000_000)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,2.0\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=campaign,
+        plan={
+            "max_job_rate_gbps": 1.0,
+            "min_jobs_per_cell": 1,
+            "job_duration_s": 8,
+            "read_size_bytes": 1,
+        },
+    )
+    config = load_config(yaml_path)
+    backend = MappingBackend(
+        lambda rse, lfns: {
+            lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
+        }
+    )
+    jobs = submit_plan(
+        config,
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        condor=RecordingCondor(),
+        payload=_payload(tmp_path),
+        submit=True,
+        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
+    )
+    assert len(jobs) == 2
+    lists = [job.rendered.files_txt.read_text(encoding="utf-8") for job in jobs]
+    assert lists[0] == "/eos/cms/store/mc/PREMIX/f0.root\n"
+    assert lists[1] == "/eos/cms/store/mc/PREMIX/f1.root\n"
+    assert lists[0] != lists[1]
+    wave = submit_plan(
+        config,
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        condor=RecordingCondor(),
+        payload=_payload(tmp_path),
+        submit=True,
+        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
+    )
+    assert wave[0].rendered.files_txt.read_text(encoding="utf-8") == (
+        "/eos/cms/store/mc/PREMIX/f2.root\n"
+    )
+    assert wave[1].rendered.files_txt.read_text(encoding="utf-8") == (
+        "/eos/cms/store/mc/PREMIX/f3.root\n"
+    )
+
+
+def test_submit_plan_does_not_advance_cursor_on_proxy_or_condor_failure(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    campaign = write_link_campaign(tmp_path, n_files=4, file_bytes=1_000_000_000)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,2.0\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=campaign,
+        plan={
+            "max_job_rate_gbps": 1.0,
+            "job_duration_s": 8,
+            "read_size_bytes": 1,
+        },
+    )
+    config = load_config(yaml_path)
+    backend = MappingBackend(
+        lambda rse, lfns: {
+            lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
+        }
+    )
+    path = tmp_path / "lfn_cursor.json"
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+    with pytest.raises(SubmitError, match="X509_USER_PROXY"):
+        submit_plan(
+            config,
+            backend=backend,
+            cache=PrefixCache(tmp_path / "cache.json"),
+            payload=_payload(tmp_path),
+            submit=True,
+            cursor=LfnCursor(path),
+        )
+    assert not path.is_file()
+
+    set_x509_proxy(tmp_path, monkeypatch)
+
+    class BoomCondor:
+        def submit(self, spec: SubmitSpec) -> None:
+            raise CondorError("schedd down")
+
+    with pytest.raises(CondorError, match="schedd down"):
+        submit_plan(
+            config,
+            backend=backend,
+            cache=PrefixCache(tmp_path / "cache.json"),
+            condor=BoomCondor(),
+            payload=_payload(tmp_path),
+            submit=True,
+            cursor=LfnCursor(path),
+        )
+    assert not path.is_file()
+
+
 def test_submit_plan_fetches_payload_once(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
@@ -590,6 +702,7 @@ def test_submit_plan_fetches_payload_once(
         cache=PrefixCache(tmp_path / "cache.json"),
         condor=RecordingCondor(),
         submit=True,
+        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
     )
     assert calls["n"] == 1
 

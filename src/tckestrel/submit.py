@@ -18,6 +18,7 @@ from tckestrel.condor import (
     submit_text,
 )
 from tckestrel.config import Config
+from tckestrel.cursor import LfnCursor, cursor_file
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.render import RenderError, RenderedJob, link_id, render_cell, validate_workload
@@ -119,7 +120,9 @@ def submit_cell(
     submit: bool = False,
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
+    cursor: LfnCursor | None = None,
 ) -> SubmittedJob:
+    _xrdhover_proxy()
     try:
         binary = payload or ensure_payload(config)
         rendered = render_cell(
@@ -135,6 +138,7 @@ def submit_cell(
             xrdhover=binary.path if validate else None,
             cell=cell,
             resolved=resolved,
+            cursor=cursor,
         )
         wrapper = install_wrapper(rendered.job_json.parent)
         spec = make_spec(config, rendered, wrapper, binary.path)
@@ -172,13 +176,17 @@ def submit_plan(
     payload: Payload | None = None,
     validate: bool = False,
     submit: bool = False,
+    cursor: LfnCursor | None = None,
 ) -> list[SubmittedJob]:
     """Submit ``N`` jobs per matrix cell. Each holds ``job_rate_gbps`` (R/N, then overshoot).
 
     The matrix is the cell selector. ``--job-id`` / ``--out`` apply only when
-    the plan is a single cell with ``N = 1``.
+    the plan is a single cell with ``N = 1``. Each job takes the next unused
+    sidecar LFNs (``job_rate × job_duration_s``) so they do not share files.
     """
+    _xrdhover_proxy()
     store = cache if cache is not None else PrefixCache(cache_file(config))
+    lfn_cursor = cursor if cursor is not None else LfnCursor(cursor_file(config))
     rows = build_plan(config)
     if not rows:
         raise SubmitError("plan has no cells to submit")
@@ -190,14 +198,6 @@ def submit_plan(
     single = len(rows) == 1 and rows[0].n_jobs == 1
     jobs: list[SubmittedJob] = []
     for row in rows:
-        resolved = resolve_cell(
-            config,
-            row.source,
-            row.dest,
-            backend=backend,
-            cache=store,
-            site_map=site_map,
-        )
         for index in range(row.n_jobs):
             if row.n_jobs == 1:
                 issued = job_id if single else None
@@ -205,6 +205,16 @@ def submit_plan(
                 # Distinct sinks.job_id → Pushgateway replica. Same run_id/src_dst
                 # for the cell. Do not reuse one job_id across N or they clobber.
                 issued = f"{link_id(row.source, row.dest)}__{index}"
+            resolved = resolve_cell(
+                config,
+                row.source,
+                row.dest,
+                backend=backend,
+                cache=store,
+                site_map=site_map,
+                cursor=lfn_cursor,
+                commit=False,
+            )
             jobs.append(
                 submit_cell(
                     config,
@@ -222,5 +232,8 @@ def submit_plan(
                     cell=row,
                     resolved=resolved,
                 )
+            )
+            lfn_cursor.commit(
+                row.source, row.dest, resolved.next_index
             )
     return jobs

@@ -3,7 +3,7 @@
 
 campaign_id: chirp-smoke-us
 matrix: chirp_smoke_us.csv
-filelists_dir: ../output/2026-08-29/tckestrel_premix
+filelists_dir: ../input/out/2026-09-07/tckestrel_premix
 
 plan:
   max_job_rate_gbps: 0.2

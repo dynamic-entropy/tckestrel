@@ -135,6 +135,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
 | `log` | `{filelists_dir}/.tckestrel/condor.log` (campaign event log) |
+| LFN cursor | `{filelists_dir}/.tckestrel/lfn_cursor.json` (next unused sidecar row per cell) |
 | `job_machine_attrs` | `GLIDEIN_CMSSite` (copied onto the job as `MachineAttrGLIDEIN_CMSSite0`) |
 | `x509userproxy` | always `X509_USER_PROXY` (must be a file at submit). Storage proxy for xrdhover, not Condor IDTOKENS. |
 | `request_cpus` | `submit.requirements.cpus` (default `1`) |
@@ -142,7 +143,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `request_disk` | `submit.requirements.disk_mb` (default `2048`) |
 | `keep_claim_idle` | `submit.keep_claim_idle_s` (default `600` seconds) |
 | `requirements` | `TARGET.Arch` / `TARGET.OpSys` from YAML `submit.requirements` (do not inherit the submit host) |
-| `+DESIRED_Sites` | dest CMS site (where the job runs) |
+| `+DESIRED_Sites` | dest CMS site (where the job runs). Must be a currently advertised `GLIDEIN_CMSSite` (`condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite`). |
 | `+REQUIRED_OS` | `payload.required_os` (default `rhel9`) |
 | `+DesiredOS` | `REQUIRED_OS` (CMS Connect, same as test.jdl) |
 

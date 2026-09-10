@@ -3,14 +3,16 @@ from pathlib import Path
 
 import pytest
 
-from helpers import dump_controller
+from helpers import dump_controller, write_link_campaign
 from tckestrel.cache import PrefixCache
 from tckestrel.config import load_config
 from tckestrel.campaign import SidecarRow
+from tckestrel.cursor import LfnCursor
 from tckestrel.resolve import (
     ResolveError,
     choose_sidecar_rows,
     planned_cell_rate,
+    planned_job_rate,
     sidecar_target_bytes,
     resolve_cell,
     resolve_plan,
@@ -46,6 +48,13 @@ def test_choose_sidecar_rows_fills_job_wall() -> None:
     assert [r.lfn for r in choose_sidecar_rows(unsized, 16_000_000_000)] == ["/a"]
     with pytest.raises(ResolveError, match="no LFNs"):
         choose_sidecar_rows([], 1)
+    assert [r.lfn for r in choose_sidecar_rows(rows, 4_000_000_000, start=1)] == ["/b"]
+    assert [r.lfn for r in choose_sidecar_rows(rows, 8_000_000_000, start=1)] == [
+        "/b",
+        "/c",
+    ]
+    with pytest.raises(ResolveError, match="exhausted"):
+        choose_sidecar_rows(rows, 1, start=3)
 
 
 def test_planned_cell_rate_includes_overshoot(tmp_path: Path) -> None:
@@ -58,8 +67,9 @@ def test_planned_cell_rate_includes_overshoot(tmp_path: Path) -> None:
     )
     config = load_config(yaml_path)
     assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.1)
+    assert planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.1)
     assert sidecar_target_bytes(1.1, 1800) == sidecar_target_bytes(
-        planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL"), 1800
+        planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL"), 1800
     )
 
 
@@ -267,3 +277,170 @@ def test_replica_records_fallback() -> None:
         ],
     )
     assert mapping[lfn].startswith("root://eoscms.cern.ch:1094/")
+
+
+def _link_config(
+    tmp_path: Path,
+    *,
+    n_files: int = 4,
+    file_bytes: int = 1_000_000_000,
+    rate_gbps: float = 2.0,
+    duration_s: int = 8,
+    max_job_rate_gbps: float = 1.0,
+    min_jobs_per_cell: int = 1,
+    shortfall: bool = False,
+    overshoot_percent: float = 0,
+) -> tuple[object, object]:
+    campaign = write_link_campaign(
+        tmp_path,
+        n_files=n_files,
+        file_bytes=file_bytes,
+        rate_gbps=rate_gbps,
+        shortfall=shortfall,
+    )
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        f"source,T1_US_FNAL\nT2_CH_CERN,{rate_gbps}\n", encoding="utf-8"
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=campaign,
+        plan={
+            "max_job_rate_gbps": max_job_rate_gbps,
+            "min_jobs_per_cell": min_jobs_per_cell,
+            "job_duration_s": duration_s,
+            "overshoot_percent": overshoot_percent,
+            "read_size_bytes": 1,
+        },
+    )
+    return load_config(yaml_path), MappingBackend(
+        lambda rse, lfns: {
+            lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
+        }
+    )
+
+
+def test_cursor_assigns_disjoint_job_slices(tmp_path: Path) -> None:
+    config, backend = _link_config(tmp_path)
+    cursor = LfnCursor(tmp_path / "lfn_cursor.json")
+    first = resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=cursor,
+    )
+    second = resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=cursor,
+    )
+    assert [pfn.path for pfn in first.pfns] == ["/eos/cms/store/mc/PREMIX/f0.root"]
+    assert [pfn.path for pfn in second.pfns] == ["/eos/cms/store/mc/PREMIX/f1.root"]
+    assert first.start_index == 0
+    assert first.next_index == second.start_index == 1
+    assert second.next_index == 2
+    raw = (tmp_path / "lfn_cursor.json").read_text(encoding="utf-8")
+    assert '"next_index": 2' in raw
+
+
+def test_cursor_reload_continues(tmp_path: Path) -> None:
+    config, backend = _link_config(tmp_path)
+    path = tmp_path / "lfn_cursor.json"
+    resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=LfnCursor(path),
+    )
+    again = resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=LfnCursor(path),
+    )
+    assert [pfn.path for pfn in again.pfns] == ["/eos/cms/store/mc/PREMIX/f1.root"]
+
+
+def test_cursor_exhausted_without_shortfall(tmp_path: Path) -> None:
+    config, backend = _link_config(tmp_path, n_files=1)
+    cursor = LfnCursor()
+    resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=cursor,
+    )
+    with pytest.raises(ResolveError, match="exhausted"):
+        resolve_cell(
+            config,
+            "T2_CH_CERN",
+            "T1_US_FNAL",
+            backend=backend,
+            cache=PrefixCache(tmp_path / "cache.json"),
+            cursor=cursor,
+        )
+
+
+def test_cursor_recycles_after_ttl_on_shortfall(tmp_path: Path) -> None:
+    config, backend = _link_config(tmp_path, n_files=1, shortfall=True)
+    cursor = LfnCursor()
+    first = resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=cursor,
+        now=100.0,
+    )
+    with pytest.raises(ResolveError, match="exhausted"):
+        resolve_cell(
+            config,
+            "T2_CH_CERN",
+            "T1_US_FNAL",
+            backend=backend,
+            cache=PrefixCache(tmp_path / "cache.json"),
+            cursor=cursor,
+            now=100.0 + 7199,
+        )
+    recycled = resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=cursor,
+        now=100.0 + 7200,
+    )
+    assert [pfn.path for pfn in first.pfns] == [pfn.path for pfn in recycled.pfns]
+
+
+def test_n_jobs_uses_job_rate_not_cell_hold(tmp_path: Path) -> None:
+    config, backend = _link_config(
+        tmp_path, n_files=4, rate_gbps=2.0, max_job_rate_gbps=1.0
+    )
+    assert planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.0)
+    assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(2.0)
+    cursor = LfnCursor()
+    first = resolve_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        cursor=cursor,
+    )
+    # Cell hold × 8s would be 2 GB (two files). Job hold is 1 Gbps × 8s = 1 file.
+    assert len(first.pfns) == 1

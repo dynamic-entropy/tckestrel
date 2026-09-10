@@ -53,3 +53,34 @@ def dump_controller(
         body["loop"] = loop
     path.write_text(yaml.safe_dump(body), encoding="utf-8")
     return path
+
+
+def write_link_campaign(
+    tmp_path: Path,
+    *,
+    n_files: int = 4,
+    file_bytes: int = 1_000_000_000,
+    source: str = "T2_CH_CERN",
+    dest: str = "T1_US_FNAL",
+    rate_gbps: float = 2.0,
+    rse: str = "T2_CH_CERN_Disk",
+    shortfall: bool = False,
+) -> Path:
+    """Spark-shaped campaign dir with one cell and ``n_files`` LFNs."""
+    campaign = tmp_path / "campaign"
+    filelists = campaign / "filelists"
+    filelists.mkdir(parents=True)
+    rel = f"filelists/{source}__{dest}.csv"
+    rows = ["lfn,bytes,rse"]
+    selected = 0
+    for index in range(n_files):
+        rows.append(f"/store/mc/PREMIX/f{index}.root,{file_bytes},{rse}")
+        selected += file_bytes
+    (campaign / rel).write_text("\n".join(rows) + "\n", encoding="utf-8")
+    flag = "true" if shortfall else "false"
+    (campaign / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n"
+        f"{source},{dest},{rate_gbps},{rse},{rel},{n_files},{selected},{selected},{flag}\n",
+        encoding="utf-8",
+    )
+    return campaign

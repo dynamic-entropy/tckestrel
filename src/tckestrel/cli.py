@@ -13,6 +13,7 @@ from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.condor import CondorError, CondorJob, campaign_constraint
 from tckestrel.config import ConfigError, load_config
+from tckestrel.cursor import CursorError, LfnCursor, cursor_file
 from tckestrel.matrix import MatrixError
 from tckestrel.payload import (
     Payload,
@@ -180,6 +181,8 @@ def _cmd_render(
             xrdhover = ensure_payload(config).path
             validator = validate_workload
         single = len(rows) == 1 and rows[0].n_jobs == 1
+        store = PrefixCache(cache_file(config))
+        lfn_cursor = LfnCursor(cursor_file(config))
         results = []
         for row in rows:
             for index in range(row.n_jobs):
@@ -195,10 +198,12 @@ def _cmd_render(
                         job_id=issued,
                         out_dir=Path(out) if out and single else None,
                         backend=default_backend(),
-                        cache=PrefixCache(cache_file(config)),
+                        cache=store,
                         site_map=Path(site_map) if site_map else None,
                         validate=validator,
                         xrdhover=xrdhover,
+                        cell=row,
+                        cursor=lfn_cursor,
                     )
                 )
     except (
@@ -209,6 +214,7 @@ def _cmd_render(
         ResolveError,
         RenderError,
         PayloadError,
+        CursorError,
     ) as exc:
         print(f"tckestrel render: {exc}", file=sys.stderr)
         return 1
@@ -253,6 +259,7 @@ def _cmd_submit(
             condor=default_condor(config, pool=pool, schedd=schedd) if do_submit else None,
             validate=validate,
             submit=do_submit,
+            cursor=LfnCursor(cursor_file(config)),
         )
     except (
         ConfigError,
@@ -264,6 +271,7 @@ def _cmd_submit(
         PayloadError,
         SubmitError,
         CondorError,
+        CursorError,
     ) as exc:
         print(f"tckestrel submit: {exc}", file=sys.stderr)
         return 1
