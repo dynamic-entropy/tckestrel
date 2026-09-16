@@ -59,7 +59,7 @@ def load_cells(path: str | Path) -> list[Cell]:
                 continue
             for dest in dests:
                 rate = _parse_rate(row.get(dest))
-                if rate is None or source == dest:
+                if rate is None:
                     continue
                 cells.append(Cell(source=source, dest=dest, rate_gbps=rate))
     return cells
