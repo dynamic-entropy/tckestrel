@@ -12,6 +12,7 @@ from tckestrel.render import (
     format_size,
     render_cell,
     validate_workload,
+    workload_seed,
 )
 from tckestrel.rucio_backend import MappingBackend
 
@@ -41,6 +42,13 @@ def test_format_size() -> None:
     assert format_size(7) == "7"
 
 
+def test_workload_seed_is_one_based() -> None:
+    assert workload_seed(0) == 1
+    assert workload_seed(1) == 2
+    with pytest.raises(RenderError, match="job index"):
+        workload_seed(-1)
+
+
 def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
     backend = MappingBackend({CERN_LFN: CERN_PFN})
@@ -66,6 +74,7 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     assert result.workload["schema_version"] == 1
     assert result.workload["run_id"] == "T2_CH_CERN__T1_US_FNAL"
     assert result.workload["duration"] == "2h"
+    assert result.workload["seed"] == 1
     assert result.workload["auth"] == {"mode": "x509"}
     target = result.workload["targets"][0]
     assert target["name"] == "T2_CH_CERN__T1_US_FNAL"

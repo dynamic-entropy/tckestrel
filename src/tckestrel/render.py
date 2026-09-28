@@ -110,11 +110,20 @@ def find_planned_cell(config: Config, source: str, dest: str) -> PlannedCell:
     raise RenderError(f"no matrix cell {source},{dest}")
 
 
+def workload_seed(job_index: int) -> int:
+    """xrdhover RNG seed. Distinct per job so N copies of one filelist diverge."""
+    if job_index < 0:
+        raise RenderError("job index must be >= 0")
+    return job_index + 1
+
+
 def build_workload(
     config: Config,
     cell: PlannedCell,
     resolved: ResolvedSlice,
     job_id: str,
+    *,
+    seed: int = 1,
 ) -> dict[str, object]:
     if not resolved.endpoint.startswith("root://"):
         raise RenderError(f"endpoint is not root:// : {resolved.endpoint}")
@@ -128,7 +137,7 @@ def build_workload(
         "schema_version": 1,
         "run_id": run_id_for(resolved.source, resolved.dest),
         "duration": format_duration(config.plan.job_duration_s),
-        "seed": 1,
+        "seed": seed,
         "auth": {"mode": "x509"},
         "targets": [
             {
@@ -211,6 +220,7 @@ def render_cell(
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
     cursor: LfnCursor | None = None,
+    seed: int = 1,
 ) -> RenderedJob:
     planned = cell if cell is not None else find_planned_cell(config, source, dest)
     store = cache if cache is not None else PrefixCache(cache_file(config))
@@ -226,7 +236,7 @@ def render_cell(
     issued = job_id or link_id(stamped.source, stamped.dest)
     dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, issued)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    workload = build_workload(config, planned, stamped, issued)
+    workload = build_workload(config, planned, stamped, issued, seed=seed)
     job_json = dest_dir / WORKLOAD_NAME
     files_txt = dest_dir / FILELIST_NAME
     write_filelist(files_txt, stamped)
