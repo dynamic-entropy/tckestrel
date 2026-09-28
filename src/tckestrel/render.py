@@ -10,7 +10,6 @@ from pathlib import Path
 
 from tckestrel.cache import PrefixCache
 from tckestrel.config import Config
-from tckestrel.cursor import LfnCursor
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.resolve import ResolvedSlice, cache_file, resolve_cell
 from tckestrel.rucio_backend import RucioBackend
@@ -219,7 +218,6 @@ def render_cell(
     xrdhover: Path | None = None,
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
-    cursor: LfnCursor | None = None,
     seed: int = 1,
 ) -> RenderedJob:
     planned = cell if cell is not None else find_planned_cell(config, source, dest)
@@ -231,7 +229,6 @@ def render_cell(
         backend=backend,
         cache=store,
         site_map=site_map,
-        cursor=cursor,
     )
     issued = job_id or link_id(stamped.source, stamped.dest)
     dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, issued)

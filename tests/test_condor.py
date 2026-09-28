@@ -15,7 +15,6 @@ from tckestrel.condor import (
     submit_text,
 )
 from tckestrel.config import DEFAULT_CMSSW, load_config
-from tckestrel.cursor import LfnCursor
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 from tckestrel.submit import SubmitError, submit_cell, submit_plan
@@ -556,7 +555,6 @@ def test_submit_plan_queues_n_per_cell(
         condor=recorder,
         payload=_payload(tmp_path),
         submit=True,
-        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
     )
     assert len(jobs) == 6
     dests = {(spec.source, spec.dest) for spec in recorder.submitted}
@@ -576,7 +574,7 @@ def test_submit_plan_queues_n_per_cell(
     }
 
 
-def test_submit_plan_disjoint_files_per_job(
+def test_submit_plan_shares_filelist_and_varies_seed(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
@@ -607,31 +605,21 @@ def test_submit_plan_disjoint_files_per_job(
         condor=RecordingCondor(),
         payload=_payload(tmp_path),
         submit=True,
-        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
     )
     assert len(jobs) == 2
     lists = [job.rendered.files_txt.read_text(encoding="utf-8") for job in jobs]
-    assert lists[0] == "/eos/cms/store/mc/PREMIX/f0.root\n"
-    assert lists[1] == "/eos/cms/store/mc/PREMIX/f1.root\n"
-    assert lists[0] != lists[1]
-    wave = submit_plan(
-        config,
-        backend=backend,
-        cache=PrefixCache(tmp_path / "cache.json"),
-        condor=RecordingCondor(),
-        payload=_payload(tmp_path),
-        submit=True,
-        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
-    )
-    assert wave[0].rendered.files_txt.read_text(encoding="utf-8") == (
+    expected = (
+        "/eos/cms/store/mc/PREMIX/f0.root\n"
+        "/eos/cms/store/mc/PREMIX/f1.root\n"
         "/eos/cms/store/mc/PREMIX/f2.root\n"
-    )
-    assert wave[1].rendered.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/f3.root\n"
     )
+    assert lists[0] == lists[1] == expected
+    assert jobs[0].rendered.workload["seed"] == 1
+    assert jobs[1].rendered.workload["seed"] == 2
 
 
-def test_submit_plan_does_not_advance_cursor_on_proxy_or_condor_failure(
+def test_submit_plan_proxy_failure_does_not_write_jobs(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     campaign = write_link_campaign(tmp_path, n_files=4, file_bytes=1_000_000_000)
@@ -653,7 +641,6 @@ def test_submit_plan_does_not_advance_cursor_on_proxy_or_condor_failure(
             lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
         }
     )
-    path = tmp_path / "lfn_cursor.json"
     monkeypatch.delenv("X509_USER_PROXY", raising=False)
     with pytest.raises(SubmitError, match="X509_USER_PROXY"):
         submit_plan(
@@ -662,9 +649,7 @@ def test_submit_plan_does_not_advance_cursor_on_proxy_or_condor_failure(
             cache=PrefixCache(tmp_path / "cache.json"),
             payload=_payload(tmp_path),
             submit=True,
-            cursor=LfnCursor(path),
         )
-    assert not path.is_file()
 
     set_x509_proxy(tmp_path, monkeypatch)
 
@@ -680,9 +665,7 @@ def test_submit_plan_does_not_advance_cursor_on_proxy_or_condor_failure(
             condor=BoomCondor(),
             payload=_payload(tmp_path),
             submit=True,
-            cursor=LfnCursor(path),
         )
-    assert not path.is_file()
 
 
 def test_submit_plan_fetches_payload_once(
@@ -702,7 +685,6 @@ def test_submit_plan_fetches_payload_once(
         cache=PrefixCache(tmp_path / "cache.json"),
         condor=RecordingCondor(),
         submit=True,
-        cursor=LfnCursor(tmp_path / "lfn_cursor.json"),
     )
     assert calls["n"] == 1
 

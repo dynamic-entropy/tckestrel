@@ -73,7 +73,7 @@ N = max(min_jobs_per_cell, ceil(R / max_job_rate_gbps))
 job_rate_gbps = (R / N) × (1 + overshoot_percent / 100)
 ```
 
-`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket (and each job’s LFN byte budget).
+`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -81,7 +81,7 @@ job_rate_gbps = (R / N) × (1 + overshoot_percent / 100)
 | `min_jobs_per_cell` | yes | | Floor on `N`. Integer ≥ 1. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 8 MB. Not the LFN-pool slice and not bytes-per-file. |
 | `max_bytes_per_file` | no | `32000000` (32 MB) | Bytes read from one file then close (`pattern.max_bytes`). Do not set this to a PREMIX file size. |
-| `job_duration_s` | no | `7200` | Job wall clock. Each job takes sidecar LFNs until `job_rate × job_duration_s` bytes and advances `{filelists_dir}/.tckestrel/lfn_cursor.json`. Live hold: `1800`. |
+| `job_duration_s` | no | `7200` | Job wall clock. Live hold: `1800`. |
 | `target_rate_sum_gbps` | no | unset (use matrix as-is) | Scale every matrix cell uniformly so rates sum to this. Spark 200 Gbps campaign → `10` for a 10 Gbps hold. |
 | `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Compensates for jobs that undershoot the requested rate. |
 
@@ -155,6 +155,6 @@ Not a CLI command yet (dev_plan step 7). Values are **loaded and validated** and
 | `max_jobs_global` | no | `200` | Max Idle+Running in the campaign. |
 | `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay overshoots if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
-| `recycle_lfn_after_s` | no | `7200` | Reuse LFNs only after ~2 h cache TTL, and only on sidecar `shortfall`. The per-cell cursor wraps to index 0. |
+| `recycle_lfn_after_s` | no | `7200` | Cache-TTL policy for reusing LFNs on sidecar `shortfall` (control loop). Submit stamps the full sidecar; jobs sample it at random. |
 | `rate_deadband_frac` | no | `0.05` | Skip actuation if achieved rate is within this fraction of target. |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |

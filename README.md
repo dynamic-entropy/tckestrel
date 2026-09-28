@@ -130,12 +130,11 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `executable` | `run_xrdhover.sh` (CMSSW `LD_LIBRARY_PATH`, then `xrdhover`) |
 | `transfer_executable` | `true` |
 | `arguments` | `-C CMSSW_20_1_0_pre2 -- run job.json` (`payload.cmssw`) |
-| `transfer_input_files` | `job.json, files.txt`, plus the xrdhover binary |
+| `transfer_input_files` | `job.json, files.txt`, plus the xrdhover binary. `files.txt` is the full sidecar; xrdhover samples files with per-job `seed`. |
 | `should_transfer_output` | `YES` (`results/` and stdout/stderr back to the job dir) |
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
 | `log` | `{filelists_dir}/.tckestrel/condor.log` (campaign event log) |
-| LFN cursor | `{filelists_dir}/.tckestrel/lfn_cursor.json` (next unused sidecar row per cell) |
 | `job_machine_attrs` | `GLIDEIN_CMSSite` (copied onto the job as `MachineAttrGLIDEIN_CMSSite0`) |
 | `x509userproxy` | always `X509_USER_PROXY` (must be a file at submit). Storage proxy for xrdhover, not Condor IDTOKENS. |
 | `request_cpus` | `submit.requirements.cpus` (default `1`) |

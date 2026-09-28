@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,12 +9,10 @@ from tckestrel.cache import PrefixCache
 from tckestrel.campaign import (
     CampaignError,
     Link,
-    SidecarRow,
     load_links,
     load_sidecar_rows,
 )
 from tckestrel.config import Config
-from tckestrel.cursor import LfnCursor
 from tckestrel.pfn import ParsedPfn, PfnError, apply_prefix, parse_root_pfn
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.rucio_backend import LiveRucio, RucioBackend
@@ -35,8 +31,6 @@ class ResolvedSlice:
     endpoint: str
     pfns: list[ParsedPfn]
     cache_hit: bool
-    start_index: int = 0
-    next_index: int = 0
 
 
 def default_backend() -> RucioBackend:
@@ -120,42 +114,6 @@ def _stamp(rse: str, lfns: list[str], backend: RucioBackend, cache: PrefixCache)
     return stamped, False
 
 
-def sidecar_target_bytes(rate_gbps: float, duration_s: int) -> int:
-    """Unique bytes for one job wall at that job's hold rate (R/N × overshoot)."""
-    if rate_gbps <= 0:
-        raise ResolveError("cell rate_gbps must be > 0")
-    if duration_s < 1:
-        raise ResolveError("job_duration_s must be >= 1")
-    return max(1, math.ceil(rate_gbps * 1e9 / 8.0 * duration_s))
-
-
-def choose_sidecar_rows(
-    rows: list[SidecarRow],
-    target_bytes: int,
-    start: int = 0,
-) -> list[SidecarRow]:
-    """Take LFNs from ``start`` until sizes sum to ``target_bytes``."""
-    if not rows:
-        raise ResolveError("sidecar has no LFNs")
-    if start < 0:
-        raise ResolveError("sidecar cursor start must be >= 0")
-    if target_bytes < 1:
-        raise ResolveError("sidecar target_bytes must be >= 1")
-    remaining = rows[start:]
-    if not remaining:
-        raise ResolveError("sidecar cursor is exhausted")
-    chosen: list[SidecarRow] = []
-    acc = 0
-    for row in remaining:
-        chosen.append(row)
-        if row.size_bytes is None:
-            break
-        acc += row.size_bytes
-        if acc >= target_bytes:
-            break
-    return chosen
-
-
 def planned_cell(config: Config, source: str, dest: str) -> PlannedCell:
     for row in build_plan(config):
         if row.source == source and row.dest == dest:
@@ -169,31 +127,8 @@ def planned_cell_rate(config: Config, source: str, dest: str) -> float:
 
 
 def planned_job_rate(config: Config, source: str, dest: str) -> float:
-    """Per-job hold used for the LFN byte budget (R/N × overshoot)."""
+    """Per-job hold (R/N × overshoot) written as xrdhover ``target_rate``."""
     return planned_cell(config, source, dest).job_rate_gbps
-
-
-def slice_start(
-    n_rows: int,
-    cursor: LfnCursor | None,
-    source: str,
-    dest: str,
-    *,
-    shortfall: bool,
-    recycle_after_s: int,
-    now: float,
-) -> int:
-    """Next sidecar index, wrapping only on shortfall after the recycle TTL."""
-    start = 0 if cursor is None else cursor.next_index(source, dest)
-    if start < n_rows:
-        return start
-    last = None if cursor is None else cursor.updated_unix(source, dest)
-    if shortfall and last is not None and now - last >= recycle_after_s:
-        return 0
-    raise ResolveError(
-        f"sidecar cursor is exhausted for {source},{dest}"
-        + ("" if shortfall else " (recycle only on shortfall)")
-    )
 
 
 def resolve_cell(
@@ -204,10 +139,6 @@ def resolve_cell(
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
-    cursor: LfnCursor | None = None,
-    start: int | None = None,
-    now: float | None = None,
-    commit: bool = True,
 ) -> ResolvedSlice:
     if config.filelists_dir is None:
         raise ResolveError("filelists_dir is required to resolve PFNs")
@@ -224,29 +155,13 @@ def resolve_cell(
         rows = load_sidecar_rows(link.sidecar)
     except CampaignError as exc:
         raise ResolveError(str(exc)) from exc
-    clock = time.time() if now is None else now
-    if start is None:
-        start = slice_start(
-            len(rows),
-            cursor,
-            source,
-            dest,
-            shortfall=link.shortfall,
-            recycle_after_s=config.loop.recycle_lfn_after_s,
-            now=clock,
-        )
-    chosen = choose_sidecar_rows(
-        rows,
-        sidecar_target_bytes(
-            planned_job_rate(config, source, dest), config.plan.job_duration_s
-        ),
-        start=start,
-    )
-    lfns = [row.lfn for row in chosen]
+    if not rows:
+        raise ResolveError(f"sidecar has no LFNs for {source},{dest}")
+    lfns = [row.lfn for row in rows]
     rse = pick_rse(
         source=source,
         link_rse=link.rse,
-        sidecar_rses=[row.rse for row in chosen],
+        sidecar_rses=[row.rse for row in rows],
         site_map=find_site_map(config, site_map),
     )
 
@@ -261,9 +176,6 @@ def resolve_cell(
     except Exception as exc:
         raise ResolveError(str(exc)) from exc
 
-    next_index = start + len(chosen)
-    if cursor is not None and commit:
-        cursor.commit(source, dest, next_index, now=clock)
     return ResolvedSlice(
         source=source,
         dest=dest,
@@ -271,8 +183,6 @@ def resolve_cell(
         endpoint=pfns[0].endpoint,
         pfns=pfns,
         cache_hit=cache_hit,
-        start_index=start,
-        next_index=next_index,
     )
 
 

@@ -13,7 +13,6 @@ from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.condor import CondorError, CondorJob, campaign_constraint
 from tckestrel.config import ConfigError, load_config
-from tckestrel.cursor import CursorError, LfnCursor, cursor_file
 from tckestrel.matrix import MatrixError
 from tckestrel.payload import (
     Payload,
@@ -21,12 +20,20 @@ from tckestrel.payload import (
     ensure_payload,
 )
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
-from tckestrel.render import RenderError, RenderedJob, link_id, render_cell, validate_workload
+from tckestrel.render import (
+    RenderError,
+    RenderedJob,
+    link_id,
+    render_cell,
+    validate_workload,
+    workload_seed,
+)
 from tckestrel.resolve import (
     ResolveError,
     ResolvedSlice,
     cache_file,
     default_backend,
+    resolve_cell,
     resolve_plan,
 )
 from tckestrel.submit import SubmitError, SubmittedJob, default_condor, submit_plan
@@ -182,9 +189,16 @@ def _cmd_render(
             validator = validate_workload
         single = len(rows) == 1 and rows[0].n_jobs == 1
         store = PrefixCache(cache_file(config))
-        lfn_cursor = LfnCursor(cursor_file(config))
         results = []
         for row in rows:
+            stamped = resolve_cell(
+                config,
+                row.source,
+                row.dest,
+                backend=default_backend(),
+                cache=store,
+                site_map=Path(site_map) if site_map else None,
+            )
             for index in range(row.n_jobs):
                 if row.n_jobs == 1:
                     issued = job_id if single else None
@@ -203,7 +217,8 @@ def _cmd_render(
                         validate=validator,
                         xrdhover=xrdhover,
                         cell=row,
-                        cursor=lfn_cursor,
+                        resolved=stamped,
+                        seed=workload_seed(index),
                     )
                 )
     except (
@@ -214,7 +229,6 @@ def _cmd_render(
         ResolveError,
         RenderError,
         PayloadError,
-        CursorError,
     ) as exc:
         print(f"tckestrel render: {exc}", file=sys.stderr)
         return 1
@@ -259,7 +273,6 @@ def _cmd_submit(
             condor=default_condor(config, pool=pool, schedd=schedd) if do_submit else None,
             validate=validate,
             submit=do_submit,
-            cursor=LfnCursor(cursor_file(config)),
         )
     except (
         ConfigError,
@@ -271,7 +284,6 @@ def _cmd_submit(
         PayloadError,
         SubmitError,
         CondorError,
-        CursorError,
     ) as exc:
         print(f"tckestrel submit: {exc}", file=sys.stderr)
         return 1

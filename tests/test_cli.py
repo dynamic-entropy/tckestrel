@@ -71,9 +71,6 @@ def test_resolve_cli_uses_mock_backend(
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
-    )
     code = main(
         [
             "resolve",
@@ -101,9 +98,6 @@ def test_render_cli_writes_job(
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
-    )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
     )
     out = tmp_path / "rendered"
     code = main(
@@ -143,9 +137,6 @@ def test_submit_cli_dry_run_writes_sub(
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
-    )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -195,9 +186,6 @@ def test_submit_cli_accounting_group_override(
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
-    )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -253,9 +241,6 @@ def test_submit_cli_queues_with_mock(
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
-    )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
     )
     monkeypatch.setattr(
         "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
@@ -324,9 +309,6 @@ def test_submit_cli_queues_plan(
     monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
-    )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
     )
     monkeypatch.setattr(
         "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
@@ -623,9 +605,6 @@ def test_resolve_cli_bad_rucio_config(
     monkeypatch.setenv("RUCIO_CONFIG", str(tmp_path / "missing.cfg"))
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
-    )
-    monkeypatch.setattr(
-        "tckestrel.cli.cursor_file", lambda config: tmp_path / "lfn_cursor.json"
     )
     code = main(
         [

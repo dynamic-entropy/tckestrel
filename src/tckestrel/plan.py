@@ -52,7 +52,7 @@ def apply_overshoot(rate_gbps: float, overshoot_percent: float) -> float:
     """Inflate a requested rate for the xrdhover token bucket.
 
     ``overshoot_percent`` 10 → 1.1×. ``N`` is still derived from the
-    requested rate; only the hold (and LFN byte budget) grows.
+    requested rate; only the token-bucket hold grows.
     """
     if overshoot_percent < 0:
         raise PlanError("plan.overshoot_percent must be >= 0")
