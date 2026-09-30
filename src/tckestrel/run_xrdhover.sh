@@ -190,6 +190,25 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
+# One queue N shares job.json. $(Process) arrives as TCKESTREL_INDEX.
+if [ -n "${TCKESTREL_INDEX:-}" ]; then
+  case "$TCKESTREL_INDEX" in
+    ''|*[!0-9]*)
+      echo "tckestrel: TCKESTREL_INDEX must be an integer" >&2
+      exit 2
+      ;;
+  esac
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "tckestrel: python3 is required to stamp job.json for this proc" >&2
+    exit 2
+  fi
+  if [ ! -f "$SANDBOX/stamp_proc.py" ]; then
+    echo "tckestrel: stamp_proc.py is not in the sandbox" >&2
+    exit 2
+  fi
+  python3 "$SANDBOX/stamp_proc.py" "$SANDBOX/job.json"
+fi
+
 echo "tckestrel: _CONDOR_CHIRP_CONFIG=${_CONDOR_CHIRP_CONFIG:-unset} CONDOR_LOCATION=${CONDOR_LOCATION:-unset} GLIDEIN_CONDOR_DIR=${GLIDEIN_CONDOR_DIR:-unset}" >&2
 if [ -n "$CHIRP" ]; then
   echo "tckestrel: condor_chirp ${CHIRP}" >&2

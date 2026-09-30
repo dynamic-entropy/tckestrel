@@ -16,6 +16,7 @@ from tckestrel.condor import (
     SubmitSpec,
     proxy_path,
     submit_text,
+    wall_time_mins,
 )
 from tckestrel.config import Config
 from tckestrel.payload import Payload, PayloadError, ensure_payload
@@ -59,6 +60,16 @@ def packaged_wrapper() -> Path:
     return Path(__file__).resolve().parent / WRAPPER_NAME
 
 
+def packaged_stamp() -> Path:
+    return Path(__file__).resolve().parent / "stamp_proc.py"
+
+
+def install_stamp(job_dir: Path) -> Path:
+    dest = job_dir / "stamp_proc.py"
+    dest.write_bytes(packaged_stamp().read_bytes())
+    return dest
+
+
 def _xrdhover_proxy() -> Path:
     path = proxy_path()
     if path is None:
@@ -81,6 +92,8 @@ def make_spec(
     rendered: RenderedJob,
     executable: Path,
     payload: Path,
+    *,
+    queue_count: int = 1,
 ) -> SubmitSpec:
     return SubmitSpec(
         executable=executable.resolve(),
@@ -107,6 +120,8 @@ def make_spec(
         arch=config.submit.requirements.arch,
         opsys=config.submit.requirements.opsys,
         xrd_loglevel=config.payload.xrd_loglevel,
+        queue_count=queue_count,
+        max_wall_time_mins=wall_time_mins(config.plan.job_duration_s),
     )
 
 
@@ -170,6 +185,76 @@ def submit_cell(
     )
 
 
+def submit_cell_queue(
+    config: Config,
+    cell: PlannedCell,
+    resolved: ResolvedSlice,
+    *,
+    backend: RucioBackend | None = None,
+    cache: PrefixCache | None = None,
+    site_map: Path | None = None,
+    condor: CondorBackend | None = None,
+    payload: Payload | None = None,
+    validate: bool = False,
+    submit: bool = False,
+) -> SubmittedJob:
+    """One ``condor_submit`` for every job on this cell.
+
+    The jobs share a site, a file list, and a ``job.json``. ``queue N`` builds
+    one ClassAd per proc. ``$(Process)`` becomes ``TckestrelJobId`` and
+    ``TCKESTREL_INDEX``; the wrapper stamps ``seed`` and ``sinks.job_id``.
+    """
+    if cell.n_jobs < 2:
+        raise SubmitError("queue submit is for a cell with N >= 2")
+    _xrdhover_proxy()
+    issued = link_id(cell.source, cell.dest)
+    try:
+        binary = payload or ensure_payload(config)
+        rendered = render_cell(
+            config,
+            cell.source,
+            cell.dest,
+            job_id=issued,
+            backend=backend,
+            cache=cache if cache is not None else PrefixCache(cache_file(config)),
+            site_map=site_map,
+            validate=validate_workload if validate else None,
+            xrdhover=binary.path if validate else None,
+            cell=cell,
+            resolved=resolved,
+            seed=workload_seed(0),
+        )
+        wrapper = install_wrapper(rendered.job_json.parent)
+        install_stamp(rendered.job_json.parent)
+        spec = make_spec(
+            config,
+            rendered,
+            wrapper,
+            binary.path,
+            queue_count=cell.n_jobs,
+        )
+        (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
+        if spec.event_log is not None:
+            spec.event_log.parent.mkdir(parents=True, exist_ok=True)
+        submit_file = rendered.job_json.parent / "job.sub"
+        submit_file.write_text(submit_text(spec), encoding="utf-8")
+        result = None
+        if submit:
+            client = condor if condor is not None else default_condor()
+            result = client.submit(spec)
+    except (CondorError, SubmitError, RenderError, PayloadError, ResolveError):
+        raise
+    except Exception as exc:
+        raise SubmitError(str(exc)) from exc
+    return SubmittedJob(
+        rendered=rendered,
+        spec=spec,
+        submit_file=submit_file,
+        payload=binary,
+        result=result,
+    )
+
+
 def submit_plan(
     config: Config,
     *,
@@ -187,8 +272,8 @@ def submit_plan(
 
     The matrix is the cell selector. ``--job-id`` / ``--out`` apply only when
     the plan is a single cell with ``N = 1``. Every job on a cell gets the
-    same stamped sidecar; xrdhover samples files at random from that list
-    using a per-job ``seed``.
+    same sidecar. ``N >= 2`` is one ``condor_submit`` with ``queue N``;
+    ``$(Process)`` is the ClassAd that makes each proc's seed and job id differ.
     """
     _xrdhover_proxy()
     store = cache if cache is not None else PrefixCache(cache_file(config))
@@ -211,20 +296,12 @@ def submit_plan(
             cache=store,
             site_map=site_map,
         )
-        for index in range(row.n_jobs):
-            if row.n_jobs == 1:
-                issued = job_id if single else None
-            else:
-                # Distinct sinks.job_id → Pushgateway replica. Same run_id/src_dst
-                # for the cell. Do not reuse one job_id across N or they clobber.
-                issued = f"{link_id(row.source, row.dest)}__{index}"
+        if row.n_jobs >= 2:
             jobs.append(
-                submit_cell(
+                submit_cell_queue(
                     config,
-                    row.source,
-                    row.dest,
-                    job_id=issued,
-                    out_dir=out_dir if single else None,
+                    row,
+                    resolved,
                     backend=backend,
                     cache=store,
                     site_map=site_map,
@@ -232,9 +309,26 @@ def submit_plan(
                     payload=binary,
                     validate=validate,
                     submit=submit,
-                    cell=row,
-                    resolved=resolved,
-                    seed=workload_seed(index),
                 )
             )
+            continue
+        jobs.append(
+            submit_cell(
+                config,
+                row.source,
+                row.dest,
+                job_id=job_id if single else None,
+                out_dir=out_dir if single else None,
+                backend=backend,
+                cache=store,
+                site_map=site_map,
+                condor=condor,
+                payload=binary,
+                validate=validate,
+                submit=submit,
+                cell=row,
+                resolved=resolved,
+                seed=workload_seed(0),
+            )
+        )
     return jobs

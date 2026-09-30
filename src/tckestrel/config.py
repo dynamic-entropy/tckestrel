@@ -102,7 +102,7 @@ class AuthConfig:
 
 @dataclass(frozen=True)
 class LoopConfig:
-    """Outer-loop safety (dev_plan step 7). Loaded, not actuated yet."""
+    """Outer-loop caps. ``tckestrel loop`` enforces these on each tick."""
 
     max_idle_jobs_per_cell: int = 4
     max_idle_jobs_per_dest: int = 20

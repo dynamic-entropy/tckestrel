@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -13,6 +14,18 @@ from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.condor import CondorError, CondorJob, campaign_constraint
 from tckestrel.config import ConfigError, load_config
+from tckestrel.loop import (
+    LoopError,
+    PushgatewayRates,
+    format_tick,
+    load_state,
+    loop_log_path,
+    loop_pid_path,
+    run_tick,
+    write_loop_metrics,
+    save_state,
+    state_path,
+)
 from tckestrel.matrix import MatrixError
 from tckestrel.payload import (
     Payload,
@@ -238,6 +251,11 @@ def _cmd_render(
 
 def format_submit(result: SubmittedJob) -> str:
     submitted = "false" if result.result is None else result.result.cluster_proc
+    if result.spec.queue_count > 1:
+        return (
+            f"{result.rendered.source}  {result.rendered.dest}  "
+            f"queue {result.spec.queue_count}  submitted {submitted}"
+        )
     return (
         f"{result.rendered.source}  {result.rendered.dest}  "
         f"{result.rendered.job_id}  submitted {submitted}"
@@ -288,7 +306,7 @@ def _cmd_submit(
         print(f"tckestrel submit: {exc}", file=sys.stderr)
         return 1
     print("\n".join(format_submit(job) for job in jobs))
-    queued = sum(1 for job in jobs if job.result is not None)
+    queued = sum(job.spec.queue_count for job in jobs if job.result is not None)
     print(f"queued {queued}  written {len(jobs)}")
     return 0
 
@@ -475,6 +493,149 @@ def _cmd_metrics(
     return 0
 
 
+def _cmd_loop(
+    config_path: str,
+    site_map: str | None,
+    pool: str | None,
+    schedd: str | None,
+    once: bool,
+    interval: float | None,
+    background: bool = False,
+    status: bool = False,
+    stop: bool = False,
+) -> int:
+    try:
+        conflict = _metrics_flag_conflict(once, background, status, stop)
+        if conflict:
+            raise LoopError(conflict)
+        config = load_config(config_path)
+        pid_path = loop_pid_path(config)
+        log_path = loop_log_path(config)
+        if status:
+            return _cmd_metrics_status(pid_path, log_path)
+        if stop:
+            stopped = stop_metrics_daemon(pid_path)
+            if stopped is None:
+                print("stopped")
+            else:
+                print(f"stopped  pid {stopped}")
+            return 0
+        cells = build_plan(config)
+    except (ConfigError, MatrixError, CampaignError, PlanError, LoopError, MetricsError) as exc:
+        print(f"tckestrel loop: {exc}", file=sys.stderr)
+        return 1
+    if has_missing(cells):
+        print(
+            "tckestrel loop: one or more cells have no links.csv row or sidecar",
+            file=sys.stderr,
+        )
+        return 1
+    if not cells:
+        print("tckestrel loop: plan has no cells", file=sys.stderr)
+        return 1
+
+    tick_s = (
+        float(interval)
+        if interval is not None
+        else float(config.submit.snapshot_interval_s)
+    )
+    condor = default_condor(config, pool=pool, schedd=schedd)
+    path = state_path(config)
+    site = Path(site_map) if site_map else None
+    rate_source = (
+        PushgatewayRates(config.submit.pushgateway_url)
+        if config.submit.pushgateway_url
+        else None
+    )
+    if background:
+        try:
+            state, pid = inspect_metrics_pid(pid_path)
+            if state == "running":
+                raise LoopError(f"already running pid {pid}")
+            if state == "stale":
+                pid_path.unlink(missing_ok=True)
+            child = detach_metrics_process(log_path, pid_path)
+            if child is not None:
+                write_metrics_pid(pid_path, child)
+                print(f"pid {child}")
+                print(f"log {log_path}")
+                print(f"pidfile {pid_path}")
+                return 0
+        except (LoopError, MetricsError, OSError) as exc:
+            print(f"tckestrel loop: {exc}", file=sys.stderr)
+            return 1
+
+    binary: Payload | None = None
+    backend = None
+    store: PrefixCache | None = None
+
+    def submit_one(source: str, dest: str, index: int) -> None:
+        nonlocal binary, backend, store
+        cell = next(row for row in cells if row.source == source and row.dest == dest)
+        if binary is None:
+            binary = ensure_payload(config)
+        if backend is None or store is None:
+            backend = default_backend()
+            store = PrefixCache(cache_file(config))
+        submit_cell(
+            config,
+            source,
+            dest,
+            job_id=f"{link_id(source, dest)}__{index}",
+            backend=backend,
+            cache=store,
+            site_map=site,
+            condor=condor,
+            payload=binary,
+            submit=True,
+            cell=cell,
+            seed=workload_seed(index),
+        )
+
+    def one_tick() -> None:
+        now = time.time()
+        state = load_state(path, now)
+        actions = run_tick(
+            config,
+            cells,
+            condor,
+            state,
+            now,
+            submit_one,
+            rate_source=rate_source,
+        )
+        save_state(path, state)
+        try:
+            metrics_path = write_loop_metrics(config, actions, state, now)
+        except OSError as exc:
+            print(f"tckestrel loop: metrics: {exc}", flush=True)
+        else:
+            print(f"metrics {metrics_path}", flush=True)
+        print(format_tick(actions), flush=True)
+
+    try:
+        if once:
+            one_tick()
+            return 0
+        while True:
+            one_tick()
+            time.sleep(tick_s)
+    except KeyboardInterrupt:
+        return 0
+    except (
+        CondorError,
+        SubmitError,
+        ResolveError,
+        RenderError,
+        PayloadError,
+        LoopError,
+        CampaignError,
+        OSError,
+    ) as exc:
+        print(f"tckestrel loop: {exc}", file=sys.stderr)
+        return 1
+
+
 def _cmd_plan(config_path: str) -> int:
     try:
         config = load_config(config_path)
@@ -497,9 +658,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="tckestrel",
         description="Fleet controller for xrdhover WAN-hold jobs on HTCondor.",
         epilog=(
-            "Workflow: plan → payload → resolve → render → submit → jobs / metrics / rm. "
+            "Workflow: plan → payload → resolve → render → submit → loop / jobs / metrics / rm. "
             "submit already resolves and renders; resolve/render are preflight. "
-            "The matrix selects cells. YAML holds pool/schedd/site_map."
+            "loop keeps N in flight per cell. The matrix selects cells. "
+            "YAML holds pool/schedd/site_map."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -631,6 +793,40 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[config, condor],
         help="condor_rm the campaign",
     )
+    loop = sub.add_parser(
+        "loop",
+        parents=[config, site_map, condor],
+        help="hold each cell at N; Idle counts as in-flight",
+    )
+    loop.add_argument(
+        "--once",
+        action="store_true",
+        help="run one tick and exit",
+    )
+    loop.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        metavar="SEC",
+        help="seconds between ticks (default submit.snapshot_interval_s)",
+    )
+    loop.add_argument(
+        "--background",
+        action="store_true",
+        help="fork, detach the tty, and return; writes go to loop.log and loop.pid",
+    )
+    loop.add_argument(
+        "--status",
+        dest="loop_status",
+        action="store_true",
+        help="print whether the --background loop is running (exit 0) or stopped (exit 1)",
+    )
+    loop.add_argument(
+        "--stop",
+        dest="loop_stop",
+        action="store_true",
+        help="SIGTERM the --background loop recorded in loop.pid",
+    )
     return parser
 
 
@@ -679,5 +875,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "rm":
         return _cmd_rm(args.config, args.pool, args.schedd)
+    if args.command == "loop":
+        return _cmd_loop(
+            args.config,
+            args.site_map,
+            args.pool,
+            args.schedd,
+            args.once,
+            args.interval,
+            args.background,
+            args.loop_status,
+            args.loop_stop,
+        )
     parser.error(f"unknown command: {args.command}")
     return 2

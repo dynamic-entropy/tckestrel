@@ -34,13 +34,17 @@ cp /home/rchauhan/dev/tckestrel/alloy/config.alloy "$HOME/alloy/config.alloy"
 
 ## Run
 
+Start it detached. The pid file is `$HOME/alloy/alloy.pid` and the log is `$HOME/alloy/alloy.log`.
+
 ```sh
-"$HOME/alloy/alloy" run "$HOME/alloy/config.alloy" \
+setsid "$HOME/alloy/alloy" run "$HOME/alloy/config.alloy" \
   --storage.path="$HOME/alloy/data" \
-  --server.http.listen-addr=127.0.0.1:12345
+  --server.http.listen-addr=127.0.0.1:12345 \
+  >>"$HOME/alloy/alloy.log" 2>&1 </dev/null &
+echo $! >"$HOME/alloy/alloy.pid"
 ```
 
-Detach in tmux if you want it to survive the terminal. Then, from this machine (live YAML is gitignored `examples/controller.yaml`):
+Stop it with `kill "$(cat "$HOME/alloy/alloy.pid")"`. Then, from this machine (live YAML is gitignored `examples/controller.yaml`):
 
 ```sh
 uv run tckestrel metrics --config examples/controller.yaml --background \

@@ -1,4 +1,6 @@
 from dataclasses import replace
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -13,10 +15,12 @@ from tckestrel.condor import (
     job_from_q_fields,
     submit_items,
     submit_text,
+    wall_time_mins,
 )
 from tckestrel.config import DEFAULT_CMSSW, load_config
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
+from tckestrel.stamp_proc import stamp
 from tckestrel.submit import SubmitError, submit_cell, submit_plan
 
 CERN_LFN = "/store/mc/PREMIX/cern-fnal.root"
@@ -62,6 +66,20 @@ def _spec(tmp_path: Path) -> SubmitSpec:
         payload=tmp_path / "xrdhover",
         cmssw=DEFAULT_CMSSW,
     )
+
+
+def test_wall_time_mins_rounds_up() -> None:
+    assert wall_time_mins(7200) == 120
+    assert wall_time_mins(8) == 1
+    assert wall_time_mins(61) == 2
+    with pytest.raises(CondorError):
+        wall_time_mins(0)
+
+
+def test_submit_text_sets_max_wall_time_mins(tmp_path: Path) -> None:
+    spec = _spec(tmp_path)
+    spec = replace(spec, max_wall_time_mins=120)
+    assert submit_items(spec)["+MaxWallTimeMins"] == "120"
 
 
 def test_submit_text_contract(tmp_path: Path) -> None:
@@ -293,6 +311,8 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "3.1",
             "180.2",
             "undefined",
+            "undefined",
+            "undefined",
         ]
     )
     assert job is not None
@@ -337,12 +357,16 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "undefined",
             "undefined",
             "undefined",
+            "127",
+            "1700000000",
             "Error from slot1: job used too much memory",
         ]
     )
     assert job is not None
     assert job.status == "Held"
     assert job.hold_reason_code == 34
+    assert job.exit_code == 127
+    assert job.job_start_date == 1700000000
     assert job.hold_reason == "Error from slot1: job used too much memory"
     assert job.request_memory_mb == 1024
 
@@ -598,25 +622,52 @@ def test_submit_plan_shares_filelist_and_varies_seed(
             lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
         }
     )
+    recorder = RecordingCondor()
     jobs = submit_plan(
         config,
         backend=backend,
         cache=PrefixCache(tmp_path / "cache.json"),
-        condor=RecordingCondor(),
+        condor=recorder,
         payload=_payload(tmp_path),
         submit=True,
     )
-    assert len(jobs) == 2
-    lists = [job.rendered.files_txt.read_text(encoding="utf-8") for job in jobs]
     expected = (
         "/eos/cms/store/mc/PREMIX/f0.root\n"
         "/eos/cms/store/mc/PREMIX/f1.root\n"
         "/eos/cms/store/mc/PREMIX/f2.root\n"
         "/eos/cms/store/mc/PREMIX/f3.root\n"
     )
-    assert lists[0] == lists[1] == expected
-    assert jobs[0].rendered.workload["seed"] == 1
-    assert jobs[1].rendered.workload["seed"] == 2
+    assert len(jobs) == 1
+    assert jobs[0].spec.queue_count == 2
+    assert jobs[0].rendered.files_txt.read_text(encoding="utf-8") == expected
+    text = jobs[0].submit_file.read_text(encoding="utf-8")
+    assert text.endswith("queue 2\n")
+    assert any(
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 1")
+        for line in text.splitlines()
+    )
+    assert '"T2_CH_CERN__T1_US_FNAL__$(Process)"' in text
+    assert "TCKESTREL_INDEX=$(Process)" in text
+    assert "stamp_proc.py" in text
+    assert len(recorder.submitted) == 1
+    assert [(job.proc, job.job_id) for job in recorder.jobs] == [
+        (0, "T2_CH_CERN__T1_US_FNAL__0"),
+        (1, "T2_CH_CERN__T1_US_FNAL__1"),
+    ]
+
+
+def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "job.json"
+    path.write_text(
+        json.dumps({"run_id": "T2_CH_CERN__T1_UK_RAL", "seed": 1, "sinks": {"job_id": "x"}})
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TCKESTREL_INDEX", "4")
+    stamp(path, int(os.environ["TCKESTREL_INDEX"]))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["seed"] == 5
+    assert doc["sinks"]["job_id"] == "T2_CH_CERN__T1_UK_RAL__4"
 
 
 def test_submit_plan_proxy_failure_does_not_write_jobs(

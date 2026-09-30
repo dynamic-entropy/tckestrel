@@ -145,7 +145,11 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 
 ## `loop`
 
-Not a CLI command yet (dev_plan step 7). Values are **loaded and validated** and do not actuate. Idle jobs count as inflight and produce zero rate — that is why the idle caps exist.
+`tckestrel loop` actuates these. One tick per matrix cell: reconcile Condor, read achieved rate (Pushgateway `src_dst` when `submit.pushgateway_url` is set, otherwise the sum of Running chirp gauges), then submit only the deficit that Idle+Running jobs have not already covered. Idle produces zero rate and still counts as in-flight. The tick changes `N`. It does not edit a running job’s `target_rate`.
+
+`tckestrel loop --once` is a single tick. With no `--once`, the period is `submit.snapshot_interval_s` (override with `--interval`). State is `{filelists_dir}/.tckestrel/loop_state.json`.
+
+Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. Exit 1 and a Running job at ~0 after `min_job_lifetime_s` are removed and not replaced on that tick. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after the same grace. Recycle (more submits while `shortfall` is true) waits until `recycle_lfn_after_s`.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -156,5 +160,5 @@ Not a CLI command yet (dev_plan step 7). Values are **loaded and validated** and
 | `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay overshoots if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
 | `recycle_lfn_after_s` | no | `7200` | Cache-TTL policy for reusing LFNs on sidecar `shortfall` (control loop). Submit stamps the full sidecar; jobs sample it at random. |
-| `rate_deadband_frac` | no | `0.05` | Skip actuation if achieved rate is within this fraction of target. |
+| `rate_deadband_frac` | no | `0.05` | Skip raising `N` above the plan when achieved rate is within this fraction of target. Replacing a finished job still happens, so `N` does not drift inside the band. |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |

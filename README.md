@@ -71,6 +71,7 @@ tckestrel COMMAND -c/--config YAML
 | `render` | Write `job.json` + `files.txt` for every planned cell |
 | `submit` | Resolve, render, write `job.sub`, queue N jobs per cell |
 | `jobs` | Query the campaign on the schedd |
+| `loop` | Hold each cell at `N`. Idle counts as in-flight. `--once` for a single tick |
 | `metrics` | Write campaign ClassAds as Prometheus text until the campaign queue is empty |
 | `rm` | `condor_rm` the campaign |
 
@@ -88,7 +89,11 @@ tckestrel COMMAND -c/--config YAML
 | `--status` | metrics | Print running/stopped from `<out>.pid` (exit 0 if running, 1 if stopped) |
 | `--stop` | metrics | SIGTERM the `--background` daemon in `<out>.pid` |
 | `--site-map` | resolve, render, submit | If the sidecar has no `rse` column. Else YAML `site_map:` or `filelists_dir/site_map.csv` |
-| `--pool` / `--schedd` | submit, jobs, metrics, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
+| `--once` | loop | One control tick and exit |
+| `--interval` | loop | Seconds between ticks (default `submit.snapshot_interval_s`) |
+| `--background` | loop | Fork and detach. Log and pid are `{filelists_dir}/.tckestrel/loop.log` and `loop.pid` |
+| `--status` / `--stop` | loop | Whether the background loop is running, or SIGTERM it |
+| `--pool` / `--schedd` | submit, jobs, metrics, loop, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
 | `--accounting-group` | submit | Override YAML `auth.accounting_group` (`accounting_group` / `+AccountingGroup` in the JDL) |
 | `--arch` | payload | Override YAML `submit.requirements.arch`. Condor (`X86_64`) or GitHub (`linux-amd64`) names both work. |
 
@@ -130,7 +135,8 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `executable` | `run_xrdhover.sh` (CMSSW `LD_LIBRARY_PATH`, then `xrdhover`) |
 | `transfer_executable` | `true` |
 | `arguments` | `-C CMSSW_20_1_0_pre2 -- run job.json` (`payload.cmssw`) |
-| `transfer_input_files` | `job.json, files.txt`, plus the xrdhover binary. `files.txt` is the full sidecar; xrdhover samples files with per-job `seed`. |
+| `transfer_input_files` | `job.json, files.txt`, plus the xrdhover binary. `N >= 2` also transfers `stamp_proc.py`. `files.txt` is the full sidecar. |
+| `queue` | `N` when the cell has more than one job. One `condor_submit` writes N job ClassAds. `+TckestrelJobId` is `{source}__{dest}__$(Process)`. The wrapper sets `seed` to `$(Process)+1`. |
 | `should_transfer_output` | `YES` (`results/` and stdout/stderr back to the job dir) |
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
@@ -145,6 +151,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `+DESIRED_Sites` | dest CMS site (where the job runs). Must be a currently advertised `GLIDEIN_CMSSite` (`condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite`). |
 | `+REQUIRED_OS` | `payload.required_os` (default `rhel9`) |
 | `+DesiredOS` | `REQUIRED_OS` (CMS Connect, same as test.jdl) |
+| `+MaxWallTimeMins` | `ceil(plan.job_duration_s / 60)`. Glideins reject a job that leaves this unset. `7200` s → `120`. |
 
 ## Tests
 

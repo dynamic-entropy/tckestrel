@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -12,6 +13,13 @@ from typing import Protocol
 from tckestrel.config import DEFAULT_CMSSW, DEFAULT_CONDOR_ARCH, DEFAULT_KEEP_CLAIM_IDLE_S
 
 _CLUSTER_RE = re.compile(r"submitted to cluster (\d+)", re.I)
+
+
+def wall_time_mins(duration_s: int) -> int:
+    """CMS glidein ``MaxWallTimeMins``. ``7200`` s → ``120``."""
+    if duration_s < 1:
+        raise CondorError("job duration must be >= 1s")
+    return max(1, math.ceil(duration_s / 60))
 
 LOG_DIR = "logs"
 WRAPPER_NAME = "run_xrdhover.sh"
@@ -53,6 +61,8 @@ class SubmitSpec:
     arch: str = DEFAULT_CONDOR_ARCH
     opsys: str = "LINUX"
     xrd_loglevel: str | None = None
+    queue_count: int = 1
+    max_wall_time_mins: int | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +106,8 @@ class CondorJob:
     remote_user_cpu: float | None = None
     remote_sys_cpu: float | None = None
     remote_wall_s: float | None = None
+    exit_code: int | None = None
+    job_start_date: int | None = None
 
 
 class CondorBackend(Protocol):
@@ -169,24 +181,50 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
         "+TckestrelSource": ad_string(spec.source),
         "+TckestrelDest": ad_string(spec.dest),
         "+TckestrelRunId": ad_string(spec.run_id),
-        "+TckestrelJobId": ad_string(spec.job_id),
+        "+TckestrelJobId": (
+            ad_string(spec.job_id)[:-1] + '__$(Process)"'
+            if spec.queue_count > 1
+            else ad_string(spec.job_id)
+        ),
         "+DESIRED_Sites": ad_string(spec.dest),
         "want_io_proxy": "true",
     }
+    if spec.max_wall_time_mins is not None:
+        if spec.max_wall_time_mins < 1:
+            raise CondorError("MaxWallTimeMins must be >= 1")
+        items["+MaxWallTimeMins"] = str(spec.max_wall_time_mins)
+    if spec.queue_count > 1:
+        items["transfer_input_files"] = (
+            f"job.json, files.txt, stamp_proc.py, {spec.payload}"
+            if spec.payload is not None
+            else "job.json, files.txt, stamp_proc.py"
+        )
+        # Last proc to finish must not overwrite another's results/ in initialdir.
+        items["transfer_output_remaps"] = '"results=results_$(Process)"'
     if spec.accounting_group:
         items["accounting_group"] = spec.accounting_group
         items["+AccountingGroup"] = ad_string(spec.accounting_group)
     if spec.proxy is not None:
         items["use_x509userproxy"] = "true"
         items["x509userproxy"] = str(spec.proxy)
+    env: list[str] = []
+    if spec.queue_count > 1:
+        env.append("TCKESTREL_INDEX=$(Process)")
     if spec.xrd_loglevel:
-        items["environment"] = f'"XRD_LOGLEVEL={spec.xrd_loglevel}"'
+        env.append(f"XRD_LOGLEVEL={spec.xrd_loglevel}")
+    if env:
+        items["environment"] = '"' + " ".join(env) + '"'
     return items
 
 
 def submit_text(spec: SubmitSpec) -> str:
+    if spec.queue_count < 1:
+        raise CondorError("queue count must be >= 1")
     lines = [f"{key:24s}= {value}" for key, value in submit_items(spec).items()]
-    lines.append("queue")
+    if spec.queue_count == 1:
+        lines.append("queue")
+    else:
+        lines.append(f"queue {spec.queue_count}")
     return "\n".join(lines) + "\n"
 
 
@@ -275,6 +313,8 @@ Q_RESOURCE_ATTRS = [
     "RemoteUserCpu",
     "RemoteSysCpu",
     "RemoteWallClockTime",
+    "ExitCode",
+    "JobStartDate",
     "HoldReason",
 ]
 Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS, *Q_RESOURCE_ATTRS]
@@ -358,6 +398,8 @@ def _job_from_ad(ad: object) -> CondorJob:
         remote_user_cpu=_opt_float(ad, "RemoteUserCpu"),
         remote_sys_cpu=_opt_float(ad, "RemoteSysCpu"),
         remote_wall_s=_opt_float(ad, "RemoteWallClockTime"),
+        exit_code=_opt_int(ad, "ExitCode"),
+        job_start_date=_opt_int(ad, "JobStartDate"),
     )
 
 
@@ -462,6 +504,54 @@ class LiveCondor:
             return int(result.get("TotalSuccess", 0) or result.get("total", 0) or 0)
         return 0
 
+    def history(
+        self,
+        campaign_id: str,
+        source: str | None = None,
+        dest: str | None = None,
+        limit: int = 200,
+    ) -> list[CondorJob]:
+        """Recent terminal jobs. Empty when ``condor_history`` is unavailable."""
+        constraint = campaign_constraint(campaign_id, source, dest)
+        proc = _run_condor(
+            condor_argv(
+                "condor_history",
+                "-const",
+                constraint,
+                "-limit",
+                str(limit),
+                "-af:t",
+                *Q_AF_ATTRS,
+                pool=self.pool,
+                schedd=self.schedd,
+            )
+        )
+        if proc.returncode != 0:
+            return []
+        rows: list[CondorJob] = []
+        for line in proc.stdout.splitlines():
+            job = job_from_q_fields(line.split("\t"))
+            if job is not None:
+                rows.append(job)
+        return rows
+
+    def remove_jobs(self, ids: list[tuple[int, int]]) -> int:
+        """``condor_rm`` specific ``cluster.proc`` ids. ``remove`` stays campaign-wide."""
+        if not ids:
+            return 0
+        proc = _run_condor(
+            condor_argv(
+                "condor_rm",
+                *[f"{cluster}.{proc_id}" for cluster, proc_id in ids],
+                pool=self.pool,
+                schedd=self.schedd,
+            )
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise CondorError(f"condor_rm failed ({proc.returncode}): {err}")
+        return sum(1 for line in proc.stdout.splitlines() if "marked for removal" in line)
+
 
 class RecordingCondor:
     def __init__(self) -> None:
@@ -474,18 +564,21 @@ class RecordingCondor:
         self.submitted.append(spec)
         cluster = self.next_cluster
         self.next_cluster += 1
-        self.jobs.append(
-            CondorJob(
-                cluster=cluster,
-                proc=0,
-                status="Idle",
-                dest=spec.dest,
-                source=spec.source,
-                campaign_id=spec.campaign_id,
-                run_id=spec.run_id,
-                job_id=spec.job_id,
+        count = spec.queue_count if spec.queue_count > 1 else 1
+        for proc in range(count):
+            job_id = spec.job_id if count == 1 else f"{spec.job_id}__{proc}"
+            self.jobs.append(
+                CondorJob(
+                    cluster=cluster,
+                    proc=proc,
+                    status="Idle",
+                    dest=spec.dest,
+                    source=spec.source,
+                    campaign_id=spec.campaign_id,
+                    run_id=spec.run_id,
+                    job_id=job_id,
+                )
             )
-        )
         return SubmitResult(cluster=cluster, proc=0)
 
     def query(
@@ -519,4 +612,28 @@ class RecordingCondor:
             if not match:
                 remaining.append(job)
         self.jobs = remaining
+        return before - len(self.jobs)
+
+    def history(
+        self,
+        campaign_id: str,
+        source: str | None = None,
+        dest: str | None = None,
+        limit: int = 200,
+    ) -> list[CondorJob]:
+        rows = [
+            job
+            for job in self.jobs
+            if job.campaign_id == campaign_id and job.status in ("Completed", "Removed")
+        ]
+        if source:
+            rows = [job for job in rows if job.source == source]
+        if dest:
+            rows = [job for job in rows if job.dest == dest]
+        return rows[:limit]
+
+    def remove_jobs(self, ids: list[tuple[int, int]]) -> int:
+        wanted = set(ids)
+        before = len(self.jobs)
+        self.jobs = [job for job in self.jobs if (job.cluster, job.proc) not in wanted]
         return before - len(self.jobs)

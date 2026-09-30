@@ -5,7 +5,7 @@ shipped here.
 
 | File | Story |
 | --- | --- |
-| [`tckestrel-dc27.json`](tckestrel-dc27.json) | Condor ClassAds (`tckestrel_*`; Alloy `job` is `integrations/unix`): job status, dest mismatch, slot CPU/memory/disk vs one request line, holds. |
+| [`tckestrel-dc27.json`](tckestrel-dc27.json) | Condor ClassAds (`tckestrel_*`; Alloy `job` is `integrations/unix`): job status, dest mismatch, slot CPU/memory/disk vs one request line, holds. Control-loop tick (`tckestrel_loop_*`) from `tckestrel_loop.prom`. |
 
 Producer: `tckestrel metrics -c examples/controller.yaml` writes `tckestrel.prom`
 every `--interval` until the campaign queue is empty (`--background` forks). On
