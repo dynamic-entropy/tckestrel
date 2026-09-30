@@ -5,7 +5,8 @@ import pytest
 
 from helpers import dump_controller, set_x509_proxy
 from tckestrel.cli import format_jobs, main
-from tckestrel.condor import CondorJob, RecordingCondor, SubmitSpec
+from tckestrel.backends.condor import RecordingCondor
+from tckestrel.scheduler import JobRecord, JobSpec
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 
@@ -243,7 +244,7 @@ def test_submit_cli_queues_with_mock(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
     monkeypatch.setattr(
-        "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
+        "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -311,7 +312,7 @@ def test_submit_cli_queues_plan(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
     monkeypatch.setattr(
-        "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
+        "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -337,7 +338,7 @@ def test_jobs_and_rm_cli(
 ) -> None:
     recorder = RecordingCondor()
     recorder.submit(
-        SubmitSpec(
+        JobSpec(
             executable=tmp_path / "xrdhover",
             job_dir=tmp_path,
             dest="T1_US_FNAL",
@@ -348,7 +349,7 @@ def test_jobs_and_rm_cli(
         )
     )
     monkeypatch.setattr(
-        "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
+        "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
     )
     code = main(["jobs", "--config", str(fixtures_dir / "controller.yaml")])
     captured = capsys.readouterr()
@@ -379,7 +380,7 @@ def test_metrics_cli_writes_prom(
 ) -> None:
     recorder = RecordingCondor()
     recorder.submit(
-        SubmitSpec(
+        JobSpec(
             executable=tmp_path / "xrdhover",
             job_dir=tmp_path,
             dest="T1_US_FNAL",
@@ -390,7 +391,7 @@ def test_metrics_cli_writes_prom(
         )
     )
     monkeypatch.setattr(
-        "tckestrel.cli.default_condor", lambda *args, **kwargs: recorder
+        "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
     )
     dest = tmp_path / "tckestrel.prom"
     code = main(
@@ -416,7 +417,7 @@ def test_metrics_cli_defaults_out_to_home_alloy(
 ) -> None:
     dest = tmp_path / "alloy" / "textfile_collector" / "tckestrel.prom"
     monkeypatch.setattr(
-        "tckestrel.cli.default_condor", lambda *args, **kwargs: RecordingCondor()
+        "tckestrel.cli.open_backend", lambda *args, **kwargs: RecordingCondor()
     )
     monkeypatch.setattr("tckestrel.cli.default_metrics_path", lambda _p: dest)
     code = main(["metrics", "--config", str(fixtures_dir / "controller.yaml"), "--once"])
@@ -518,9 +519,8 @@ def test_metrics_cli_rejects_combined_control_flags(
 def test_format_jobs_prints_chirp_rates() -> None:
     text = format_jobs(
         [
-            CondorJob(
-                cluster=1391501,
-                proc=0,
+            JobRecord(
+                id="1391501.0",
                 status="Running",
                 dest="T2_ES_CIEMAT",
                 source="T2_CH_CERN",
@@ -559,9 +559,8 @@ def test_format_jobs_prints_chirp_rates() -> None:
 def test_format_jobs_dashes_missing_chirp() -> None:
     text = format_jobs(
         [
-            CondorJob(
-                cluster=100,
-                proc=0,
+            JobRecord(
+                id="100.0",
                 status="Idle",
                 dest="T2_ES_CIEMAT",
                 source="T2_CH_CERN",

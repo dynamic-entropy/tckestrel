@@ -6,10 +6,9 @@ from pathlib import Path
 import pytest
 from helpers import dump_controller, set_x509_proxy, write_link_campaign
 from tckestrel.cache import PrefixCache
-from tckestrel.condor import (
+from tckestrel.backends.condor import (
     CondorError,
     RecordingCondor,
-    SubmitSpec,
     campaign_constraint,
     condor_argv,
     job_from_q_fields,
@@ -17,6 +16,7 @@ from tckestrel.condor import (
     submit_text,
     wall_time_mins,
 )
+from tckestrel.scheduler import JobSpec
 from tckestrel.config import DEFAULT_CMSSW, load_config
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
@@ -52,10 +52,10 @@ def _payload(tmp_path: Path) -> Payload:
     return Payload(path=binary, version="0.2.0", arch="linux-amd64", fetched=False)
 
 
-def _spec(tmp_path: Path) -> SubmitSpec:
+def _spec(tmp_path: Path) -> JobSpec:
     job_dir = tmp_path / "job"
     job_dir.mkdir(exist_ok=True)
-    return SubmitSpec(
+    return JobSpec(
         executable=job_dir / "run_xrdhover.sh",
         job_dir=job_dir,
         dest="T1_US_FNAL",
@@ -123,7 +123,7 @@ def test_submit_text_contract(tmp_path: Path) -> None:
 def test_submit_text_includes_proxy(tmp_path: Path) -> None:
     proxy = tmp_path / "x509up"
     proxy.write_text("proxy", encoding="utf-8")
-    spec = SubmitSpec(
+    spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
         dest="T1_US_FNAL",
@@ -139,7 +139,7 @@ def test_submit_text_includes_proxy(tmp_path: Path) -> None:
 
 
 def test_submit_text_includes_xrd_loglevel(tmp_path: Path) -> None:
-    spec = SubmitSpec(
+    spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
         dest="T1_US_FNAL",
@@ -154,7 +154,7 @@ def test_submit_text_includes_xrd_loglevel(tmp_path: Path) -> None:
 
 
 def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
-    spec = SubmitSpec(
+    spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
         dest="T1_US_FNAL",
@@ -170,7 +170,7 @@ def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
 
 
 def test_submit_text_uses_spec_arch(tmp_path: Path) -> None:
-    spec = SubmitSpec(
+    spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
         dest="T1_US_FNAL",
@@ -242,7 +242,7 @@ def test_job_from_q_fields_chirp() -> None:
         ]
     )
     assert job is not None
-    assert job.cluster == 1391501
+    assert job.id == "1391501.0"
     assert job.status == "Running"
     assert job.dest == "T2_ES_CIEMAT"
     assert job.chirp_achieved_rate == 24800000
@@ -650,9 +650,9 @@ def test_submit_plan_shares_filelist_and_varies_seed(
     assert "TCKESTREL_INDEX=$(Process)" in text
     assert "stamp_proc.py" in text
     assert len(recorder.submitted) == 1
-    assert [(job.proc, job.job_id) for job in recorder.jobs] == [
-        (0, "T2_CH_CERN__T1_US_FNAL__0"),
-        (1, "T2_CH_CERN__T1_US_FNAL__1"),
+    assert [(job.id, job.job_id) for job in recorder.jobs] == [
+        ("100.0", "T2_CH_CERN__T1_US_FNAL__0"),
+        ("100.1", "T2_CH_CERN__T1_US_FNAL__1"),
     ]
 
 
@@ -705,7 +705,7 @@ def test_submit_plan_proxy_failure_does_not_write_jobs(
     set_x509_proxy(tmp_path, monkeypatch)
 
     class BoomCondor:
-        def submit(self, spec: SubmitSpec) -> None:
+        def submit(self, spec: JobSpec) -> None:
             raise CondorError("schedd down")
 
     with pytest.raises(CondorError, match="schedd down"):
@@ -743,7 +743,7 @@ def test_submit_plan_fetches_payload_once(
 def test_recording_query_and_remove() -> None:
     condor = RecordingCondor()
     condor.submit(
-        SubmitSpec(
+        JobSpec(
             executable=Path("/bin/xrdhover"),
             job_dir=Path("/tmp"),
             dest="T1_US_FNAL",
@@ -754,7 +754,7 @@ def test_recording_query_and_remove() -> None:
         )
     )
     condor.submit(
-        SubmitSpec(
+        JobSpec(
             executable=Path("/bin/xrdhover"),
             job_dir=Path("/tmp"),
             dest="T1_DE_KIT",
@@ -765,7 +765,7 @@ def test_recording_query_and_remove() -> None:
         )
     )
     condor.submit(
-        SubmitSpec(
+        JobSpec(
             executable=Path("/bin/xrdhover"),
             job_dir=Path("/tmp"),
             dest="T1_US_FNAL",

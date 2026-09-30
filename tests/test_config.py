@@ -35,6 +35,7 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.auth.proxy is None
     assert config.submit.snapshot_interval_s == 15
     assert config.submit.chirp_prom_path == ""
+    assert config.submit.backend == "condor"
 
 
 def test_xrdhover_expands_home(tmp_path: Path, fixtures_dir: Path, monkeypatch: object) -> None:
@@ -272,6 +273,26 @@ def test_auth_proxy_requires_min_ttl_s(tmp_path: Path, fixtures_dir: Path) -> No
         auth={"proxy": {}},
     )
     with pytest.raises(ConfigError, match="auth.proxy.min_ttl_s"):
+        load_config(path)
+
+
+def test_submit_backend_diracx_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"backend": "diracx"},
+    )
+    with pytest.raises(ConfigError, match="tckestrel.scheduler.JobBackend"):
+        load_config(path)
+
+
+def test_submit_backend_unknown_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"backend": "slurm"},
+    )
+    with pytest.raises(ConfigError, match="not implemented"):
         load_config(path)
 
 

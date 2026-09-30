@@ -1,0 +1,159 @@
+"""Scheduler-neutral job submit, query, and remove.
+
+HTCondor is the only adapter. A future DIRACX adapter implements
+``JobBackend`` and is not part of this module.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from tckestrel.config import (
+    DEFAULT_CMSSW,
+    DEFAULT_CONDOR_ARCH,
+    DEFAULT_KEEP_CLAIM_IDLE_S,
+    Config,
+)
+
+class SchedulerError(RuntimeError):
+    """Job submit, query, or remove failed."""
+
+
+@dataclass(frozen=True)
+class JobSpec:
+    """One workload to submit.
+
+    Condor matchmaking fields (``arch``, ``opsys``, ``required_os``,
+    ``keep_claim_idle_s``, ``accounting_group``, ``event_log``) stay here.
+    Only the HTCondor adapter reads them.
+    """
+
+    executable: Path
+    job_dir: Path
+    dest: str
+    campaign_id: str
+    source: str
+    run_id: str
+    job_id: str
+    proxy: Path | None = None  # xrdhover storage; make_spec always sets X509_USER_PROXY
+    required_os: str = "rhel9"
+    request_cpus: int = 1
+    request_memory_mb: int = 1024
+    request_disk_mb: int = 2048
+    event_log: Path | None = None
+    payload: Path | None = None
+    cmssw: str = DEFAULT_CMSSW
+    keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
+    accounting_group: str | None = None
+    arch: str = DEFAULT_CONDOR_ARCH
+    opsys: str = "LINUX"
+    xrd_loglevel: str | None = None
+    queue_count: int = 1
+    max_wall_time_mins: int | None = None
+
+
+@dataclass(frozen=True)
+class SubmitResult:
+    """Backend job key for the submit that just landed.
+
+    HTCondor uses ``cluster.0`` (proc 0), including a ``queue N`` submit.
+    """
+
+    id: str
+
+    @property
+    def cluster_proc(self) -> str:
+        """Same string as ``id``. Kept so submit output stays ``cluster.proc``."""
+        return self.id
+
+
+@dataclass(frozen=True)
+class JobRecord:
+    """One job as the control loop and metrics see it.
+
+    ``id`` is the backend key (``cluster.proc`` for HTCondor). Rate, byte,
+    session, hold, exit, and actual-site fields are optional. Only the
+    HTCondor adapter fills them, from chirp ClassAds and
+    ``MachineAttrGLIDEIN_CMSSite0``.
+    """
+
+    id: str
+    status: str
+    dest: str
+    source: str
+    campaign_id: str
+    run_id: str
+    job_id: str
+    chirp_achieved_rate: float | None = None
+    chirp_target_rate: float | None = None
+    chirp_bytes_total: int | None = None
+    chirp_sessions_ok: int | None = None
+    chirp_sessions_fail: int | None = None
+    chirp_errors_total: int | None = None
+    chirp_inflight: int | None = None
+    chirp_wall_s: float | None = None
+    glidein_site: str | None = None
+    memory_usage_mb: float | None = None
+    resident_set_kb: int | None = None
+    request_memory_mb: float | None = None
+    cpus_usage: float | None = None
+    request_cpus: float | None = None
+    disk_usage_kb: float | None = None
+    request_disk_kb: float | None = None
+    hold_reason_code: int | None = None
+    hold_reason: str | None = None
+    remote_user_cpu: float | None = None
+    remote_sys_cpu: float | None = None
+    remote_wall_s: float | None = None
+    exit_code: int | None = None
+    job_start_date: int | None = None
+
+
+class JobBackend(Protocol):
+    def submit(self, spec: JobSpec) -> SubmitResult: ...
+
+    def query(
+        self,
+        campaign_id: str,
+        source: str | None = None,
+        dest: str | None = None,
+    ) -> list[JobRecord]: ...
+
+    def history(
+        self,
+        campaign_id: str,
+        source: str | None = None,
+        dest: str | None = None,
+        limit: int = 200,
+    ) -> list[JobRecord]: ...
+
+    def remove(
+        self,
+        campaign_id: str,
+        source: str | None = None,
+        dest: str | None = None,
+    ) -> int: ...
+
+    def remove_jobs(self, ids: list[str]) -> int: ...
+
+
+def open_backend(
+    config: Config | None = None,
+    pool: str | None = None,
+    schedd: str | None = None,
+) -> JobBackend:
+    """Open ``submit.backend``. ``pool`` and ``schedd`` are HTCondor overrides."""
+    name = config.submit.backend if config is not None else "condor"
+    if name != "condor":
+        raise SchedulerError(
+            f"submit.backend {name} is not implemented; "
+            "a DIRACX adapter must implement tckestrel.scheduler.JobBackend"
+        )
+    # Imported here so the Condor adapter can import this module without a cycle.
+    from tckestrel.backends.condor import LiveCondor
+
+    chosen_pool = pool or (config.submit.condor_pool if config else None)
+    chosen_schedd = schedd or (config.submit.condor_schedd if config else None)
+    return LiveCondor(pool=chosen_pool, schedd=chosen_schedd)

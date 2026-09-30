@@ -2,7 +2,7 @@ import os
 import signal
 from pathlib import Path
 
-from tckestrel.condor import CondorJob
+from tckestrel.scheduler import JobRecord
 from tckestrel.metrics import (
     MIB,
     campaign_active,
@@ -18,10 +18,9 @@ from tckestrel.metrics import (
 )
 
 
-def _job(**kwargs: object) -> CondorJob:
+def _job(**kwargs: object) -> JobRecord:
     fields = {
-        "cluster": 100,
-        "proc": 0,
+        "id": "100.0",
         "status": "Idle",
         "dest": "T2_ES_CIEMAT",
         "source": "T2_CH_CERN",
@@ -33,7 +32,7 @@ def _job(**kwargs: object) -> CondorJob:
         "request_disk_kb": 2097152.0,
     }
     fields.update(kwargs)
-    return CondorJob(**fields)  # type: ignore[arg-type]
+    return JobRecord(**fields)  # type: ignore[arg-type]
 
 
 def test_encode_idle_is_not_mismatch_and_skips_usage() -> None:
@@ -55,7 +54,7 @@ def test_encode_idle_is_not_mismatch_and_skips_usage() -> None:
 def test_encode_running_mismatch_and_per_job_usage() -> None:
     jobs = [
         _job(
-            cluster=1,
+            id="1.0",
             status="Running",
             glidein_site="T2_ES_CIEMAT",
             memory_usage_mb=200,
@@ -63,7 +62,7 @@ def test_encode_running_mismatch_and_per_job_usage() -> None:
             disk_usage_kb=1000,
         ),
         _job(
-            cluster=2,
+            id="2.0",
             status="Running",
             dest="T2_IT_Rome",
             run_id="T2_CH_CERN__T2_IT_Rome",
@@ -73,7 +72,7 @@ def test_encode_running_mismatch_and_per_job_usage() -> None:
             cpus_usage=0.9,
             disk_usage_kb=5000,
         ),
-        _job(cluster=3, status="Idle", memory_usage_mb=999, cpus_usage=9, disk_usage_kb=9e9),
+        _job(id="3.0", status="Idle", memory_usage_mb=999, cpus_usage=9, disk_usage_kb=9e9),
     ]
     text = encode_metrics(jobs, "camp")
     assert 'status="Running"} 1' in text
@@ -102,8 +101,8 @@ def test_encode_holds_by_reason() -> None:
     text = encode_metrics(
         [
             _job(status="Held", hold_reason="Error from slot1: job used too much memory"),
-            _job(cluster=2, status="Held", hold_reason="Error from slot1: job used too much memory"),
-            _job(cluster=3, status="Held"),
+            _job(id="2.0", status="Held", hold_reason="Error from slot1: job used too much memory"),
+            _job(id="3.0", status="Held"),
         ],
         "camp",
     )

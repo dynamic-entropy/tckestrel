@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from tckestrel.condor import CondorError, CondorJob
 from tckestrel.config import Config
+from tckestrel.scheduler import JobRecord, SchedulerError
 from tckestrel.plan import PlannedCell
 from tckestrel.render import run_id_for
 
@@ -114,7 +114,7 @@ class CellAction:
     credited_gbps: float
     submit_n: int
     job_indexes: tuple[int, ...]
-    remove: tuple[tuple[int, int], ...]
+    remove: tuple[str, ...]
     stop_reason: str
     reason: str
     errors: int = 0
@@ -201,7 +201,7 @@ def save_state(path: Path | None, state: LoopState) -> None:
     tmp.replace(path)
 
 
-def parse_job_index(job: CondorJob) -> int | None:
+def parse_job_index(job: JobRecord) -> int | None:
     prefix = f"{job.source}__{job.dest}__"
     if not job.job_id.startswith(prefix):
         return None
@@ -211,7 +211,7 @@ def parse_job_index(job: CondorJob) -> int | None:
     return int(tail)
 
 
-def job_age_s(job: CondorJob, now: float) -> float | None:
+def job_age_s(job: JobRecord, now: float) -> float | None:
     if job.job_start_date is not None and job.job_start_date > 0:
         return max(0.0, now - float(job.job_start_date))
     if job.status == "Running" and job.chirp_wall_s is not None:
@@ -442,7 +442,7 @@ def rates_from_exposition(
     }
 
 
-def chirp_rate(jobs: list[CondorJob]) -> LinkRate | None:
+def chirp_rate(jobs: list[JobRecord]) -> LinkRate | None:
     """Sum Running chirp gauges. ``None`` when no Running job has reported."""
     reported = [
         job
@@ -461,14 +461,14 @@ def chirp_rate(jobs: list[CondorJob]) -> LinkRate | None:
 
 def plan_tick(
     cells: list[PlannedCell],
-    jobs: list[CondorJob],
+    jobs: list[JobRecord],
     config: Config,
     state: LoopState,
     now: float,
     scraped: dict[str, LinkRate] | None,
 ) -> list[CellAction]:
     """Decide submits and removes. Does not touch Condor."""
-    by_cell: dict[tuple[str, str], list[CondorJob]] = defaultdict(list)
+    by_cell: dict[tuple[str, str], list[JobRecord]] = defaultdict(list)
     for job in jobs:
         if job.source and job.dest:
             by_cell[(job.source, job.dest)].append(job)
@@ -522,7 +522,7 @@ def run_tick(
     *,
     rate_source: RateSource | None = None,
 ) -> list[CellAction]:
-    """Reconcile, decide, ``condor_rm`` faults, submit the deficit."""
+    """Reconcile, decide, remove faults, submit the deficit."""
     jobs = _reconcile(condor, config.campaign_id)
     if scraped is None and rate_source is not None:
         try:
@@ -546,23 +546,23 @@ def commit_state(state: LoopState, actions: list[CellAction], now: float) -> Non
         state.last_errors[action.run_id] = action.errors
 
 
-def _reconcile(condor: object, campaign_id: str) -> list[CondorJob]:
+def _reconcile(condor: object, campaign_id: str) -> list[JobRecord]:
     query = getattr(condor, "query", None)
     if query is None:
-        raise LoopError("condor backend has no query")
+        raise LoopError("job backend has no query")
     jobs = list(query(campaign_id))
     history = getattr(condor, "history", None)
     if history is None:
         return jobs
     try:
         extra = list(history(campaign_id))
-    except CondorError:
+    except SchedulerError:
         return jobs
-    seen = {(job.cluster, job.proc) for job in jobs}
+    seen = {job.id for job in jobs}
     for job in extra:
-        if (job.cluster, job.proc) not in seen:
+        if job.id not in seen:
             jobs.append(job)
-            seen.add((job.cluster, job.proc))
+            seen.add(job.id)
     return jobs
 
 
@@ -577,7 +577,7 @@ def _apply(
     for action in actions:
         if action.remove:
             if remover is None:
-                raise LoopError("condor backend cannot remove individual jobs")
+                raise LoopError("job backend cannot remove individual jobs")
             remover(list(action.remove))
         for index in action.job_indexes:
             submit_one(action.source, action.dest, index)
@@ -586,7 +586,7 @@ def _apply(
 
 def _plan_cell(
     cell: PlannedCell,
-    jobs: list[CondorJob],
+    jobs: list[JobRecord],
     config: Config,
     state: LoopState,
     now: float,
@@ -629,21 +629,21 @@ def _plan_cell(
 
     if stop_reason:
         remove = tuple(
-            (job.cluster, job.proc)
+            job.id
             for job in jobs
             if job.status in _INFLIGHT or job.status == "Held"
         )
         withheld = len(remove) + len(exit1)
     else:
         remove_jobs = mismatch + dark
-        remove = tuple((job.cluster, job.proc) for job in remove_jobs)
+        remove = tuple(job.id for job in remove_jobs)
         withheld = len(remove_jobs) + len(exit1)
 
-    remove_ids = {(cluster, proc) for cluster, proc in remove}
+    remove_ids = set(remove)
     kept = [
         job
         for job in jobs
-        if job.status in _INFLIGHT and (job.cluster, job.proc) not in remove_ids
+        if job.status in _INFLIGHT and job.id not in remove_ids
     ]
     n_kept = len(kept)
     occupied = n_kept + n_held
@@ -757,7 +757,7 @@ def _cap_submit(
     return submit_n, reason
 
 
-def _next_index(state: LoopState, jobs: list[CondorJob], key: str) -> int:
+def _next_index(state: LoopState, jobs: list[JobRecord], key: str) -> int:
     observed = state.next_index.get(key, 0)
     for job in jobs:
         index = parse_job_index(job)
@@ -768,7 +768,7 @@ def _next_index(state: LoopState, jobs: list[CondorJob], key: str) -> int:
 
 def _cell_rate(
     cell: PlannedCell,
-    jobs: list[CondorJob],
+    jobs: list[JobRecord],
     scraped: dict[str, LinkRate] | None,
 ) -> LinkRate | None:
     run_id = run_id_for(cell.source, cell.dest)
@@ -782,7 +782,7 @@ def _cell_rate(
     return chirp_rate(jobs)
 
 
-def _is_setup(job: CondorJob) -> bool:
+def _is_setup(job: JobRecord) -> bool:
     if job.exit_code in _SETUP_EXIT:
         return True
     reason = job.hold_reason or ""
@@ -796,7 +796,7 @@ def _is_setup(job: CondorJob) -> bool:
     return (job.chirp_bytes_total or 0) == 0 and (job.chirp_achieved_rate or 0.0) == 0.0
 
 
-def _setup_reason(job: CondorJob) -> str:
+def _setup_reason(job: JobRecord) -> str:
     if job.exit_code in _SETUP_EXIT:
         return f"setup exit {job.exit_code}"
     if job.hold_reason and any(token in job.hold_reason for token in _SETUP_TOKENS):
@@ -804,7 +804,7 @@ def _setup_reason(job: CondorJob) -> str:
     return "setup completed with no results"
 
 
-def _is_mismatch(job: CondorJob, grace: float, now: float) -> bool:
+def _is_mismatch(job: JobRecord, grace: float, now: float) -> bool:
     if job.status != "Running" or not job.glidein_site or not job.dest:
         return False
     if job.glidein_site == job.dest:
@@ -814,7 +814,7 @@ def _is_mismatch(job: CondorJob, grace: float, now: float) -> bool:
 
 
 def _is_dark(
-    job: CondorJob,
+    job: JobRecord,
     slice_bps: float,
     grace: float,
     now: float,
@@ -834,7 +834,7 @@ def _is_dark(
     return rate.n_series == 0 or rate.achieved_bps < running_floor
 
 
-def _rate_settled(jobs: list[CondorJob], grace: float, now: float) -> bool:
+def _rate_settled(jobs: list[JobRecord], grace: float, now: float) -> bool:
     """True once every in-flight job is Running and past the scrape-lag grace.
 
     A young job at ~0 is the token-bucket burst, not a reason to raise ``N``.
@@ -850,7 +850,7 @@ def _rate_settled(jobs: list[CondorJob], grace: float, now: float) -> bool:
     return True
 
 
-def _sessions_healthy(jobs: list[CondorJob]) -> bool:
+def _sessions_healthy(jobs: list[JobRecord]) -> bool:
     fails = 0
     oks = 0
     for job in jobs:

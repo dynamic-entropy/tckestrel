@@ -6,7 +6,8 @@ import pytest
 
 from helpers import dump_controller, write_link_campaign
 from tckestrel.cli import build_parser
-from tckestrel.condor import CondorJob, RecordingCondor
+from tckestrel.backends.condor import RecordingCondor
+from tckestrel.scheduler import JobRecord
 from tckestrel.config import load_config
 from tckestrel.loop import (
     CellAction,
@@ -51,10 +52,9 @@ def _config(
     return load_config(path)
 
 
-def _job(index: int, **overrides: object) -> CondorJob:
+def _job(index: int, **overrides: object) -> JobRecord:
     fields: dict[str, object] = {
-        "cluster": index + 1,
-        "proc": 0,
+        "id": f"{index + 1}.0",
         "status": "Idle",
         "dest": DEST,
         "source": SOURCE,
@@ -63,7 +63,7 @@ def _job(index: int, **overrides: object) -> CondorJob:
         "job_id": f"{RUN}__{index}",
     }
     fields.update(overrides)
-    return CondorJob(**fields)  # type: ignore[arg-type]
+    return JobRecord(**fields)  # type: ignore[arg-type]
 
 
 def _tick(config, jobs, state, scraped, now=NOW):
@@ -288,7 +288,7 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
     )
     assert actions[0].reason == "setup"
     assert actions[0].submit_n == 0
-    assert actions[0].remove == ((2, 0), (3, 0))
+    assert actions[0].remove == ("2.0", "3.0")
     assert state.stopped[cell_key(SOURCE, DEST)].startswith("setup exit")
     assert [job.status for job in condor.jobs] == ["Completed"]
 
@@ -335,7 +335,7 @@ def test_blackhole_is_removed_and_not_replaced(tmp_path: Path) -> None:
         LoopState(started_at=NOW),
         {RUN: LinkRate(9 * slice_bps, n_series=9)},
     )[0]
-    assert action.remove == ((10, 0),)
+    assert action.remove == ("10.0",)
     assert action.submit_n == 0
 
 
@@ -385,7 +385,7 @@ def test_dest_mismatch_is_removed_after_grace(tmp_path: Path) -> None:
         LoopState(started_at=NOW),
         {RUN: LinkRate(2 * slice_bps, 2)},
     )[0]
-    assert action.remove == ((2, 0),)
+    assert action.remove == ("2.0",)
     assert action.submit_n == 0
 
 

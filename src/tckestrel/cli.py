@@ -12,7 +12,8 @@ from pathlib import Path
 
 from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
-from tckestrel.condor import CondorError, CondorJob, campaign_constraint
+from tckestrel.backends.condor import CondorError, campaign_constraint
+from tckestrel.scheduler import JobRecord, open_backend
 from tckestrel.config import ConfigError, load_config
 from tckestrel.loop import (
     LoopError,
@@ -49,7 +50,7 @@ from tckestrel.resolve import (
     resolve_cell,
     resolve_plan,
 )
-from tckestrel.submit import SubmitError, SubmittedJob, default_condor, submit_plan
+from tckestrel.submit import SubmitError, SubmittedJob, submit_plan
 from tckestrel.metrics import (
     DEFAULT_INTERVAL_S,
     MetricsError,
@@ -288,7 +289,7 @@ def _cmd_submit(
             backend=default_backend(),
             cache=PrefixCache(cache_file(config)),
             site_map=Path(site_map) if site_map else None,
-            condor=default_condor(config, pool=pool, schedd=schedd) if do_submit else None,
+            condor=open_backend(config, pool=pool, schedd=schedd) if do_submit else None,
             validate=validate,
             submit=do_submit,
         )
@@ -325,7 +326,7 @@ def _fmt_ok_fail(ok: int | None, fail: int | None) -> str:
     return f"{left}/{right}"
 
 
-def format_jobs(rows: list[CondorJob]) -> str:
+def format_jobs(rows: list[JobRecord]) -> str:
     headers = (
         "cluster",
         "status",
@@ -340,7 +341,7 @@ def format_jobs(rows: list[CondorJob]) -> str:
     )
     body = [
         [
-            f"{row.cluster}.{row.proc}",
+            row.id,
             row.status,
             row.source,
             row.dest,
@@ -370,7 +371,7 @@ def _cmd_jobs(
 ) -> int:
     try:
         config = load_config(config_path)
-        rows = default_condor(config, pool=pool, schedd=schedd).query(config.campaign_id)
+        rows = open_backend(config, pool=pool, schedd=schedd).query(config.campaign_id)
     except (ConfigError, CondorError) as exc:
         print(f"tckestrel jobs: {exc}", file=sys.stderr)
         return 1
@@ -385,7 +386,7 @@ def _cmd_rm(
 ) -> int:
     try:
         config = load_config(config_path)
-        removed = default_condor(config, pool=pool, schedd=schedd).remove(config.campaign_id)
+        removed = open_backend(config, pool=pool, schedd=schedd).remove(config.campaign_id)
     except (ConfigError, CondorError) as exc:
         print(f"tckestrel rm: {exc}", file=sys.stderr)
         return 1
@@ -468,10 +469,10 @@ def _cmd_metrics(
                 print(f"log {log_path}")
                 print(f"pidfile {pid_path}")
                 return 0
-        client = default_condor(config, pool=pool, schedd=schedd)
+        client = open_backend(config, pool=pool, schedd=schedd)
         campaign = config.campaign_id
 
-        def query() -> list[CondorJob]:
+        def query() -> list[JobRecord]:
             return client.query(campaign)
 
         def on_write(n: int) -> None:
@@ -539,7 +540,7 @@ def _cmd_loop(
         if interval is not None
         else float(config.submit.snapshot_interval_s)
     )
-    condor = default_condor(config, pool=pool, schedd=schedd)
+    condor = open_backend(config, pool=pool, schedd=schedd)
     path = state_path(config)
     site = Path(site_map) if site_map else None
     rate_source = (

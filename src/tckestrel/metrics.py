@@ -1,4 +1,4 @@
-"""Encode live Condor ClassAds as Prometheus text for Alloy."""
+"""Encode job records as Prometheus text for Alloy."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from tckestrel.condor import CondorJob
+from tckestrel.scheduler import JobRecord
 
 
 class MetricsError(RuntimeError):
@@ -40,7 +40,7 @@ def _labels(**fields: str) -> str:
     return "{" + ",".join(parts) + "}"
 
 
-def _first(jobs: list[CondorJob], attr: str) -> float | None:
+def _first(jobs: list[JobRecord], attr: str) -> float | None:
     for job in jobs:
         value = getattr(job, attr)
         if value is not None:
@@ -48,7 +48,7 @@ def _first(jobs: list[CondorJob], attr: str) -> float | None:
     return None
 
 
-def _running_values(jobs: list[CondorJob], attr: str) -> list[tuple[CondorJob, float]]:
+def _running_values(jobs: list[JobRecord], attr: str) -> list[tuple[JobRecord, float]]:
     return [
         (job, float(getattr(job, attr)))
         for job in jobs
@@ -56,21 +56,21 @@ def _running_values(jobs: list[CondorJob], attr: str) -> list[tuple[CondorJob, f
     ]
 
 
-def _usage_labels(campaign_id: str, job: CondorJob) -> str:
+def _usage_labels(campaign_id: str, job: JobRecord) -> str:
     return _labels(
         campaign_id=campaign_id,
         dest=job.dest or "unknown",
-        cluster=f"{job.cluster}.{job.proc}",
+        cluster=job.id,
     )
 
 
-def _dest_mismatch(job: CondorJob) -> bool:
+def _dest_mismatch(job: JobRecord) -> bool:
     if job.status != "Running" or not job.glidein_site or not job.dest:
         return False
     return job.glidein_site != job.dest
 
 
-def encode_metrics(jobs: list[CondorJob], campaign_id: str) -> str:
+def encode_metrics(jobs: list[JobRecord], campaign_id: str) -> str:
     """Prometheus text for one campaign scrape.
 
     Usage gauges are one series per Running job (``dest`` + ``cluster``).
@@ -178,13 +178,13 @@ def write_metrics_file(path: Path, body: str) -> None:
     tmp.replace(path)
 
 
-def campaign_active(jobs: list[CondorJob]) -> bool:
+def campaign_active(jobs: list[JobRecord]) -> bool:
     """True while any job is still Idle / Running / Held / Transferring."""
     return any(job.status not in TERMINAL_STATUSES for job in jobs)
 
 
 def run_metrics_watch(
-    query: Callable[[], list[CondorJob]],
+    query: Callable[[], list[JobRecord]],
     dest: Path,
     campaign_id: str,
     *,

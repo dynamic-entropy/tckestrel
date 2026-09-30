@@ -1,4 +1,4 @@
-"""HTCondor submit description, query, and remove."""
+"""HTCondor adapter for :class:`tckestrel.scheduler.JobBackend`."""
 
 from __future__ import annotations
 
@@ -6,11 +6,9 @@ import math
 import os
 import re
 import subprocess
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
-from tckestrel.config import DEFAULT_CMSSW, DEFAULT_CONDOR_ARCH, DEFAULT_KEEP_CLAIM_IDLE_S
+from tckestrel.scheduler import JobRecord, JobSpec, SchedulerError, SubmitResult
 
 _CLUSTER_RE = re.compile(r"submitted to cluster (\d+)", re.I)
 
@@ -35,97 +33,8 @@ JOB_STATUS = {
 }
 
 
-class CondorError(RuntimeError):
+class CondorError(SchedulerError):
     """Schedd submit, query, or remove failed."""
-
-
-@dataclass(frozen=True)
-class SubmitSpec:
-    executable: Path
-    job_dir: Path
-    dest: str
-    campaign_id: str
-    source: str
-    run_id: str
-    job_id: str
-    proxy: Path | None = None  # xrdhover storage; make_spec always sets X509_USER_PROXY
-    required_os: str = "rhel9"
-    request_cpus: int = 1
-    request_memory_mb: int = 1024
-    request_disk_mb: int = 2048
-    event_log: Path | None = None
-    payload: Path | None = None
-    cmssw: str = DEFAULT_CMSSW
-    keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
-    accounting_group: str | None = None
-    arch: str = DEFAULT_CONDOR_ARCH
-    opsys: str = "LINUX"
-    xrd_loglevel: str | None = None
-    queue_count: int = 1
-    max_wall_time_mins: int | None = None
-
-
-@dataclass(frozen=True)
-class SubmitResult:
-    cluster: int
-    proc: int = 0
-
-    @property
-    def cluster_proc(self) -> str:
-        return f"{self.cluster}.{self.proc}"
-
-
-@dataclass(frozen=True)
-class CondorJob:
-    cluster: int
-    proc: int
-    status: str
-    dest: str
-    source: str
-    campaign_id: str
-    run_id: str
-    job_id: str
-    chirp_achieved_rate: float | None = None
-    chirp_target_rate: float | None = None
-    chirp_bytes_total: int | None = None
-    chirp_sessions_ok: int | None = None
-    chirp_sessions_fail: int | None = None
-    chirp_errors_total: int | None = None
-    chirp_inflight: int | None = None
-    chirp_wall_s: float | None = None
-    glidein_site: str | None = None
-    memory_usage_mb: float | None = None
-    resident_set_kb: int | None = None
-    request_memory_mb: float | None = None
-    cpus_usage: float | None = None
-    request_cpus: float | None = None
-    disk_usage_kb: float | None = None
-    request_disk_kb: float | None = None
-    hold_reason_code: int | None = None
-    hold_reason: str | None = None
-    remote_user_cpu: float | None = None
-    remote_sys_cpu: float | None = None
-    remote_wall_s: float | None = None
-    exit_code: int | None = None
-    job_start_date: int | None = None
-
-
-class CondorBackend(Protocol):
-    def submit(self, spec: SubmitSpec) -> SubmitResult: ...
-
-    def query(
-        self,
-        campaign_id: str,
-        source: str | None = None,
-        dest: str | None = None,
-    ) -> list[CondorJob]: ...
-
-    def remove(
-        self,
-        campaign_id: str,
-        source: str | None = None,
-        dest: str | None = None,
-    ) -> int: ...
 
 
 def ad_string(value: str) -> str:
@@ -146,7 +55,7 @@ def campaign_constraint(
     return " && ".join(parts)
 
 
-def submit_items(spec: SubmitSpec) -> dict[str, str]:
+def submit_items(spec: JobSpec) -> dict[str, str]:
     items = {
         "universe": "vanilla",
         "executable": str(spec.executable),
@@ -217,7 +126,7 @@ def submit_items(spec: SubmitSpec) -> dict[str, str]:
     return items
 
 
-def submit_text(spec: SubmitSpec) -> str:
+def submit_text(spec: JobSpec) -> str:
     if spec.queue_count < 1:
         raise CondorError("queue count must be >= 1")
     lines = [f"{key:24s}= {value}" for key, value in submit_items(spec).items()]
@@ -356,7 +265,7 @@ def _opt_str(ad: object, key: str) -> str | None:
     return text
 
 
-def job_from_q_fields(fields: list[str]) -> CondorJob | None:
+def job_from_q_fields(fields: list[str]) -> JobRecord | None:
     """Parse one ``condor_q -af:t`` line (identity, chirp, then resource attrs)."""
     need = len(Q_AF_ATTRS)
     if len(fields) < len(Q_IDENTITY_ATTRS):
@@ -366,11 +275,12 @@ def job_from_q_fields(fields: list[str]) -> CondorJob | None:
     return _job_from_ad(ad)
 
 
-def _job_from_ad(ad: object) -> CondorJob:
+def _job_from_ad(ad: object) -> JobRecord:
     status = int(ad.get("JobStatus", 0))
-    return CondorJob(
-        cluster=int(ad.get("ClusterId", 0)),
-        proc=int(ad.get("ProcId", 0)),
+    cluster = int(ad.get("ClusterId", 0))
+    proc = int(ad.get("ProcId", 0))
+    return JobRecord(
+        id=f"{cluster}.{proc}",
         status=JOB_STATUS.get(status, str(status)),
         dest=str(ad.get("DESIRED_Sites") or ad.get("TckestrelDest") or ""),
         source=str(ad.get("TckestrelSource") or ""),
@@ -408,7 +318,7 @@ class LiveCondor:
         self.pool = pool or None
         self.schedd = schedd or None
 
-    def submit(self, spec: SubmitSpec) -> SubmitResult:
+    def submit(self, spec: JobSpec) -> SubmitResult:
         # Site condor_submit: the PyPI htcondor2 Submit() API injects a
         # CondorVersion >= 25.12 requirement that CMS glideins do not satisfy.
         # condor_pool is -pool only; -remote/-name need an explicit schedd.
@@ -425,14 +335,14 @@ class LiveCondor:
         if match is None:
             raise CondorError("condor_submit returned no cluster id")
         cluster = int(match.group(1))
-        return SubmitResult(cluster=cluster, proc=0)
+        return SubmitResult(id=f"{cluster}.0")
 
     def query(
         self,
         campaign_id: str,
         source: str | None = None,
         dest: str | None = None,
-    ) -> list[CondorJob]:
+    ) -> list[JobRecord]:
         if self.pool or self.schedd:
             return self._query_cli(campaign_id, source, dest)
         htcondor = _import_htcondor()
@@ -448,7 +358,7 @@ class LiveCondor:
         campaign_id: str,
         source: str | None,
         dest: str | None,
-    ) -> list[CondorJob]:
+    ) -> list[JobRecord]:
         constraint = campaign_constraint(campaign_id, source, dest)
         proc = _run_condor(
             condor_argv(
@@ -464,7 +374,7 @@ class LiveCondor:
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise CondorError(f"condor_q failed ({proc.returncode}): {err}")
-        rows: list[CondorJob] = []
+        rows: list[JobRecord] = []
         for line in proc.stdout.splitlines():
             job = job_from_q_fields(line.split("\t"))
             if job is not None:
@@ -510,7 +420,7 @@ class LiveCondor:
         source: str | None = None,
         dest: str | None = None,
         limit: int = 200,
-    ) -> list[CondorJob]:
+    ) -> list[JobRecord]:
         """Recent terminal jobs. Empty when ``condor_history`` is unavailable."""
         constraint = campaign_constraint(campaign_id, source, dest)
         proc = _run_condor(
@@ -528,21 +438,21 @@ class LiveCondor:
         )
         if proc.returncode != 0:
             return []
-        rows: list[CondorJob] = []
+        rows: list[JobRecord] = []
         for line in proc.stdout.splitlines():
             job = job_from_q_fields(line.split("\t"))
             if job is not None:
                 rows.append(job)
         return rows
 
-    def remove_jobs(self, ids: list[tuple[int, int]]) -> int:
+    def remove_jobs(self, ids: list[str]) -> int:
         """``condor_rm`` specific ``cluster.proc`` ids. ``remove`` stays campaign-wide."""
         if not ids:
             return 0
         proc = _run_condor(
             condor_argv(
                 "condor_rm",
-                *[f"{cluster}.{proc_id}" for cluster, proc_id in ids],
+                *ids,
                 pool=self.pool,
                 schedd=self.schedd,
             )
@@ -555,12 +465,12 @@ class LiveCondor:
 
 class RecordingCondor:
     def __init__(self) -> None:
-        self.submitted: list[SubmitSpec] = []
-        self.jobs: list[CondorJob] = []
+        self.submitted: list[JobSpec] = []
+        self.jobs: list[JobRecord] = []
         self.removed: list[str] = []
         self.next_cluster = 100
 
-    def submit(self, spec: SubmitSpec) -> SubmitResult:
+    def submit(self, spec: JobSpec) -> SubmitResult:
         self.submitted.append(spec)
         cluster = self.next_cluster
         self.next_cluster += 1
@@ -568,9 +478,8 @@ class RecordingCondor:
         for proc in range(count):
             job_id = spec.job_id if count == 1 else f"{spec.job_id}__{proc}"
             self.jobs.append(
-                CondorJob(
-                    cluster=cluster,
-                    proc=proc,
+                JobRecord(
+                    id=f"{cluster}.{proc}",
                     status="Idle",
                     dest=spec.dest,
                     source=spec.source,
@@ -579,14 +488,14 @@ class RecordingCondor:
                     job_id=job_id,
                 )
             )
-        return SubmitResult(cluster=cluster, proc=0)
+        return SubmitResult(id=f"{cluster}.0")
 
     def query(
         self,
         campaign_id: str,
         source: str | None = None,
         dest: str | None = None,
-    ) -> list[CondorJob]:
+    ) -> list[JobRecord]:
         rows = [job for job in self.jobs if job.campaign_id == campaign_id]
         if source:
             rows = [job for job in rows if job.source == source]
@@ -602,7 +511,7 @@ class RecordingCondor:
     ) -> int:
         self.removed.append(campaign_constraint(campaign_id, source, dest))
         before = len(self.jobs)
-        remaining: list[CondorJob] = []
+        remaining: list[JobRecord] = []
         for job in self.jobs:
             match = job.campaign_id == campaign_id
             if source:
@@ -620,7 +529,7 @@ class RecordingCondor:
         source: str | None = None,
         dest: str | None = None,
         limit: int = 200,
-    ) -> list[CondorJob]:
+    ) -> list[JobRecord]:
         rows = [
             job
             for job in self.jobs
@@ -632,8 +541,8 @@ class RecordingCondor:
             rows = [job for job in rows if job.dest == dest]
         return rows[:limit]
 
-    def remove_jobs(self, ids: list[tuple[int, int]]) -> int:
+    def remove_jobs(self, ids: list[str]) -> int:
         wanted = set(ids)
         before = len(self.jobs)
-        self.jobs = [job for job in self.jobs if (job.cluster, job.proc) not in wanted]
+        self.jobs = [job for job in self.jobs if job.id not in wanted]
         return before - len(self.jobs)

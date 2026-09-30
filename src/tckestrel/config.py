@@ -78,6 +78,7 @@ class RequirementsConfig:
 class SubmitConfig:
     pushgateway_url: str = ""
     snapshot_interval_s: int = DEFAULT_SNAPSHOT_INTERVAL_S
+    backend: str = "condor"
     condor_pool: str | None = None
     condor_schedd: str | None = None
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
@@ -354,6 +355,7 @@ SUBMIT_KEYS = frozenset(
     {
         "pushgateway_url",
         "snapshot_interval_s",
+        "backend",
         "condor_pool",
         "condor_schedd",
         "keep_claim_idle_s",
@@ -479,6 +481,26 @@ def _xrdhover_version(raw: object) -> str:
     return text
 
 
+def _require_backend(value: object) -> str:
+    """``submit.backend``. ``condor`` is implemented. ``diracx`` is reserved."""
+    if value is None or value == "":
+        return "condor"
+    if not isinstance(value, str):
+        raise ConfigError("submit.backend must be a string")
+    name = value.strip().lower()
+    if name == "condor":
+        return "condor"
+    if name == "diracx":
+        raise ConfigError(
+            "submit.backend diracx is not implemented; "
+            "a DIRACX adapter must implement tckestrel.scheduler.JobBackend"
+        )
+    raise ConfigError(
+        f"submit.backend {value!r} is not implemented; "
+        "supported value is condor (diracx is reserved)"
+    )
+
+
 def _optional_xrd_loglevel(raw: object) -> str | None:
     text = _optional_text(raw)
     if text is None:
@@ -573,6 +595,7 @@ def load_config(path: str | Path) -> Config:
         submit=SubmitConfig(
             pushgateway_url=str(_opt(submit, "pushgateway_url", "") or ""),
             snapshot_interval_s=_snapshot_interval_s(submit, chirp_prom_path),
+            backend=_require_backend(_opt(submit, "backend", "condor")),
             condor_pool=_optional_host(_opt(submit, "condor_pool")),
             condor_schedd=_optional_host(_opt(submit, "condor_schedd")),
             keep_claim_idle_s=_require_int(

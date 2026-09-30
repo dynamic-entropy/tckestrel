@@ -6,18 +6,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
-from tckestrel.condor import (
+from tckestrel.backends.condor import (
     LOG_DIR,
     WRAPPER_NAME,
-    CondorBackend,
     CondorError,
-    LiveCondor,
-    SubmitResult,
-    SubmitSpec,
     proxy_path,
     submit_text,
     wall_time_mins,
 )
+from tckestrel.scheduler import JobBackend, JobSpec, SubmitResult, open_backend
 from tckestrel.config import Config
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlannedCell, build_plan
@@ -40,20 +37,10 @@ class SubmitError(RuntimeError):
 @dataclass(frozen=True)
 class SubmittedJob:
     rendered: RenderedJob
-    spec: SubmitSpec
+    spec: JobSpec
     submit_file: Path
     payload: Payload
     result: SubmitResult | None
-
-
-def default_condor(
-    config: Config | None = None,
-    pool: str | None = None,
-    schedd: str | None = None,
-) -> CondorBackend:
-    chosen_pool = pool or (config.submit.condor_pool if config else None)
-    chosen_schedd = schedd or (config.submit.condor_schedd if config else None)
-    return LiveCondor(pool=chosen_pool, schedd=chosen_schedd)
 
 
 def packaged_wrapper() -> Path:
@@ -94,8 +81,8 @@ def make_spec(
     payload: Path,
     *,
     queue_count: int = 1,
-) -> SubmitSpec:
-    return SubmitSpec(
+) -> JobSpec:
+    return JobSpec(
         executable=executable.resolve(),
         job_dir=rendered.job_json.parent.resolve(),
         dest=rendered.dest,
@@ -135,7 +122,7 @@ def submit_cell(
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
-    condor: CondorBackend | None = None,
+    condor: JobBackend | None = None,
     payload: Payload | None = None,
     validate: bool = False,
     submit: bool = False,
@@ -170,7 +157,7 @@ def submit_cell(
         submit_file.write_text(submit_text(spec), encoding="utf-8")
         result = None
         if submit:
-            client = condor if condor is not None else default_condor()
+            client = condor if condor is not None else open_backend()
             result = client.submit(spec)
     except (CondorError, SubmitError, RenderError, PayloadError, ResolveError):
         raise
@@ -193,7 +180,7 @@ def submit_cell_queue(
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
-    condor: CondorBackend | None = None,
+    condor: JobBackend | None = None,
     payload: Payload | None = None,
     validate: bool = False,
     submit: bool = False,
@@ -240,7 +227,7 @@ def submit_cell_queue(
         submit_file.write_text(submit_text(spec), encoding="utf-8")
         result = None
         if submit:
-            client = condor if condor is not None else default_condor()
+            client = condor if condor is not None else open_backend()
             result = client.submit(spec)
     except (CondorError, SubmitError, RenderError, PayloadError, ResolveError):
         raise
@@ -263,7 +250,7 @@ def submit_plan(
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
-    condor: CondorBackend | None = None,
+    condor: JobBackend | None = None,
     payload: Payload | None = None,
     validate: bool = False,
     submit: bool = False,

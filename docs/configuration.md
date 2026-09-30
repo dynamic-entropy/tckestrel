@@ -106,6 +106,7 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
+| `backend` | no | `condor` | Job scheduler. `condor` is HTCondor. `diracx` is reserved and rejected until a `JobBackend` adapter exists. |
 | `pushgateway_url` | no | `""` (disabled) | Pushgateway base URL written into `job.json`. Campaign: `https://xrdprom.cern.ch:2094`. Optional when chirp is used. |
 | `chirp_prom_path` | no | `""` | Alloy textfile directory. When set: `sinks.chirp` in `job.json`, `want_io_proxy`, and `tckestrel metrics` `--out` default `<dir>/tckestrel.prom`. Empty: metrics writes `~/alloy/textfile_collector/tckestrel.prom` (laptop Alloy). Chirp puts and the ClassAd scrape share a directory only when this is the cmscon collector; `tckestrel.prom` is not a chirp put. |
 | `snapshot_interval_s` | no | `15` without chirp; `30` when `chirp_prom_path` is set | How often xrdhover snapshots / pushes (`sinks.snapshot_interval`). Chirp ClassAds and `.prom` puts share this clock with the Pushgateway PUT. |
@@ -125,6 +126,27 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | `disk_mb` | no | `2048` | Condor `request_disk`. Aliases: `disk`, `request_disk_mb`. |
 
 `submit.request_cpus`, `submit.request_memory_mb`, `submit.request_disk_mb`, and `submit.arch` are rejected. A top-level `requirements:` section is rejected.
+
+### Job backend
+
+`submit.backend` selects the scheduler. The default is `condor`, so a controller that omits the key stays on HTCondor. `diracx` is reserved and rejected at load. There is no Dirac URL, token, or site-map key.
+
+`tckestrel submit`, `jobs`, `rm`, `loop`, and `metrics` talk to `tckestrel.scheduler.JobBackend`. Adapters live in `tckestrel.backends` (`condor` today, `diracx` beside it later). `open_backend` imports only the configured module.
+
+| Method | What it does |
+|---|---|
+| `submit(JobSpec)` | Land the workload. Returns a string job id. |
+| `query` / `history` | Jobs for a campaign, optional source and dest. |
+| `remove` | Remove every job in the campaign (optional source and dest). |
+| `remove_jobs(ids)` | Remove specific job ids. |
+
+`JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy, `queue_count`). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, event log) is on that spec. Only the HTCondor adapter reads it.
+
+`JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
+
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds and `MachineAttrGLIDEIN_CMSSite0`. `--pool` and `--schedd` apply only to this adapter (`condor_pool` is `-pool`; `condor_schedd` is `-remote` / `-name`).
+
+A future DIRACX adapter implements the same protocol. It would submit one Dirac job per proc (no `queue N`), set the Dirac site from the matrix dest, and map Dirac statuses onto the set above. It would leave rate and glidein fields empty. Chirp and dest-mismatch checks stay Condor-only until a Dirac rate source exists. Pushgateway scraping does not depend on the scheduler. The client (CLI or `diracx` Python) is not chosen.
 
 ## `auth`
 
