@@ -170,7 +170,9 @@ def condor_argv(
         cmd.extend(["-pool", pool])
     if schedd:
         if tool == "condor_submit":
-            cmd.extend(["-remote", schedd])
+            # Remote schedd cannot see this laptop's initialdir. -spool sends
+            # the IWD (job.json, files.txt, wrapper, binary) to vocms059.
+            cmd.extend(["-remote", schedd, "-spool"])
         else:
             cmd.extend(["-name", schedd])
     cmd.extend(args)

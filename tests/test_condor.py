@@ -204,6 +204,7 @@ def test_condor_argv_remote_pool() -> None:
         "vocms4100.cern.ch",
         "-remote",
         "schedd.cern.ch",
+        "-spool",
         "job.sub",
     ]
 
