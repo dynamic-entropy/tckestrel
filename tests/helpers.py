@@ -15,6 +15,13 @@ def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
     return path
 
 
+def _plan_body(plan: dict | None) -> dict:
+    body = {"min_jobs_per_cell": 1, **(plan or {})}
+    if not body.get("uncapped"):
+        body.setdefault("max_job_rate_gbps", 0.1)
+    return body
+
+
 def dump_controller(
     path: Path,
     *,
@@ -31,11 +38,7 @@ def dump_controller(
     body: dict = {
         "campaign_id": campaign_id,
         "matrix": str(matrix),
-        "plan": {
-            "max_job_rate_gbps": 0.1,
-            "min_jobs_per_cell": 1,
-            **(plan or {}),
-        },
+        "plan": _plan_body(plan),
         "submit": {
             "pushgateway_url": "http://127.0.0.1:9091",
             **(submit or {}),

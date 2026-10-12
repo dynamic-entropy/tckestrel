@@ -66,24 +66,34 @@ Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` a
 
 ## `plan`
 
-Used by `tckestrel plan` (and by submit, which walks the plan). For each matrix cell rate `R`:
+Used by `tckestrel plan` (and by submit, which walks the plan). Two modes.
+
+Capped (`uncapped: false`). For each matrix cell rate `R`:
 
 ```text
 N = max(min_jobs_per_cell, ceil(R / max_job_rate_gbps))
 job_rate_gbps = (R / N) × (1 + overshoot_percent / 100)
 ```
 
-`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket.
+Uncapped (`uncapped: true`):
+
+```text
+N = min_jobs_per_cell
+target_rate = "uncapped"
+```
+
+`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). In capped mode `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket. In uncapped mode there is no per-job rate, so `max_job_rate_gbps` and `overshoot_percent` are rejected.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `max_job_rate_gbps` | yes | | Cap on one job’s xrdhover `--rate`. A crash costs this much throughput until replenish. Must be > 0. |
-| `min_jobs_per_cell` | yes | | Floor on `N`. Integer ≥ 1. |
-| `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 8 MB. Not the LFN-pool slice and not bytes-per-file. |
-| `max_bytes_per_file` | no | `32000000` (32 MB) | Bytes read from one file then close (`pattern.max_bytes`). Do not set this to a PREMIX file size. |
+| `max_job_rate_gbps` | when capped | | Cap on one job’s xrdhover `--rate`. A crash costs this much throughput until replenish. Must be > 0. Rejected when `uncapped` is true. |
+| `min_jobs_per_cell` | yes | | Floor on `N` when capped. The whole `N` when uncapped. Integer ≥ 1. |
+| `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 16 MiB. Not the LFN-pool slice and not bytes-per-file. |
+| `max_bytes_per_file` | no | `32000000` (32 MB) | Bytes read from one file then close (`pattern.max_bytes`). `0` reads that file to EOF. A positive value is a cap. Do not set this to a PREMIX file size. |
 | `job_duration_s` | no | `7200` | Job wall clock. Live hold: `1800`. |
 | `target_rate_sum_gbps` | no | unset (use matrix as-is) | Scale every matrix cell uniformly so rates sum to this. Spark 200 Gbps campaign → `10` for a 10 Gbps hold. |
-| `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Compensates for jobs that undershoot the requested rate. |
+| `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Rejected when `uncapped` is true. |
+| `uncapped` | no | `false` | Write `target_rate: "uncapped"`. The token bucket does not pace. `N` is `min_jobs_per_cell`. Omit `max_job_rate_gbps` and `overshoot_percent`. xrdhover rejects this unless `max_bytes_per_file` is a positive byte cap. |
 
 Changing `max_job_rate_gbps`, `min_jobs_per_cell`, or `overshoot_percent` does not require a Spark rerun. Changing which sites or rates are in the matrix does.
 
@@ -144,7 +154,7 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 
 `JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds and `MachineAttrGLIDEIN_CMSSite0`. `--pool` and `--schedd` apply only to this adapter (`condor_pool` is `-pool`; `condor_schedd` is `-remote` / `-name`).
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `--pool` and `--schedd` apply only to this adapter (`condor_pool` is `-pool`; `condor_schedd` is `-remote` / `-name`).
 
 A future DIRACX adapter implements the same protocol. It would submit one Dirac job per proc (no `queue N`), set the Dirac site from the matrix dest, and map Dirac statuses onto the set above. It would leave rate and glidein fields empty. Chirp and dest-mismatch checks stay Condor-only until a Dirac rate source exists. Pushgateway scraping does not depend on the scheduler. The client (CLI or `diracx` Python) is not chosen.
 

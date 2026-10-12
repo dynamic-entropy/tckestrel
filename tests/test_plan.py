@@ -103,6 +103,21 @@ def test_overshoot_percent_inflates_job_rate_not_n(tmp_path: Path) -> None:
     assert cell.hold_rate_gbps == pytest.approx(1.1)
 
 
+def test_uncapped_n_is_min_jobs_per_cell(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,100\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="uncapped",
+        matrix=matrix,
+        plan={"uncapped": True, "min_jobs_per_cell": 250},
+    )
+    cell = build_plan(load_config(yaml_path))[0]
+    assert cell.n_jobs == 250
+    assert cell.job_rate_gbps == 0.0
+    assert cell.hold_rate_gbps == 0.0
+
+
 def test_overshoot_percent_zero_matches_requested(tmp_path: Path) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,1.0\n", encoding="utf-8")

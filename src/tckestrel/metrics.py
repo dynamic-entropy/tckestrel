@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from tckestrel.scheduler import JobRecord
+from tckestrel.scheduler import JobRecord, worker_node
 
 
 class MetricsError(RuntimeError):
@@ -118,6 +118,33 @@ def encode_metrics(jobs: list[JobRecord], campaign_id: str) -> str:
     for reason in sorted(holds):
         labels = _labels(campaign_id=campaign_id, reason=reason)
         lines.append(f"tckestrel_job_holds{labels} {holds[reason]}")
+
+    on_worker: Counter[tuple[str, str]] = Counter()
+    for job in jobs:
+        if job.status != "Running":
+            continue
+        machine = worker_node(job.remote_host)
+        if machine is None:
+            continue
+        on_worker[(job.dest or "unknown", machine)] += 1
+    lines.append(
+        "# HELP tckestrel_worker_nodes Distinct worker nodes with Running jobs, by asked dest."
+    )
+    lines.append("# TYPE tckestrel_worker_nodes gauge")
+    nodes: Counter[str] = Counter()
+    for dest, _machine in on_worker:
+        nodes[dest] += 1
+    for dest in sorted(nodes):
+        labels = _labels(campaign_id=campaign_id, dest=dest)
+        lines.append(f"tckestrel_worker_nodes{labels} {nodes[dest]}")
+    lines.append(
+        "# HELP tckestrel_jobs_on_worker Running jobs on one worker node. "
+        "machine is RemoteHost after @."
+    )
+    lines.append("# TYPE tckestrel_jobs_on_worker gauge")
+    for dest, machine in sorted(on_worker):
+        labels = _labels(campaign_id=campaign_id, dest=dest, machine=machine)
+        lines.append(f"tckestrel_jobs_on_worker{labels} {on_worker[(dest, machine)]}")
 
     mem_req = _first(jobs, "request_memory_mb")
     lines.append(

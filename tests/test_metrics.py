@@ -97,6 +97,35 @@ def test_encode_running_mismatch_and_per_job_usage() -> None:
     assert f'tckestrel_memory_requested_bytes{{campaign_id="camp"}} {1024 * MIB:.0f}' in text
 
 
+def test_encode_worker_nodes_groups_slots_on_one_host() -> None:
+    text = encode_metrics(
+        [
+            _job(id="1.0", status="Running", remote_host="slot1@wn-a.example"),
+            _job(id="2.0", status="Running", remote_host="slot2@wn-a.example"),
+            _job(
+                id="3.0",
+                status="Running",
+                dest="T2_IT_Rome",
+                remote_host="slot1@wn-b.example",
+            ),
+            _job(id="4.0", status="Idle", remote_host="slot1@wn-idle.example"),
+            _job(id="5.0", status="Running"),
+        ],
+        "camp",
+    )
+    assert 'tckestrel_worker_nodes{campaign_id="camp",dest="T2_ES_CIEMAT"} 1' in text
+    assert 'tckestrel_worker_nodes{campaign_id="camp",dest="T2_IT_Rome"} 1' in text
+    assert (
+        'tckestrel_jobs_on_worker{campaign_id="camp",dest="T2_ES_CIEMAT",'
+        'machine="wn-a.example"} 2'
+    ) in text
+    assert (
+        'tckestrel_jobs_on_worker{campaign_id="camp",dest="T2_IT_Rome",'
+        'machine="wn-b.example"} 1'
+    ) in text
+    assert "wn-idle" not in text
+
+
 def test_encode_holds_by_reason() -> None:
     text = encode_metrics(
         [

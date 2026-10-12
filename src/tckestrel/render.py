@@ -36,6 +36,13 @@ class RenderedJob:
     workload: dict[str, object]
 
 
+def format_target_rate(uncapped: bool, gbps: float) -> str:
+    """xrdhover ``target_rate``. ``uncapped`` skips the token bucket."""
+    if uncapped:
+        return "uncapped"
+    return format_si_bit_rate(gbps)
+
+
 def format_si_bit_rate(gbps: float) -> str:
     bits = gbps * 1e9
     if bits <= 0:
@@ -87,11 +94,13 @@ def run_id_for(source: str, dest: str) -> str:
     return link_id(source, dest)
 
 
-def pattern_max_bytes(config: Config) -> int:
-    """Bytes to read from one file (session). Not the XRootD read size."""
-    if config.plan.max_bytes_per_file < 1:
-        raise RenderError("plan.max_bytes_per_file must be >= 1 (bytes per file, not read_size)")
-    return config.plan.max_bytes_per_file
+def format_pattern_max_bytes(n: int) -> str:
+    """Bytes from one file. ``0`` is xrdhover read-to-EOF, not ``auto``."""
+    if n == 0:
+        return "0"
+    if n < 0:
+        raise RenderError("plan.max_bytes_per_file must be >= 0")
+    return format_size(n)
 
 
 def default_out_dir(config: Config, source: str, dest: str, job_id: str) -> Path:
@@ -126,8 +135,13 @@ def build_workload(
 ) -> dict[str, object]:
     if not resolved.endpoint.startswith("root://"):
         raise RenderError(f"endpoint is not root:// : {resolved.endpoint}")
-    rate = format_si_bit_rate(cell.job_rate_gbps)
-    size = format_size(pattern_max_bytes(config))
+    if config.plan.uncapped and config.plan.max_bytes_per_file < 1:
+        raise RenderError(
+            "uncapped target_rate requires plan.max_bytes_per_file >= 1; "
+            "xrdhover rejects max_bytes 0 and auto in capacity mode"
+        )
+    rate = format_target_rate(config.plan.uncapped, cell.job_rate_gbps)
+    size = format_pattern_max_bytes(config.plan.max_bytes_per_file)
     read_size = format_size(config.plan.read_size_bytes)
     if size == "auto":
         raise RenderError("pattern.max_bytes must not be auto")

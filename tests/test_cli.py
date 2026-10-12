@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from helpers import dump_controller, set_x509_proxy
-from tckestrel.cli import format_jobs, main
+from tckestrel.cli import format_jobs, format_workers, main
 from tckestrel.backends.condor import RecordingCondor
 from tckestrel.scheduler import JobRecord, JobSpec
 from tckestrel.payload import Payload
@@ -573,6 +573,56 @@ def test_format_jobs_dashes_missing_chirp() -> None:
     row = text.splitlines()[1]
     assert "Idle" in row
     assert row.count("-") >= 4
+
+
+def test_format_workers_counts_hosts_per_dest() -> None:
+    text = format_workers(
+        [
+            JobRecord(
+                id="1.0",
+                status="Running",
+                dest="T2_ES_CIEMAT",
+                source="T2_CH_CERN",
+                campaign_id="camp",
+                run_id="r",
+                job_id="a",
+                remote_host="slot1@wn-a.example",
+            ),
+            JobRecord(
+                id="2.0",
+                status="Running",
+                dest="T2_ES_CIEMAT",
+                source="T2_CH_CERN",
+                campaign_id="camp",
+                run_id="r",
+                job_id="b",
+                remote_host="slot2@wn-a.example",
+            ),
+            JobRecord(
+                id="3.0",
+                status="Running",
+                dest="T2_ES_CIEMAT",
+                source="T2_CH_CERN",
+                campaign_id="camp",
+                run_id="r",
+                job_id="c",
+                remote_host="slot1@wn-b.example",
+            ),
+            JobRecord(
+                id="4.0",
+                status="Idle",
+                dest="T2_ES_CIEMAT",
+                source="T2_CH_CERN",
+                campaign_id="camp",
+                run_id="r",
+                job_id="d",
+            ),
+        ]
+    )
+    assert "T2_ES_CIEMAT  2  3" in text
+    assert "wn-a.example  2" in text
+    assert "wn-b.example  1" in text
+    assert format_workers([]) == "workers  nodes 0"
 
 
 def test_payload_cli_uses_cache(

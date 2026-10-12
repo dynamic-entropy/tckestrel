@@ -405,11 +405,64 @@ def test_rejects_read_size_over_8mb(tmp_path: Path, fixtures_dir: Path) -> None:
         load_config(path)
 
 
-def test_rejects_max_bytes_per_file_zero(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_uncapped_flag(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "uncapped.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"uncapped": True, "min_jobs_per_cell": 250},
+    )
+    config = load_config(path)
+    assert config.plan.uncapped is True
+    assert config.plan.max_job_rate_gbps is None
+    assert config.plan.min_jobs_per_cell == 250
+    assert config.plan.overshoot_percent == 0.0
+
+
+def test_uncapped_rejects_max_job_rate(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
         matrix=fixtures_dir / "matrix.csv",
+        plan={"uncapped": True, "max_job_rate_gbps": 0.5},
+    )
+    with pytest.raises(ConfigError, match="max_job_rate_gbps"):
+        load_config(path)
+
+
+def test_uncapped_rejects_overshoot(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"uncapped": True, "overshoot_percent": 10},
+    )
+    with pytest.raises(ConfigError, match="overshoot_percent"):
+        load_config(path)
+
+
+def test_rejects_uncapped_not_bool(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"uncapped": "yes"},
+    )
+    with pytest.raises(ConfigError, match="uncapped"):
+        load_config(path)
+
+
+def test_max_bytes_per_file_zero_reads_whole_file(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "whole.yaml",
+        matrix=fixtures_dir / "matrix.csv",
         plan={"max_bytes_per_file": 0},
+    )
+    config = load_config(path)
+    assert config.plan.max_bytes_per_file == 0
+
+
+def test_rejects_max_bytes_per_file_negative(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"max_bytes_per_file": -1},
     )
     with pytest.raises(ConfigError, match="max_bytes_per_file"):
         load_config(path)

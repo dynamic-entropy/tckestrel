@@ -226,6 +226,7 @@ Q_RESOURCE_ATTRS = [
     "RemoteWallClockTime",
     "ExitCode",
     "JobStartDate",
+    "RemoteHost",
     "HoldReason",
 ]
 Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS, *Q_RESOURCE_ATTRS]
@@ -312,6 +313,7 @@ def _job_from_ad(ad: object) -> JobRecord:
         remote_wall_s=_opt_float(ad, "RemoteWallClockTime"),
         exit_code=_opt_int(ad, "ExitCode"),
         job_start_date=_opt_int(ad, "JobStartDate"),
+        remote_host=_opt_str(ad, "RemoteHost"),
     )
 
 

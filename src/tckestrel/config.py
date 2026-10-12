@@ -15,7 +15,7 @@ DEFAULT_SNAPSHOT_INTERVAL_S = 15
 DEFAULT_CHIRP_SNAPSHOT_INTERVAL_S = 30
 DEFAULT_SESSION_MAX_BYTES = 32_000_000
 DEFAULT_READ_SIZE_BYTES = 8_000_000
-MAX_READ_SIZE_BYTES = 8_000_000
+MAX_READ_SIZE_BYTES = 16 * 1024 * 1024
 DEFAULT_CONDOR_ARCH = "X86_64"
 ALLOWED_ARCH = {
     "X86_64": "X86_64",
@@ -39,13 +39,14 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class PlanConfig:
-    max_job_rate_gbps: float
+    max_job_rate_gbps: float | None
     min_jobs_per_cell: int
     read_size_bytes: int = DEFAULT_READ_SIZE_BYTES
     max_bytes_per_file: int = DEFAULT_SESSION_MAX_BYTES
     job_duration_s: int = 7200
     target_rate_sum_gbps: float | None = None
     overshoot_percent: float = 0.0
+    uncapped: bool = False
 
     @property
     def overshoot_factor(self) -> float:
@@ -253,6 +254,12 @@ def _require_cmssw(value: object) -> str:
     return text
 
 
+def _require_bool(name: str, value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise ConfigError(f"{name} must be a boolean")
+
+
 def _require_int(
     name: str, value: object, *, minimum: int, maximum: int | None = None
 ) -> int:
@@ -346,6 +353,7 @@ PLAN_KEYS = frozenset(
         "job_duration_s",
         "target_rate_sum_gbps",
         "overshoot_percent",
+        "uncapped",
     }
 )
 PAYLOAD_KEYS = frozenset(
@@ -529,6 +537,16 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError("missing required field: matrix")
 
     plan = _section(raw, "plan", required=True)
+    uncapped = _require_bool("plan.uncapped", _opt(plan, "uncapped", False))
+    if uncapped and "max_job_rate_gbps" in plan:
+        raise ConfigError(
+            "plan.max_job_rate_gbps cannot be set when plan.uncapped is true; "
+            "N is plan.min_jobs_per_cell"
+        )
+    if uncapped and "overshoot_percent" in plan:
+        raise ConfigError(
+            "plan.overshoot_percent cannot be set when plan.uncapped is true"
+        )
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
     loop = _section(raw, "loop")
@@ -551,8 +569,13 @@ def load_config(path: str | Path) -> Config:
         filelists_dir=_optional_path(raw, "filelists_dir", config_dir),
         site_map=_optional_path(raw, "site_map", config_dir),
         plan=PlanConfig(
-            max_job_rate_gbps=_require_positive_float(
-                "plan.max_job_rate_gbps", _need(plan, "max_job_rate_gbps", "plan.max_job_rate_gbps")
+            max_job_rate_gbps=(
+                None
+                if uncapped
+                else _require_positive_float(
+                    "plan.max_job_rate_gbps",
+                    _need(plan, "max_job_rate_gbps", "plan.max_job_rate_gbps"),
+                )
             ),
             min_jobs_per_cell=_require_int(
                 "plan.min_jobs_per_cell",
@@ -568,7 +591,7 @@ def load_config(path: str | Path) -> Config:
             max_bytes_per_file=_require_int(
                 "plan.max_bytes_per_file",
                 _opt(plan, "max_bytes_per_file", DEFAULT_SESSION_MAX_BYTES),
-                minimum=1,
+                minimum=0,
             ),
             job_duration_s=_require_int(
                 "plan.job_duration_s",
@@ -578,9 +601,14 @@ def load_config(path: str | Path) -> Config:
             target_rate_sum_gbps=_optional_positive_float(
                 "plan.target_rate_sum_gbps", _opt(plan, "target_rate_sum_gbps")
             ),
-            overshoot_percent=_require_non_negative_float(
-                "plan.overshoot_percent", _opt(plan, "overshoot_percent", 0.0)
+            overshoot_percent=(
+                0.0
+                if uncapped
+                else _require_non_negative_float(
+                    "plan.overshoot_percent", _opt(plan, "overshoot_percent", 0.0)
+                )
             ),
+            uncapped=uncapped,
         ),
         payload=PayloadConfig(
             xrdhover_version=_xrdhover_version(

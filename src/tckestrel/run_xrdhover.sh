@@ -162,7 +162,11 @@ if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR}" ]; then
   export TMPDIR="$SANDBOX"
 fi
 
-echo "tckestrel: XRD_LOGLEVEL=${XRD_LOGLEVEL:-} X509_USER_PROXY=${X509_USER_PROXY:-unset} X509_CERT_DIR=${X509_CERT_DIR:-unset}" >&2
+if [ -z "${XRD_APPNAME:-}" ]; then
+  export XRD_APPNAME=xrdhover
+fi
+
+echo "tckestrel: XRD_APPNAME=${XRD_APPNAME} XRD_LOGLEVEL=${XRD_LOGLEVEL:-} X509_USER_PROXY=${X509_USER_PROXY:-unset} X509_CERT_DIR=${X509_CERT_DIR:-unset}" >&2
 if [ -n "${X509_USER_PROXY:-}" ]; then
   ls -l "$X509_USER_PROXY" >&2 || true
 fi

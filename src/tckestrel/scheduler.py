@@ -76,7 +76,7 @@ class JobRecord:
     ``id`` is the backend key (``cluster.proc`` for HTCondor). Rate, byte,
     session, hold, exit, and actual-site fields are optional. Only the
     HTCondor adapter fills them, from chirp ClassAds and
-    ``MachineAttrGLIDEIN_CMSSite0``.
+    ``MachineAttrGLIDEIN_CMSSite0`` and ``RemoteHost``.
     """
 
     id: str
@@ -109,6 +109,20 @@ class JobRecord:
     remote_wall_s: float | None = None
     exit_code: int | None = None
     job_start_date: int | None = None
+    remote_host: str | None = None
+
+
+def worker_node(remote_host: str | None) -> str | None:
+    """Hostname from Condor ``RemoteHost`` (``slotN@host``).
+
+    Two slots on one machine share a hostname. Idle jobs have no ``RemoteHost``.
+    """
+    if not remote_host:
+        return None
+    host = remote_host.rsplit("@", 1)[-1].strip()
+    if not host:
+        return None
+    return host
 
 
 class JobBackend(Protocol):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -13,7 +14,7 @@ from pathlib import Path
 from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.backends.condor import CondorError, campaign_constraint
-from tckestrel.scheduler import JobRecord, open_backend
+from tckestrel.scheduler import JobRecord, open_backend, worker_node
 from tckestrel.config import ConfigError, load_config
 from tckestrel.loop import (
     LoopError,
@@ -76,7 +77,7 @@ HEADERS = (
 )
 
 
-def _cell_fields(row: PlannedCell) -> list[str]:
+def _cell_fields(row: PlannedCell, *, uncapped: bool = False) -> list[str]:
     if row.missing:
         rse = "MISSING"
         n_files = ""
@@ -93,15 +94,15 @@ def _cell_fields(row: PlannedCell) -> list[str]:
         row.dest,
         f"{row.rate_gbps:.12g}",
         str(row.n_jobs),
-        f"{row.job_rate_gbps:.12g}",
+        "uncapped" if uncapped else f"{row.job_rate_gbps:.12g}",
         rse,
         n_files,
         shortfall,
     ]
 
 
-def format_table(rows: list[PlannedCell]) -> str:
-    body = [_cell_fields(row) for row in rows]
+def format_table(rows: list[PlannedCell], *, uncapped: bool = False) -> str:
+    body = [_cell_fields(row, uncapped=uncapped) for row in rows]
     widths = [len(h) for h in HEADERS]
     for fields in body:
         for i, field in enumerate(fields):
@@ -364,6 +365,36 @@ def format_jobs(rows: list[JobRecord]) -> str:
     return "\n".join(lines)
 
 
+def format_workers(rows: list[JobRecord]) -> str:
+    """Running jobs grouped by asked dest and worker hostname.
+
+    ``RemoteHost`` is ``slotN@host``. Idle jobs are omitted (no slot yet).
+    """
+    on_worker: Counter[tuple[str, str]] = Counter()
+    for row in rows:
+        if row.status != "Running":
+            continue
+        machine = worker_node(row.remote_host)
+        if machine is None:
+            continue
+        on_worker[(row.dest or "unknown", machine)] += 1
+    if not on_worker:
+        return "workers  nodes 0"
+
+    by_dest: dict[str, list[tuple[str, int]]] = {}
+    for (dest, machine), jobs in on_worker.items():
+        by_dest.setdefault(dest, []).append((machine, jobs))
+
+    lines = ["workers", "dest  nodes  jobs  machine"]
+    for dest in sorted(by_dest):
+        machines = sorted(by_dest[dest], key=lambda item: (-item[1], item[0]))
+        job_count = sum(count for _machine, count in machines)
+        lines.append(f"{dest}  {len(machines)}  {job_count}")
+        for machine, count in machines:
+            lines.append(f"  {machine}  {count}")
+    return "\n".join(lines)
+
+
 def _cmd_jobs(
     config_path: str,
     pool: str | None,
@@ -376,6 +407,7 @@ def _cmd_jobs(
         print(f"tckestrel jobs: {exc}", file=sys.stderr)
         return 1
     print(format_jobs(rows))
+    print(format_workers(rows))
     return 0
 
 
@@ -644,7 +676,7 @@ def _cmd_plan(config_path: str) -> int:
     except (ConfigError, MatrixError, CampaignError, PlanError) as exc:
         print(f"tckestrel plan: {exc}", file=sys.stderr)
         return 1
-    print(format_table(rows))
+    print(format_table(rows, uncapped=config.plan.uncapped))
     if has_missing(rows):
         print(
             "tckestrel plan: one or more cells have no links.csv row or sidecar",

@@ -73,13 +73,26 @@ def scale_cells(cells: list[Cell], target_sum_gbps: float | None) -> list[Cell]:
     ]
 
 
-def _from_cell(cell: Cell, config: Config, link: Link | None, *, missing: bool) -> PlannedCell:
-    n_jobs = derive_n(
-        cell.rate_gbps, config.plan.max_job_rate_gbps, config.plan.min_jobs_per_cell
-    )
+def _jobs_for_cell(cell: Cell, config: Config) -> tuple[int, float]:
+    """Job count and per-job token-bucket rate.
+
+    Capped: ``N`` splits ``R`` under ``max_job_rate_gbps``. Uncapped: ``N`` is
+    ``min_jobs_per_cell`` and the payload rate is not a number.
+    """
+    if config.plan.uncapped:
+        return config.plan.min_jobs_per_cell, 0.0
+    rate_cap = config.plan.max_job_rate_gbps
+    if rate_cap is None:
+        raise PlanError("plan.max_job_rate_gbps is required when plan.uncapped is false")
+    n_jobs = derive_n(cell.rate_gbps, rate_cap, config.plan.min_jobs_per_cell)
     job_rate = apply_overshoot(
         derive_job_rate(cell.rate_gbps, n_jobs), config.plan.overshoot_percent
     )
+    return n_jobs, job_rate
+
+
+def _from_cell(cell: Cell, config: Config, link: Link | None, *, missing: bool) -> PlannedCell:
+    n_jobs, job_rate = _jobs_for_cell(cell, config)
     if missing or link is None:
         return PlannedCell(
             source=cell.source,

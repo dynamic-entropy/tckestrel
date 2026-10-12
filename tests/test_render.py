@@ -8,8 +8,10 @@ from tckestrel.config import load_config
 from tckestrel.render import (
     RenderError,
     format_duration,
+    format_pattern_max_bytes,
     format_si_bit_rate,
     format_size,
+    format_target_rate,
     render_cell,
     validate_workload,
     workload_seed,
@@ -34,6 +36,54 @@ def test_format_duration() -> None:
     assert format_duration(120) == "2m"
 
 
+def test_format_target_rate_uncapped() -> None:
+    assert format_target_rate(True, 1.0) == "uncapped"
+    assert format_target_rate(False, 1.0) == "1Gbps"
+
+
+def test_render_uncapped_skips_token_bucket(fixtures_dir: Path, tmp_path: Path) -> None:
+    config = load_config(fixtures_dir / "controller.yaml")
+    config = replace(config, plan=replace(config.plan, uncapped=True))
+    backend = MappingBackend({CERN_LFN: CERN_PFN})
+    result = render_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="render.0",
+        out_dir=tmp_path / "job",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+    )
+    target = result.workload["targets"][0]
+    assert target["target_rate"] == "uncapped"
+    assert target["max_inflight"] == 16
+    assert target["pattern"]["read_size"] == "8MB"
+    assert target["pattern"]["max_bytes"] == "32MB"
+
+
+def test_render_uncapped_rejects_zero_max_bytes(fixtures_dir: Path, tmp_path: Path) -> None:
+    config = load_config(fixtures_dir / "controller.yaml")
+    config = replace(
+        config, plan=replace(config.plan, uncapped=True, max_bytes_per_file=0)
+    )
+    backend = MappingBackend({CERN_LFN: CERN_PFN})
+    with pytest.raises(RenderError, match="max_bytes_per_file"):
+        render_cell(
+            config,
+            "T2_CH_CERN",
+            "T1_US_FNAL",
+            job_id="render.0",
+            out_dir=tmp_path / "job",
+            backend=backend,
+            cache=PrefixCache(tmp_path / "cache.json"),
+        )
+
+
+def test_format_pattern_max_bytes_zero_is_eof() -> None:
+    assert format_pattern_max_bytes(0) == "0"
+    assert format_pattern_max_bytes(32_000_000) == "32MB"
+
+
 def test_format_size() -> None:
     assert format_size(16000000000) == "16GB"
     assert format_size(16 * 1024**3) == "16GiB"
@@ -47,6 +97,24 @@ def test_workload_seed_is_one_based() -> None:
     assert workload_seed(1) == 2
     with pytest.raises(RenderError, match="job index"):
         workload_seed(-1)
+
+
+def test_render_whole_file_when_max_bytes_is_zero(fixtures_dir: Path, tmp_path: Path) -> None:
+    config = load_config(fixtures_dir / "controller.yaml")
+    config = replace(config, plan=replace(config.plan, max_bytes_per_file=0))
+    backend = MappingBackend({CERN_LFN: CERN_PFN})
+    result = render_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="render.0",
+        out_dir=tmp_path / "job",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+    )
+    pattern = result.workload["targets"][0]["pattern"]
+    assert pattern["max_bytes"] == "0"
+    assert pattern["read_size"] == "8MB"
 
 
 def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
