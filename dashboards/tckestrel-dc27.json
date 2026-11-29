@@ -164,7 +164,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "sum(tckestrel_worker_nodes{job=~\"$job\", campaign_id=~\"$campaign_id\"}) or vector(0)",
+          "expr": "count(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
           "refId": "A"
         }
       ],
@@ -183,7 +183,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "avg(tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"}) or vector(0)",
+          "expr": "avg(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
           "refId": "A"
         }
       ],
@@ -202,7 +202,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "max(tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"}) or vector(0)",
+          "expr": "max(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
           "refId": "A"
         }
       ],
