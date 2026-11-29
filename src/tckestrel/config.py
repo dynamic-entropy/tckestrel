@@ -547,6 +547,26 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(
             "plan.overshoot_percent cannot be set when plan.uncapped is true"
         )
+    if uncapped and "max_bytes_per_file" in plan:
+        specified = _require_int(
+            "plan.max_bytes_per_file",
+            plan["max_bytes_per_file"],
+            minimum=0,
+        )
+        if specified > 0:
+            raise ConfigError(
+                "plan.max_bytes_per_file must be 0 when plan.uncapped is true; "
+                "0 reads each file to EOF"
+            )
+        max_bytes_per_file = 0
+    elif uncapped:
+        max_bytes_per_file = 0
+    else:
+        max_bytes_per_file = _require_int(
+            "plan.max_bytes_per_file",
+            _opt(plan, "max_bytes_per_file", DEFAULT_SESSION_MAX_BYTES),
+            minimum=0,
+        )
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
     loop = _section(raw, "loop")
@@ -588,11 +608,7 @@ def load_config(path: str | Path) -> Config:
                 minimum=1,
                 maximum=MAX_READ_SIZE_BYTES,
             ),
-            max_bytes_per_file=_require_int(
-                "plan.max_bytes_per_file",
-                _opt(plan, "max_bytes_per_file", DEFAULT_SESSION_MAX_BYTES),
-                minimum=0,
-            ),
+            max_bytes_per_file=max_bytes_per_file,
             job_duration_s=_require_int(
                 "plan.job_duration_s",
                 _opt(plan, "job_duration_s", 7200),

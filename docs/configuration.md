@@ -82,18 +82,18 @@ N = min_jobs_per_cell
 target_rate = "uncapped"
 ```
 
-`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). In capped mode `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket. In uncapped mode there is no per-job rate, so `max_job_rate_gbps` and `overshoot_percent` are rejected.
+`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). In capped mode `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket. In uncapped mode there is no per-job rate, so `max_job_rate_gbps` and `overshoot_percent` are rejected. Each file is read to EOF (`max_bytes_per_file` omitted or `0`). A positive per-file cap is rejected.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `max_job_rate_gbps` | when capped | | Cap on one job’s xrdhover `--rate`. A crash costs this much throughput until replenish. Must be > 0. Rejected when `uncapped` is true. |
 | `min_jobs_per_cell` | yes | | Floor on `N` when capped. The whole `N` when uncapped. Integer ≥ 1. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 16 MiB. Not the LFN-pool slice and not bytes-per-file. |
-| `max_bytes_per_file` | no | `32000000` (32 MB) | Bytes read from one file then close (`pattern.max_bytes`). `0` reads that file to EOF. A positive value is a cap. Do not set this to a PREMIX file size. |
+| `max_bytes_per_file` | no | `32000000` (32 MB) when capped; `0` when uncapped | Bytes read from one file then close (`pattern.max_bytes`). `0` reads that file to EOF. A positive value is a cap and is rejected when `uncapped` is true. Do not set this to a PREMIX file size. |
 | `job_duration_s` | no | `7200` | Job wall clock. Live hold: `1800`. |
 | `target_rate_sum_gbps` | no | unset (use matrix as-is) | Scale every matrix cell uniformly so rates sum to this. Spark 200 Gbps campaign → `10` for a 10 Gbps hold. |
 | `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Rejected when `uncapped` is true. |
-| `uncapped` | no | `false` | Write `target_rate: "uncapped"`. The token bucket does not pace. `N` is `min_jobs_per_cell`. Omit `max_job_rate_gbps` and `overshoot_percent`. xrdhover rejects this unless `max_bytes_per_file` is a positive byte cap. |
+| `uncapped` | no | `false` | Write `target_rate: "uncapped"` and `pattern.max_bytes: "0"` (each file to EOF). The token bucket does not pace. `N` is `min_jobs_per_cell`. Omit `max_job_rate_gbps` and `overshoot_percent`. A positive `max_bytes_per_file` is rejected. |
 
 Changing `max_job_rate_gbps`, `min_jobs_per_cell`, or `overshoot_percent` does not require a Spark rerun. Changing which sites or rates are in the matrix does.
 
@@ -177,7 +177,7 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 
 ## `loop`
 
-`tckestrel loop` actuates these. One tick per matrix cell: reconcile Condor, read achieved rate (Pushgateway `src_dst` when `submit.pushgateway_url` is set, otherwise the sum of Running chirp gauges), then submit only the deficit that Idle+Running jobs have not already covered. Idle produces zero rate and still counts as in-flight. The tick changes `N`. It does not edit a running job’s `target_rate`.
+`tckestrel loop` actuates these. One tick per matrix cell: reconcile Condor, read achieved rate (Pushgateway `src_dst` when `submit.pushgateway_url` is set, otherwise the sum of Running chirp gauges), then submit only the deficit that Idle+Running jobs have not already covered. Idle produces zero rate and still counts as in-flight. When the payload is rate-capped, the tick can raise `N` above the plan if the achieved rate stays below the cell target. When `plan.uncapped` is true, `N` stays `min_jobs_per_cell`: the tick only fills that count back up. It does not edit a running job’s `target_rate`.
 
 `tckestrel loop --once` is a single tick. With no `--once`, the period is `submit.snapshot_interval_s` (override with `--interval`). State is `{filelists_dir}/.tckestrel/loop_state.json`.
 
@@ -192,5 +192,5 @@ Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Compl
 | `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay overshoots if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
 | `recycle_lfn_after_s` | no | `7200` | Cache-TTL policy for reusing LFNs on sidecar `shortfall` (control loop). Submit stamps the full sidecar; jobs sample it at random. |
-| `rate_deadband_frac` | no | `0.05` | Skip raising `N` above the plan when achieved rate is within this fraction of target. Replacing a finished job still happens, so `N` does not drift inside the band. |
+| `rate_deadband_frac` | no | `0.05` | Skip raising `N` above the plan when achieved rate is within this fraction of target. Replacing a finished job still happens, so `N` does not drift inside the band. Does not raise `N` when `plan.uncapped` is true. |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |

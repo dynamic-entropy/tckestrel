@@ -416,6 +416,7 @@ def test_uncapped_flag(tmp_path: Path, fixtures_dir: Path) -> None:
     assert config.plan.max_job_rate_gbps is None
     assert config.plan.min_jobs_per_cell == 250
     assert config.plan.overshoot_percent == 0.0
+    assert config.plan.max_bytes_per_file == 0
 
 
 def test_uncapped_rejects_max_job_rate(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -426,6 +427,28 @@ def test_uncapped_rejects_max_job_rate(tmp_path: Path, fixtures_dir: Path) -> No
     )
     with pytest.raises(ConfigError, match="max_job_rate_gbps"):
         load_config(path)
+
+
+def test_uncapped_rejects_set_max_bytes(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"uncapped": True, "min_jobs_per_cell": 10, "max_bytes_per_file": 32_000_000},
+    )
+    with pytest.raises(ConfigError, match="max_bytes_per_file"):
+        load_config(path)
+
+
+def test_uncapped_zero_max_bytes_reads_whole_file(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    path = dump_controller(
+        tmp_path / "whole.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"uncapped": True, "min_jobs_per_cell": 10, "max_bytes_per_file": 0},
+    )
+    config = load_config(path)
+    assert config.plan.max_bytes_per_file == 0
 
 
 def test_uncapped_rejects_overshoot(tmp_path: Path, fixtures_dir: Path) -> None:

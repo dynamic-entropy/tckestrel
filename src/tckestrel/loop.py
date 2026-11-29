@@ -674,8 +674,11 @@ def _plan_cell(
         reason = "errors"
     else:
         submit_n = job_deficit
+        # Uncapped N is min_jobs_per_cell. A low achieved rate is line rate,
+        # not a gap to fill with more jobs.
         if (
-            submit_n == 0
+            not config.plan.uncapped
+            and submit_n == 0
             and n_kept >= n_target
             and healthy
             and not errors_rising

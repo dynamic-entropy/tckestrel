@@ -420,6 +420,39 @@ def test_undershoot_adds_jobs_inside_ramp(tmp_path: Path) -> None:
     assert action.submit_n == 5
 
 
+def test_uncapped_full_n_does_not_undershoot(tmp_path: Path) -> None:
+    """Uncapped N is fixed. A low achieved rate is not a reason to add jobs."""
+    config = _config(
+        tmp_path,
+        1.0,
+        plan={"uncapped": True, "min_jobs_per_cell": 10},
+        loop={"ramp_jobs_per_tick": 10, "max_idle_jobs_per_cell": 10},
+    )
+    half = _gbps_bps(0.05)
+    jobs = [
+        _job(
+            index,
+            status="Running",
+            chirp_achieved_rate=half,
+            chirp_sessions_ok=8,
+            chirp_sessions_fail=0,
+            chirp_wall_s=400.0,
+            glidein_site=DEST,
+        )
+        for index in range(10)
+    ]
+    action = _tick(
+        config,
+        jobs,
+        LoopState(started_at=NOW),
+        {RUN: LinkRate(10 * half, n_series=10)},
+    )[0]
+    assert action.n_target == 10
+    assert action.credited_gbps == pytest.approx(0.5)
+    assert action.submit_n == 0
+    assert action.reason == "hold"
+
+
 def test_deadband_does_not_add_when_rate_is_close(tmp_path: Path) -> None:
     config = _config(tmp_path, 1.0, plan={"max_job_rate_gbps": 0.1})
     near = _gbps_bps(0.098)

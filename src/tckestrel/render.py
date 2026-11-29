@@ -135,10 +135,9 @@ def build_workload(
 ) -> dict[str, object]:
     if not resolved.endpoint.startswith("root://"):
         raise RenderError(f"endpoint is not root:// : {resolved.endpoint}")
-    if config.plan.uncapped and config.plan.max_bytes_per_file < 1:
+    if config.plan.uncapped and config.plan.max_bytes_per_file != 0:
         raise RenderError(
-            "uncapped target_rate requires plan.max_bytes_per_file >= 1; "
-            "xrdhover rejects max_bytes 0 and auto in capacity mode"
+            "uncapped reads each file to EOF; plan.max_bytes_per_file must be 0"
         )
     rate = format_target_rate(config.plan.uncapped, cell.job_rate_gbps)
     size = format_pattern_max_bytes(config.plan.max_bytes_per_file)

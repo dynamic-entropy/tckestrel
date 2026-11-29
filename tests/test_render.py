@@ -43,7 +43,9 @@ def test_format_target_rate_uncapped() -> None:
 
 def test_render_uncapped_skips_token_bucket(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
-    config = replace(config, plan=replace(config.plan, uncapped=True))
+    config = replace(
+        config, plan=replace(config.plan, uncapped=True, max_bytes_per_file=0)
+    )
     backend = MappingBackend({CERN_LFN: CERN_PFN})
     result = render_cell(
         config,
@@ -58,13 +60,13 @@ def test_render_uncapped_skips_token_bucket(fixtures_dir: Path, tmp_path: Path) 
     assert target["target_rate"] == "uncapped"
     assert target["max_inflight"] == 16
     assert target["pattern"]["read_size"] == "8MB"
-    assert target["pattern"]["max_bytes"] == "32MB"
+    assert target["pattern"]["max_bytes"] == "0"
 
 
-def test_render_uncapped_rejects_zero_max_bytes(fixtures_dir: Path, tmp_path: Path) -> None:
+def test_render_uncapped_rejects_positive_max_bytes(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
     config = replace(
-        config, plan=replace(config.plan, uncapped=True, max_bytes_per_file=0)
+        config, plan=replace(config.plan, uncapped=True, max_bytes_per_file=32_000_000)
     )
     backend = MappingBackend({CERN_LFN: CERN_PFN})
     with pytest.raises(RenderError, match="max_bytes_per_file"):
