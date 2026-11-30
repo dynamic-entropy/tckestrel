@@ -25,8 +25,8 @@ payload:
   required_os: rhel9
 
 submit:
-  pushgateway_url: https://xrdprom.cern.ch:2094
-  snapshot_interval_s: 15
+  chirp_prom_path: /home/grid/rchauhan/alloy/textfile_collector/
+  snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   keep_claim_idle_s: 600
   requirements:
@@ -117,9 +117,8 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `backend` | no | `condor` | Job scheduler. `condor` is HTCondor. `diracx` is reserved and rejected until a `JobBackend` adapter exists. |
-| `pushgateway_url` | no | `""` (disabled) | Pushgateway base URL written into `job.json`. Campaign: `https://xrdprom.cern.ch:2094`. Optional when chirp is used. |
 | `chirp_prom_path` | no | `""` | Alloy textfile directory. When set: `sinks.chirp` in `job.json`, `want_io_proxy`, and `tckestrel metrics` `--out` default `<dir>/tckestrel.prom`. Empty: metrics writes `~/alloy/textfile_collector/tckestrel.prom` (laptop Alloy). Chirp puts and the ClassAd scrape share a directory only when this is the cmscon collector; `tckestrel.prom` is not a chirp put. |
-| `snapshot_interval_s` | no | `15` without chirp; `30` when `chirp_prom_path` is set | How often xrdhover snapshots / pushes (`sinks.snapshot_interval`). Chirp ClassAds and `.prom` puts share this clock with the Pushgateway PUT. |
+| `snapshot_interval_s` | no | `15` without chirp; `30` when `chirp_prom_path` is set | How often xrdhover snapshots (`sinks.snapshot_interval`). Chirp ClassAds and `.prom` puts share this clock. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
@@ -156,7 +155,7 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 
 The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `--pool` and `--schedd` apply only to this adapter (`condor_pool` is `-pool`; `condor_schedd` is `-remote` / `-name`).
 
-A future DIRACX adapter implements the same protocol. It would submit one Dirac job per proc (no `queue N`), set the Dirac site from the matrix dest, and map Dirac statuses onto the set above. It would leave rate and glidein fields empty. Chirp and dest-mismatch checks stay Condor-only until a Dirac rate source exists. Pushgateway scraping does not depend on the scheduler. The client (CLI or `diracx` Python) is not chosen.
+A future DIRACX adapter implements the same protocol. It would submit one Dirac job per proc (no `queue N`), set the Dirac site from the matrix dest, and map Dirac statuses onto the set above. It would leave rate and glidein fields empty. Chirp and dest-mismatch checks stay Condor-only until a Dirac rate source exists. The client (CLI or `diracx` Python) is not chosen.
 
 ## `auth`
 
@@ -177,7 +176,7 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 
 ## `loop`
 
-`tckestrel loop` actuates these. One tick per matrix cell: reconcile Condor, read achieved rate (Pushgateway `src_dst` when `submit.pushgateway_url` is set, otherwise the sum of Running chirp gauges), then submit only the deficit that Idle+Running jobs have not already covered. Idle produces zero rate and still counts as in-flight. When the payload is rate-capped, the tick can raise `N` above the plan if the achieved rate stays below the cell target. When `plan.uncapped` is true, `N` stays `min_jobs_per_cell`: the tick only fills that count back up. It does not edit a running job’s `target_rate`.
+`tckestrel loop` actuates these. One tick per matrix cell: reconcile Condor, sum Running chirp ClassAd gauges, then submit only the deficit that Idle+Running jobs have not already covered. Idle produces zero rate and still counts as in-flight. When the payload is rate-capped, the tick can raise `N` above the plan if the achieved rate stays below the cell target. When `plan.uncapped` is true, `N` stays `min_jobs_per_cell`: the tick only fills that count back up. It does not edit a running job’s `target_rate`.
 
 `tckestrel loop --once` is a single tick. With no `--once`, the period is `submit.snapshot_interval_s` (override with `--interval`). State is `{filelists_dir}/.tckestrel/loop_state.json`.
 

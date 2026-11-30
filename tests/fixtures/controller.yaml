@@ -9,8 +9,7 @@ plan:
   max_bytes_per_file: 32000000
   job_duration_s: 7200
 
-submit:
-  pushgateway_url: http://127.0.0.1:9091
+submit: {}
 
 loop:
   recycle_lfn_after_s: 7200

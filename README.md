@@ -47,7 +47,8 @@ payload:
   required_os: rhel9
 
 submit:
-  pushgateway_url: https://xrdprom.cern.ch:2094
+  chirp_prom_path: /home/grid/rchauhan/alloy/textfile_collector/
+  snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   requirements:
     arch: X86_64
@@ -81,7 +82,7 @@ tckestrel COMMAND -c/--config YAML
 |---|---|---|
 | `--dry-run` | submit | Write files; do not contact the schedd |
 | `--validate` | render, submit | `xrdhover validate job.json` |
-| `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is Pushgateway `replica`, not a Grafana dimension |
+| `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is the chirp series label, not a Grafana dimension |
 | `--out` | metrics | Prometheus textfile path. Default YAML `chirp_prom_path/tckestrel.prom`, else `~/alloy/textfile_collector/tckestrel.prom` |
 | `--interval` | metrics | Seconds between scrapes (default 60) |
 | `--once` | metrics | One scrape and exit |

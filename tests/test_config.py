@@ -100,7 +100,7 @@ def test_flat_keys_are_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
                 "matrix": str(fixtures_dir / "matrix.csv"),
                 "max_job_rate_gbps": 0.2,
                 "min_jobs_per_cell": 2,
-                "pushgateway_url": "http://127.0.0.1:9091",
+                "not_a_section": "flat",
             }
         ),
         encoding="utf-8",

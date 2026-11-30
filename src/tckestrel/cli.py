@@ -18,7 +18,6 @@ from tckestrel.scheduler import JobRecord, open_backend, worker_node
 from tckestrel.config import ConfigError, load_config
 from tckestrel.loop import (
     LoopError,
-    PushgatewayRates,
     format_tick,
     load_state,
     loop_log_path,
@@ -575,11 +574,6 @@ def _cmd_loop(
     condor = open_backend(config, pool=pool, schedd=schedd)
     path = state_path(config)
     site = Path(site_map) if site_map else None
-    rate_source = (
-        PushgatewayRates(config.submit.pushgateway_url)
-        if config.submit.pushgateway_url
-        else None
-    )
     if background:
         try:
             state, pid = inspect_metrics_pid(pid_path)
@@ -635,7 +629,6 @@ def _cmd_loop(
             state,
             now,
             submit_one,
-            rate_source=rate_source,
         )
         save_state(path, state)
         try:
@@ -723,7 +716,7 @@ def build_parser() -> argparse.ArgumentParser:
     job_files.add_argument(
         "--job-id",
         dest="job_id",
-        help="sinks.job_id / Pushgateway replica (single-cell N=1 only; default SOURCE__DEST)",
+        help="sinks.job_id (single-cell N=1 only; default SOURCE__DEST)",
     )
     job_files.add_argument(
         "--validate",

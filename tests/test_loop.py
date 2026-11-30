@@ -1,4 +1,4 @@
-"""Delay-aware tick: fake Condor + fake Prom."""
+"""Delay-aware tick: fake Condor and chirp ClassAds."""
 
 from pathlib import Path
 
@@ -11,13 +11,11 @@ from tckestrel.scheduler import JobRecord
 from tckestrel.config import load_config
 from tckestrel.loop import (
     CellAction,
-    LinkRate,
     LoopState,
     cell_key,
     commit_state,
     encode_loop_metrics,
     plan_tick,
-    rates_from_exposition,
     run_tick,
 )
 from tckestrel.plan import build_plan
@@ -66,9 +64,9 @@ def _job(index: int, **overrides: object) -> JobRecord:
     return JobRecord(**fields)  # type: ignore[arg-type]
 
 
-def _tick(config, jobs, state, scraped, now=NOW):
+def _tick(config, jobs, state, now=NOW):
     cells = build_plan(config)
-    return plan_tick(cells, jobs, config, state, now, scraped)
+    return plan_tick(cells, jobs, config, state, now)
 
 
 def test_encode_loop_metrics_one_cell() -> None:
@@ -137,9 +135,8 @@ def test_cern_ral_five_thousand_idle_holds_for_three_ticks(tmp_path: Path) -> No
 
     jobs = [_job(index) for index in range(5000)]
     state = LoopState(started_at=NOW - 10)
-    scraped = {RUN: LinkRate(achieved_bps=0.0, n_series=0)}
     for tick in range(3):
-        actions = plan_tick(cells, jobs, config, state, NOW + tick, scraped)
+        actions = plan_tick(cells, jobs, config, state, NOW + tick)
         assert len(actions) == 1
         action = actions[0]
         assert action.n_inflight == 5000
@@ -160,7 +157,7 @@ def test_idle_cap_blocks_submit_while_achieved_is_zero(tmp_path: Path) -> None:
         loop={"max_idle_jobs_per_cell": 4, "ramp_jobs_per_tick": 10},
     )
     jobs = [_job(index) for index in range(4)]
-    actions = _tick(config, jobs, LoopState(started_at=NOW), {RUN: LinkRate(0.0, 0)})
+    actions = _tick(config, jobs, LoopState(started_at=NOW))
     action = actions[0]
     assert action.n_target == 10
     assert action.n_idle == 4
@@ -182,12 +179,11 @@ def test_default_dest_cap_stops_a_five_thousand_job_ramp(tmp_path: Path) -> None
         },
     )
     state = LoopState(started_at=NOW)
-    scraped = {RUN: LinkRate(0.0, 0)}
-    first = _tick(config, [], state, scraped)[0]
+    first = _tick(config, [], state)[0]
     assert first.submit_n == 50
     assert first.n_target == 5000
     jobs = [_job(index) for index in range(50)]
-    second = _tick(config, jobs, state, scraped)[0]
+    second = _tick(config, jobs, state)[0]
     assert second.submit_n == 0
     assert second.reason == "job-cap"
 
@@ -222,7 +218,6 @@ def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
         state,
         NOW,
         lambda _source, _dest, index: asked.append(index),
-        scraped={RUN: LinkRate(achieved_bps=9 * slice_bps, n_series=9)},
     )
     assert actions[0].reason == "replenish"
     assert actions[0].submit_n == 1
@@ -242,7 +237,6 @@ def test_exit_one_is_not_replaced(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(3 * slice_bps, 3)},
     )[0]
     assert action.n_target == 4
     assert action.submit_n == 0
@@ -260,7 +254,6 @@ def test_finished_job_is_replenished(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(3 * slice_bps, 3)},
     )[0]
     assert action.submit_n == 1
     assert action.job_indexes == (3,)
@@ -284,7 +277,6 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
         state,
         NOW,
         lambda *_args: pytest.fail("setup must not submit"),
-        scraped={RUN: LinkRate(0.0, 0)},
     )
     assert actions[0].reason == "setup"
     assert actions[0].submit_n == 0
@@ -299,7 +291,6 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
         state,
         NOW + 1,
         lambda *_args: pytest.fail("stopped cell must not submit"),
-        scraped={RUN: LinkRate(0.0, 0)},
     )
     assert again[0].reason == "stopped"
     assert again[0].submit_n == 0
@@ -333,7 +324,6 @@ def test_blackhole_is_removed_and_not_replaced(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(9 * slice_bps, n_series=9)},
     )[0]
     assert action.remove == ("10.0",)
     assert action.submit_n == 0
@@ -354,7 +344,6 @@ def test_young_job_is_not_a_blackhole(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(0.0, 1)},
     )[0]
     assert action.remove == ()
     assert action.submit_n == 0
@@ -383,7 +372,6 @@ def test_dest_mismatch_is_removed_after_grace(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(2 * slice_bps, 2)},
     )[0]
     assert action.remove == ("2.0",)
     assert action.submit_n == 0
@@ -413,7 +401,6 @@ def test_undershoot_adds_jobs_inside_ramp(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(10 * half, n_series=10)},
     )[0]
     assert action.credited_gbps == pytest.approx(0.5)
     assert action.reason == "undershoot"
@@ -445,7 +432,6 @@ def test_uncapped_full_n_does_not_undershoot(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(10 * half, n_series=10)},
     )[0]
     assert action.n_target == 10
     assert action.credited_gbps == pytest.approx(0.5)
@@ -464,7 +450,6 @@ def test_deadband_does_not_add_when_rate_is_close(tmp_path: Path) -> None:
         config,
         jobs,
         LoopState(started_at=NOW),
-        {RUN: LinkRate(10 * near, n_series=10)},
     )[0]
     assert action.submit_n == 0
     assert action.reason == "hold"
@@ -474,16 +459,21 @@ def test_rising_errors_block_replenish_until_they_stop_rising(tmp_path: Path) ->
     config = _config(tmp_path, 1.0, plan={"max_job_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
-        _job(index, status="Running", chirp_achieved_rate=slice_bps, chirp_sessions_ok=2)
+        _job(
+            index,
+            status="Running",
+            chirp_achieved_rate=slice_bps,
+            chirp_sessions_ok=2,
+            chirp_errors_total=4 if index == 0 else 0,
+        )
         for index in range(9)
     ]
     state = LoopState(started_at=NOW)
-    scraped = {RUN: LinkRate(9 * slice_bps, n_series=9, errors=4)}
-    first = _tick(config, jobs, state, scraped)[0]
+    first = _tick(config, jobs, state)[0]
     assert first.submit_n == 0
     assert first.reason == "errors"
     commit_state(state, [first], NOW)
-    second = _tick(config, jobs, state, scraped)[0]
+    second = _tick(config, jobs, state)[0]
     assert second.reason == "replenish"
     assert second.submit_n == 1
 
@@ -503,14 +493,13 @@ def test_shortfall_blocks_recycle_until_ttl(tmp_path: Path) -> None:
         filelists=campaign,
         loop={"recycle_lfn_after_s": 7200, "ramp_jobs_per_tick": 4},
     )
-    early = _tick(config, [], LoopState(started_at=NOW), {RUN: LinkRate(0.0, 0)}, now=NOW + 10)[0]
+    early = _tick(config, [], LoopState(started_at=NOW), now=NOW + 10)[0]
     assert early.reason == "recycle"
     assert early.submit_n == 0
     later = _tick(
         config,
         [],
         LoopState(started_at=NOW),
-        {RUN: LinkRate(0.0, 0)},
         now=NOW + 7200,
     )[0]
     assert later.reason == "replenish"
@@ -531,22 +520,8 @@ def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
         plan={"max_job_rate_gbps": 0.1},
         filelists=campaign,
     )
-    action = _tick(config, [], LoopState(started_at=NOW), {RUN: LinkRate(0.0, 0)})[0]
+    action = _tick(config, [], LoopState(started_at=NOW))[0]
     assert action.reason == "replenish"
     assert action.submit_n == 1
 
 
-def test_prom_ignores_stale_series() -> None:
-    body = "\n".join(
-        [
-            'xrdhover_achieved_rate_bytes{src_dst="T2_CH_CERN__T1_UK_RAL",job_id="live"} 12500000',
-            'xrdhover_push_time_seconds{src_dst="T2_CH_CERN__T1_UK_RAL",job_id="live"} 1000',
-            'xrdhover_errors_total{src_dst="T2_CH_CERN__T1_UK_RAL",job_id="live"} 2',
-            'xrdhover_achieved_rate_bytes{src_dst="T2_CH_CERN__T1_UK_RAL",job_id="stale"} 999',
-            'xrdhover_push_time_seconds{src_dst="T2_CH_CERN__T1_UK_RAL",job_id="stale"} 100',
-        ]
-    )
-    rates = rates_from_exposition(body, now=1000, freshness_s=120)
-    assert rates[RUN].n_series == 1
-    assert rates[RUN].achieved_bps == pytest.approx(12_500_000)
-    assert rates[RUN].errors == 2

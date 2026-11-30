@@ -77,7 +77,6 @@ class RequirementsConfig:
 
 @dataclass(frozen=True)
 class SubmitConfig:
-    pushgateway_url: str = ""
     snapshot_interval_s: int = DEFAULT_SNAPSHOT_INTERVAL_S
     backend: str = "condor"
     condor_pool: str | None = None
@@ -285,7 +284,7 @@ def _require_int(
 
 
 def _snapshot_interval_s(submit: dict, chirp_prom_path: str) -> int:
-    """Pushgateway-only defaults to 15s. Chirp ClassAd + put defaults to 30s."""
+    """Local results default to 15s. Chirp ClassAd + put defaults to 30s."""
     raw = _opt(submit, "snapshot_interval_s")
     if raw is None:
         raw = (
@@ -361,7 +360,6 @@ PAYLOAD_KEYS = frozenset(
 )
 SUBMIT_KEYS = frozenset(
     {
-        "pushgateway_url",
         "snapshot_interval_s",
         "backend",
         "condor_pool",
@@ -637,7 +635,6 @@ def load_config(path: str | Path) -> Config:
             xrd_loglevel=_optional_xrd_loglevel(_opt(payload, "xrd_loglevel")),
         ),
         submit=SubmitConfig(
-            pushgateway_url=str(_opt(submit, "pushgateway_url", "") or ""),
             snapshot_interval_s=_snapshot_interval_s(submit, chirp_prom_path),
             backend=_require_backend(_opt(submit, "backend", "condor")),
             condor_pool=_optional_host(_opt(submit, "condor_pool")),

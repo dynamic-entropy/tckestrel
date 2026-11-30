@@ -40,7 +40,6 @@ def dump_controller(
         "matrix": str(matrix),
         "plan": _plan_body(plan),
         "submit": {
-            "pushgateway_url": "http://127.0.0.1:9091",
             **(submit or {}),
         },
     }

@@ -6,5 +6,4 @@ plan:
   min_jobs_per_cell: 1
   read_size_bytes: 8000000
 
-submit:
-  pushgateway_url: http://127.0.0.1:9091
+submit: {}

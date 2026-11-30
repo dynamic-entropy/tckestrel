@@ -13,22 +13,17 @@ from __future__ import annotations
 
 import json
 import math
-import re
-import time
-import urllib.error
-import urllib.request
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
 
 from tckestrel.config import Config
 from tckestrel.scheduler import JobRecord, SchedulerError
 from tckestrel.plan import PlannedCell
 from tckestrel.render import run_id_for
 
-# Requested Gbps → bytes/s. Chirp and Pushgateway gauges are bytes/s.
+# Requested Gbps → bytes/s. Chirp gauges are bytes/s.
 _BPS_PER_GBPS = 1e9 / 8.0
 _NEAR_ZERO = 0.05
 _SETUP_EXIT = frozenset({2, 127})
@@ -37,19 +32,9 @@ _INFLIGHT = frozenset({"Idle", "Running", "Transferring"})
 _SETUP_WALL_S = 90.0
 _SETUP_TOKENS = ("libXrdCl", "GLIBC_", "GLIBCXX_", "libssl")
 
-_SAMPLE_RE = re.compile(
-    r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
-)
-_LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:\\.|[^"\\])*)"')
-
 
 class LoopError(RuntimeError):
     """Control tick could not be applied."""
-
-
-class RateSource(Protocol):
-    def scrape(self) -> dict[str, LinkRate]:
-        """Fresh achieved bytes/s keyed by Prom ``src_dst`` (``run_id``)."""
 
 
 @dataclass(frozen=True)
@@ -356,92 +341,6 @@ def format_tick(actions: list[CellAction]) -> str:
     return "\n".join(lines)
 
 
-class PushgatewayRates:
-    """HTTPS GET of the Pushgateway ``/metrics`` text. No SSH to xrdprom."""
-
-    def __init__(
-        self,
-        base_url: str,
-        *,
-        now: Callable[[], float] = time.time,
-        freshness_s: float = 120.0,
-        fetch: Callable[[str], str] | None = None,
-        timeout_s: float = 10.0,
-    ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.now = now
-        self.freshness_s = freshness_s
-        self.fetch = fetch
-        self.timeout_s = timeout_s
-
-    def scrape(self) -> dict[str, LinkRate]:
-        if not self.base_url:
-            raise LoopError("submit.pushgateway_url is empty")
-        body = self._fetch(self.base_url + "/metrics")
-        return rates_from_exposition(body, now=self.now(), freshness_s=self.freshness_s)
-
-    def _fetch(self, url: str) -> str:
-        if self.fetch is not None:
-            return self.fetch(url)
-        try:
-            with urllib.request.urlopen(url, timeout=self.timeout_s) as resp:
-                return resp.read().decode("utf-8", errors="replace")
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise LoopError(f"pushgateway scrape failed: {exc}") from exc
-
-
-def rates_from_exposition(
-    body: str, *, now: float, freshness_s: float
-) -> dict[str, LinkRate]:
-    """Sum fresh ``xrdhover_achieved_rate_bytes`` by ``src_dst``."""
-    achieved: dict[tuple[str, str], float] = {}
-    push_time: dict[tuple[str, str], float] = {}
-    errors: dict[tuple[str, str], float] = {}
-    for line in body.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        match = _SAMPLE_RE.match(stripped)
-        if match is None:
-            continue
-        name, label_text, value_text = match.group(1), match.group(2) or "", match.group(3)
-        labels = _parse_labels(label_text)
-        src = labels.get("src_dst")
-        if not src:
-            continue
-        series = labels.get("job_id") or labels.get("replica") or ""
-        key = (src, series)
-        try:
-            value = float(value_text)
-        except ValueError:
-            continue
-        if name == "xrdhover_achieved_rate_bytes":
-            achieved[key] = value
-        elif name in ("xrdhover_push_time_seconds", "push_time_seconds"):
-            push_time[key] = value
-        elif name == "xrdhover_errors_total":
-            errors[key] = value
-
-    sums: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
-    for key, bps in achieved.items():
-        stamped = push_time.get(key)
-        if stamped is not None and now - stamped > freshness_s:
-            continue
-        bucket = sums[key[0]]
-        bucket[0] += bps
-        bucket[1] += 1.0
-        bucket[2] += errors.get(key, 0.0)
-    return {
-        src: LinkRate(
-            achieved_bps=bucket[0],
-            n_series=int(bucket[1]),
-            errors=int(bucket[2]),
-            fresh=True,
-        )
-        for src, bucket in sums.items()
-    }
-
-
 def chirp_rate(jobs: list[JobRecord]) -> LinkRate | None:
     """Sum Running chirp gauges. ``None`` when no Running job has reported."""
     reported = [
@@ -465,7 +364,6 @@ def plan_tick(
     config: Config,
     state: LoopState,
     now: float,
-    scraped: dict[str, LinkRate] | None,
 ) -> list[CellAction]:
     """Decide submits and removes. Does not touch Condor."""
     by_cell: dict[tuple[str, str], list[JobRecord]] = defaultdict(list)
@@ -496,7 +394,7 @@ def plan_tick(
             config,
             state,
             now,
-            _cell_rate(cell, cell_jobs, scraped),
+            chirp_rate(cell_jobs),
             idle_dest[cell.dest],
             inflight_dest[cell.dest],
             global_inflight,
@@ -518,18 +416,10 @@ def run_tick(
     state: LoopState,
     now: float,
     submit_one: Callable[[str, str, int], None],
-    scraped: dict[str, LinkRate] | None = None,
-    *,
-    rate_source: RateSource | None = None,
 ) -> list[CellAction]:
     """Reconcile, decide, remove faults, submit the deficit."""
     jobs = _reconcile(condor, config.campaign_id)
-    if scraped is None and rate_source is not None:
-        try:
-            scraped = rate_source.scrape()
-        except LoopError:
-            scraped = None
-    actions = plan_tick(cells, jobs, config, state, now, scraped)
+    actions = plan_tick(cells, jobs, config, state, now)
     _apply(condor, actions, state, now, submit_one)
     return actions
 
@@ -769,22 +659,6 @@ def _next_index(state: LoopState, jobs: list[JobRecord], key: str) -> int:
     return observed
 
 
-def _cell_rate(
-    cell: PlannedCell,
-    jobs: list[JobRecord],
-    scraped: dict[str, LinkRate] | None,
-) -> LinkRate | None:
-    run_id = run_id_for(cell.source, cell.dest)
-    if scraped is not None:
-        sample = scraped.get(run_id)
-        if sample is not None and sample.fresh:
-            return sample
-        if sample is None:
-            return LinkRate(achieved_bps=0.0, n_series=0, fresh=True)
-        return None
-    return chirp_rate(jobs)
-
-
 def _is_setup(job: JobRecord) -> bool:
     if job.exit_code in _SETUP_EXIT:
         return True
@@ -895,9 +769,3 @@ def _float_list(raw: object) -> list[float]:
             continue
     return out
 
-
-def _parse_labels(text: str) -> dict[str, str]:
-    labels: dict[str, str] = {}
-    for match in _LABEL_RE.finditer(text):
-        labels[match.group(1)] = match.group(2).replace('\\"', '"').replace("\\\\", "\\")
-    return labels

@@ -155,7 +155,7 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     assert target["pattern"]["max_bytes"] == "32MB"
     assert target["pattern"]["max_bytes"] != "auto"
     assert result.workload["sinks"]["job_id"] == "render.0"
-    assert result.workload["sinks"]["pushgateway"]["url"] == "http://127.0.0.1:9091"
+    assert "pushgateway" not in result.workload["sinks"]
     assert result.workload["sinks"]["snapshot_interval"] == "15s"
     assert result.job_json.is_file()
     assert result.files_txt.read_text(encoding="utf-8") == (

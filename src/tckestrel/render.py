@@ -86,10 +86,9 @@ def link_id(source: str, dest: str) -> str:
 
 
 def run_id_for(source: str, dest: str) -> str:
-    """Prom src_dst / Pushgateway grouping. Shared by all N jobs on this cell.
+    """Prom ``src_dst``. Shared by all N jobs on this cell.
 
-    Uniqueness is sinks.job_id → Pushgateway ``replica`` (not a Grafana
-    dimension). See xrdhover include/xrdhover/push_group.hh.
+    Uniqueness is ``sinks.job_id``, a chirp label, not a Grafana dimension.
     """
     return link_id(source, dest)
 
@@ -176,11 +175,6 @@ def build_workload(
             "snapshot_interval": format_duration(config.submit.snapshot_interval_s),
             "job_id": job_id,
             "write_results": True,
-            "pushgateway": {
-                "url": config.submit.pushgateway_url,
-                "job": "xrdhover",
-                "keep": False,
-            },
             **(
                 {
                     "chirp": {
