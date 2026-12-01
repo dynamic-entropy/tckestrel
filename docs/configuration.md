@@ -25,7 +25,7 @@ payload:
   required_os: rhel9
 
 submit:
-  chirp_prom_path: /home/grid/rchauhan/alloy/textfile_collector/
+  chirp_prom_path: /home/grid/rchauhan/prom/
   snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   keep_claim_idle_s: 600
