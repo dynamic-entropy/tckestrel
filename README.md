@@ -47,7 +47,7 @@ payload:
   required_os: rhel9
 
 submit:
-  chirp_prom_path: /home/grid/rchauhan/prom/
+  chirp_prom_path: <textfile directory>/
   snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   requirements:
@@ -83,7 +83,7 @@ tckestrel COMMAND -c/--config YAML
 | `--dry-run` | submit | Write files; do not contact the schedd |
 | `--validate` | render, submit | `xrdhover validate job.json` |
 | `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is the chirp series label, not a Grafana dimension |
-| `--out` | metrics | Prometheus textfile path. Default YAML `chirp_prom_path/tckestrel.prom`, else `~/alloy/textfile_collector/tckestrel.prom` |
+| `--out` | metrics | Prometheus textfile path. Default YAML `chirp_prom_path/tckestrel.prom` on the schedd |
 | `--interval` | metrics | Seconds between scrapes (default 60) |
 | `--once` | metrics | One scrape and exit |
 | `--background` | metrics | Fork, detach the tty, print `pid` / `log` / `pidfile`; child writes `<out>.log` until the queue is empty |
@@ -104,13 +104,13 @@ uv run tckestrel payload --config examples/controller.yaml
 uv run tckestrel submit --config examples/controller.yaml --dry-run
 uv run tckestrel submit --config examples/controller.yaml
 uv run tckestrel jobs --config examples/controller.yaml
-uv run tckestrel metrics --config examples/controller.yaml --background --out ~/alloy/textfile_collector/tckestrel.prom
-uv run tckestrel metrics --config examples/controller.yaml --status --out ~/alloy/textfile_collector/tckestrel.prom
-uv run tckestrel metrics --config examples/controller.yaml --stop --out ~/alloy/textfile_collector/tckestrel.prom
+uv run tckestrel metrics --config examples/controller.yaml --background
+uv run tckestrel metrics --config examples/controller.yaml --status
+uv run tckestrel metrics --config examples/controller.yaml --stop
 uv run tckestrel rm --config examples/controller.yaml
 ```
 
-Laptop Grafana path: run Alloy on this machine ([alloy/README.md](alloy/README.md)) so it scrapes `~/alloy/textfile_collector/`. cmscon Alloy is still for chirp files from WNs.
+`tckestrel metrics` and `tckestrel loop` write the textfile directory when they run on the schedd. node_exporter on that host serves it. [docs/monitoring.md](docs/monitoring.md).
 
 `submit` always needs `X509_USER_PROXY` to be a file (xrdhover storage reads). Condor IDTOKENS are a separate process env (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`) and do not replace that proxy. `export X509_USER_PROXY=$(voms-proxy-info --path)` before submit.
 

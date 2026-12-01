@@ -1,19 +1,21 @@
 # Grafana dashboards
 
-Importable JSON for ops Grafana (xrdmon). The observability stack is not
-shipped here.
+Importable JSON. The Prometheus that scrapes the schedd `:9100` is the
+datasource. How the files get onto that port: [../docs/monitoring.md](../docs/monitoring.md).
 
 | File | Story |
 | --- | --- |
-| [`tckestrel-dc27.json`](tckestrel-dc27.json) | Condor ClassAds (`tckestrel_*`; Alloy `job` is `integrations/unix`): job status, dest mismatch, worker nodes and jobs per node, slot CPU/memory/disk vs one request line, holds. Control-loop tick (`tckestrel_loop_*`) from `tckestrel_loop.prom`. |
+| [`tckestrel-dc27.json`](tckestrel-dc27.json) | Condor inventory (`tckestrel_*`): job status, dest mismatch, worker nodes and jobs per node, slot CPU/memory/disk vs one request line, holds. Control-loop tick (`tckestrel_loop_*`) from `tckestrel_loop_<campaign_id>.prom`. |
 
-Producer: `tckestrel metrics -c examples/controller.yaml` writes `tckestrel.prom`
-every `--interval` until the campaign queue is empty (`--background` forks). On
-this laptop pass `--out ~/alloy/textfile_collector/tckestrel.prom` (YAML
-`chirp_prom_path` is the cmscon dir). See [alloy/README.md](../alloy/README.md).
-On cmscon the default is `submit.chirp_prom_path`.
-Do not run metrics on both hosts for the same campaign. Alloy scrapes the
-directory; no relabel. Series keep `job="integrations/unix"`.
+Producer: `tckestrel metrics -c examples/controller.yaml` on the schedd writes
+`<textfile directory>/tckestrel.prom` every `--interval` until the
+campaign queue is empty (`--background` forks). The loop writes
+`tckestrel_loop_<campaign_id>.prom` beside it. Run only one metrics process
+for that file.
 
-Import: Grafana → **Dashboards → New → Import** → upload the JSON → pick the
-Prometheus datasource that receives Alloy `remote_write`.
+The JSON still defaults the `job` variable to `integrations/unix`.
+node_exporter does not add that label. Set `job` to the Prometheus job that
+scrapes the schedd `:9100`.
+
+Import: Grafana → **Dashboards → New → Import** → upload the JSON → pick
+that Prometheus datasource.
