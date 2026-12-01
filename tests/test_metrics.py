@@ -5,13 +5,10 @@ from pathlib import Path
 from tckestrel.scheduler import JobRecord
 from tckestrel.metrics import (
     MIB,
-    campaign_active,
-    default_metrics_path,
     encode_metrics,
     inspect_metrics_pid,
     metrics_log_path,
     metrics_pid_path,
-    run_metrics_watch,
     stop_metrics_daemon,
     write_metrics_file,
     write_metrics_pid,
@@ -142,16 +139,16 @@ def test_encode_holds_by_reason() -> None:
 
 
 def test_write_metrics_file_atomic(tmp_path: Path) -> None:
-    dest = tmp_path / "alloy" / "tckestrel.prom"
+    dest = tmp_path / "prom" / "tckestrel.prom"
     write_metrics_file(dest, "tckestrel_cpus_requested{campaign_id=\"c\"} 1\n")
     assert dest.read_text(encoding="utf-8").startswith("tckestrel_cpus_requested")
     assert not dest.with_name("tckestrel.prom.tmp").exists()
 
 
 def test_metrics_log_path() -> None:
-    dest = Path("/tmp/alloy/tckestrel.prom")
-    assert metrics_log_path(dest) == Path("/tmp/alloy/tckestrel.prom.log")
-    assert metrics_pid_path(dest) == Path("/tmp/alloy/tckestrel.prom.pid")
+    dest = Path("/tmp/prom/tckestrel.prom")
+    assert metrics_log_path(dest) == Path("/tmp/prom/tckestrel.prom.log")
+    assert metrics_pid_path(dest) == Path("/tmp/prom/tckestrel.prom.pid")
 
 
 def test_inspect_pid_stopped_running_stale(tmp_path: Path) -> None:
@@ -215,79 +212,3 @@ def test_stop_metrics_daemon_already_stopped(tmp_path: Path) -> None:
     write_metrics_pid(pid_path, 2_000_000_000)
     assert stop_metrics_daemon(pid_path) is None
     assert not pid_path.exists()
-
-
-def test_default_metrics_path() -> None:
-    assert default_metrics_path("") == (
-        Path.home() / "alloy" / "textfile_collector" / "tckestrel.prom"
-    )
-    assert default_metrics_path("/home/grid/rchauhan/alloy/textfile_collector/") == Path(
-        "/home/grid/rchauhan/alloy/textfile_collector/tckestrel.prom"
-    )
-
-
-def test_campaign_active() -> None:
-    assert campaign_active([_job()])
-    assert campaign_active([_job(status="Held")])
-    assert campaign_active([_job(status="Running")])
-    assert not campaign_active([])
-    assert not campaign_active([_job(status="Completed")])
-    assert not campaign_active([_job(status="Removed")])
-    assert campaign_active([_job(status="Completed"), _job(status="Idle")])
-
-
-def test_watch_once_writes_and_returns(tmp_path: Path) -> None:
-    dest = tmp_path / "tckestrel.prom"
-    sleeps: list[float] = []
-    result = run_metrics_watch(
-        lambda: [_job()],
-        dest,
-        "camp",
-        once=True,
-        sleep=sleeps.append,
-    )
-    assert result == "once"
-    assert sleeps == []
-    assert "status=\"Idle\"" in dest.read_text(encoding="utf-8")
-
-
-def test_watch_exits_when_queue_empties(tmp_path: Path) -> None:
-    dest = tmp_path / "tckestrel.prom"
-    waves = [[_job()], []]
-    sleeps: list[float] = []
-    result = run_metrics_watch(
-        lambda: waves.pop(0),
-        dest,
-        "camp",
-        interval_s=5,
-        sleep=sleeps.append,
-    )
-    assert result == "done"
-    assert sleeps == [5]
-    assert waves == []
-
-
-def test_watch_waits_for_first_submit(tmp_path: Path) -> None:
-    dest = tmp_path / "tckestrel.prom"
-    waves: list[list] = [[], [_job()], []]
-    sleeps: list[float] = []
-    result = run_metrics_watch(
-        lambda: waves.pop(0),
-        dest,
-        "camp",
-        interval_s=5,
-        sleep=sleeps.append,
-    )
-    assert result == "done"
-    assert sleeps == [5, 5]
-
-
-def test_watch_exits_when_only_completed_remain(tmp_path: Path) -> None:
-    dest = tmp_path / "tckestrel.prom"
-    result = run_metrics_watch(
-        lambda: [_job(status="Completed")],
-        dest,
-        "camp",
-        sleep=lambda _: None,
-    )
-    assert result == "done"

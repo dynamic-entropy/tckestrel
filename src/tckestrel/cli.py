@@ -23,7 +23,7 @@ from tckestrel.loop import (
     loop_log_path,
     loop_pid_path,
     run_tick,
-    write_loop_metrics,
+    write_tick_metrics,
     save_state,
     state_path,
 )
@@ -52,14 +52,11 @@ from tckestrel.resolve import (
 )
 from tckestrel.submit import SubmitError, SubmittedJob, submit_plan
 from tckestrel.metrics import (
-    DEFAULT_INTERVAL_S,
     MetricsError,
-    default_metrics_path,
     detach_metrics_process,
     inspect_metrics_pid,
     metrics_log_path,
     metrics_pid_path,
-    run_metrics_watch,
     stop_metrics_daemon,
     write_metrics_pid,
 )
@@ -459,72 +456,6 @@ def _cmd_metrics_status(pid_path: Path, log_path: Path) -> int:
     return 1
 
 
-def _cmd_metrics(
-    config_path: str,
-    pool: str | None,
-    schedd: str | None,
-    out: str | None,
-    interval_s: float,
-    once: bool,
-    background: bool,
-    status: bool = False,
-    stop: bool = False,
-) -> int:
-    try:
-        conflict = _metrics_flag_conflict(once, background, status, stop)
-        if conflict:
-            raise MetricsError(conflict)
-        config = load_config(config_path)
-        dest = Path(out) if out else default_metrics_path(config.submit.chirp_prom_path)
-        pid_path = metrics_pid_path(dest)
-        log_path = metrics_log_path(dest)
-        if status:
-            return _cmd_metrics_status(pid_path, log_path)
-        if stop:
-            stopped = stop_metrics_daemon(pid_path)
-            if stopped is None:
-                print("stopped")
-            else:
-                print(f"stopped  pid {stopped}")
-            return 0
-        if background:
-            state, pid = inspect_metrics_pid(pid_path)
-            if state == "running":
-                raise MetricsError(f"already running pid {pid}")
-            if state == "stale":
-                pid_path.unlink(missing_ok=True)
-            child = detach_metrics_process(log_path, pid_path)
-            if child is not None:
-                write_metrics_pid(pid_path, child)
-                print(f"pid {child}")
-                print(f"log {log_path}")
-                print(f"pidfile {pid_path}")
-                return 0
-        client = open_backend(config, pool=pool, schedd=schedd)
-        campaign = config.campaign_id
-
-        def query() -> list[JobRecord]:
-            return client.query(campaign)
-
-        def on_write(n: int) -> None:
-            print(f"wrote {dest}  jobs {n}", flush=True)
-
-        result = run_metrics_watch(
-            query,
-            dest,
-            campaign,
-            interval_s=interval_s,
-            once=once,
-            on_write=on_write,
-        )
-    except (ConfigError, CondorError, MetricsError, OSError) as exc:
-        print(f"tckestrel metrics: {exc}", file=sys.stderr)
-        return 1
-    if result == "done":
-        print(f"done {campaign}")
-    return 0
-
-
 def _cmd_loop(
     config_path: str,
     site_map: str | None,
@@ -622,7 +553,7 @@ def _cmd_loop(
     def one_tick() -> None:
         now = time.time()
         state = load_state(path, now)
-        actions = run_tick(
+        tick = run_tick(
             config,
             cells,
             condor,
@@ -630,13 +561,17 @@ def _cmd_loop(
             now,
             submit_one,
         )
+        actions = tick.actions
         save_state(path, state)
         try:
-            metrics_path = write_loop_metrics(config, actions, state, now)
+            inventory, decision = write_tick_metrics(
+                config, tick.live_jobs, actions, state, now
+            )
         except OSError as exc:
             print(f"tckestrel loop: metrics: {exc}", flush=True)
         else:
-            print(f"metrics {metrics_path}", flush=True)
+            print(f"metrics {inventory}", flush=True)
+            print(f"metrics {decision}", flush=True)
         print(format_tick(actions), flush=True)
 
     try:
@@ -684,7 +619,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="tckestrel",
         description="Fleet controller for xrdhover WAN-hold jobs on HTCondor.",
         epilog=(
-            "Workflow: plan → payload → resolve → render → submit → loop / jobs / metrics / rm. "
+            "Workflow: plan → payload → resolve → render → submit → loop / jobs / rm. "
             "submit already resolves and renders; resolve/render are preflight. "
             "loop keeps N in flight per cell. The matrix selects cells. "
             "YAML holds pool/schedd/site_map."
@@ -771,49 +706,6 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[config, condor],
         help="query campaign jobs on the schedd",
     )
-    metrics = sub.add_parser(
-        "metrics",
-        parents=[config, condor],
-        help="write campaign ClassAds as Prometheus text until the queue is empty",
-    )
-    metrics.add_argument(
-        "--out",
-        dest="metrics_out",
-        help=(
-            "tckestrel.prom path; default submit.chirp_prom_path/tckestrel.prom "
-            "or ~/alloy/textfile_collector/tckestrel.prom"
-        ),
-    )
-    metrics.add_argument(
-        "--interval",
-        dest="metrics_interval",
-        type=float,
-        default=DEFAULT_INTERVAL_S,
-        metavar="SEC",
-        help=f"seconds between scrapes (default {int(DEFAULT_INTERVAL_S)})",
-    )
-    metrics.add_argument(
-        "--once",
-        action="store_true",
-        help="write one scrape and exit (do not wait for the campaign to finish)",
-    )
-    metrics.add_argument(
-        "--background",
-        action="store_true",
-        help="fork, detach the tty, and return; writes go to <out>.log and <out>.pid",
-    )
-    metrics.add_argument(
-        "--status",
-        dest="metrics_status",
-        action="store_true",
-        help="print whether the --background daemon is running (exit 0) or stopped (exit 1)",
-    )
-    metrics.add_argument(
-        "--stop",
-        dest="metrics_stop",
-        action="store_true",
-        help="SIGTERM the --background daemon recorded in <out>.pid",
-    )
     sub.add_parser(
         "rm",
         parents=[config, condor],
@@ -887,18 +779,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config, args.pool, args.schedd)
-    if args.command == "metrics":
-        return _cmd_metrics(
-            args.config,
-            args.pool,
-            args.schedd,
-            args.metrics_out,
-            args.metrics_interval,
-            args.once,
-            args.background,
-            args.metrics_status,
-            args.metrics_stop,
-        )
     if args.command == "rm":
         return _cmd_rm(args.config, args.pool, args.schedd)
     if args.command == "loop":

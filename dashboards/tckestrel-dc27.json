@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "tckestrel campaign ClassAds from the schedd (job status, dest match, worker nodes, slot CPU/memory/disk vs request). Series are tckestrel_*. Alloy textfile scrape stamps job=integrations/unix; pick it in the job dropdown. Not xrdhover payload panels.",
+  "description": "tckestrel campaign ClassAds from the schedd (job status, dest match, worker nodes, slot CPU/memory/disk vs request). Series are tckestrel_*. CMS monitoring stamps job=si on the vocms059 scrape. Not xrdhover payload panels.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -591,8 +591,8 @@
         "allValue": ".*",
         "current": {
           "selected": true,
-          "text": "integrations/unix",
-          "value": "integrations/unix"
+          "text": "si",
+          "value": "si"
         },
         "datasource": { "type": "prometheus", "uid": "${datasource}" },
         "definition": "label_values(tckestrel_jobs, job)",

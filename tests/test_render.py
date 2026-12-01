@@ -156,7 +156,9 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     assert target["pattern"]["max_bytes"] != "auto"
     assert result.workload["sinks"]["job_id"] == "render.0"
     assert "pushgateway" not in result.workload["sinks"]
-    assert result.workload["sinks"]["snapshot_interval"] == "15s"
+    assert result.workload["sinks"]["snapshot_interval"] == "30s"
+    assert result.workload["sinks"]["chirp"]["prom_path"] == "/home/grid/rchauhan/prom/"
+    assert result.workload["sinks"]["chirp"]["classads"] is True
     assert result.job_json.is_file()
     assert result.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/cern-fnal.root\n"
@@ -233,7 +235,7 @@ def test_render_includes_chirp_when_prom_path_set(
         config,
         submit=replace(
             config.submit,
-            chirp_prom_path="/var/lib/node_exporter/textfile_collector/",
+            prom_path="/var/lib/node_exporter/textfile_collector/",
         ),
     )
     backend = MappingBackend({CERN_LFN: CERN_PFN})
@@ -251,18 +253,17 @@ def test_render_includes_chirp_when_prom_path_set(
     assert chirp["prom_path"] == "/var/lib/node_exporter/textfile_collector/"
 
 
-def test_render_omits_chirp_when_prom_path_empty(
-    fixtures_dir: Path, tmp_path: Path
-) -> None:
+def test_render_always_includes_chirp(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
     backend = MappingBackend({CERN_LFN: CERN_PFN})
     result = render_cell(
         config,
         "T2_CH_CERN",
         "T1_US_FNAL",
-        job_id="nochirp.0",
+        job_id="chirp.1",
         out_dir=tmp_path / "job",
         backend=backend,
         cache=PrefixCache(tmp_path / "cache.json"),
     )
-    assert "chirp" not in result.workload["sinks"]
+    assert result.workload["sinks"]["chirp"]["classads"] is True
+    assert result.workload["sinks"]["chirp"]["prom_path"] == "/home/grid/rchauhan/prom/"

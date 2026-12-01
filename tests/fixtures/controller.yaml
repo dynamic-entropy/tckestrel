@@ -9,7 +9,8 @@ plan:
   max_bytes_per_file: 32000000
   job_duration_s: 7200
 
-submit: {}
+submit:
+  prom_path: /home/grid/rchauhan/prom/
 
 loop:
   recycle_lfn_after_s: 7200

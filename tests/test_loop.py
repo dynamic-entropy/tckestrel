@@ -17,6 +17,7 @@ from tckestrel.loop import (
     encode_loop_metrics,
     plan_tick,
     run_tick,
+    write_tick_metrics,
 )
 from tckestrel.plan import build_plan
 
@@ -36,6 +37,7 @@ def _config(
     *,
     plan: dict | None = None,
     loop: dict | None = None,
+    submit: dict | None = None,
     filelists: Path | None = None,
 ):
     matrix = tmp_path / "matrix.csv"
@@ -46,6 +48,7 @@ def _config(
         filelists_dir=filelists,
         plan=plan,
         loop=loop,
+        submit=submit,
     )
     return load_config(path)
 
@@ -67,6 +70,45 @@ def _job(index: int, **overrides: object) -> JobRecord:
 def _tick(config, jobs, state, now=NOW):
     cells = build_plan(config)
     return plan_tick(cells, jobs, config, state, now)
+
+
+def test_tick_metrics_use_the_live_queue_only(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    config = _config(tmp_path, 0.1, submit={"prom_path": str(prom)})
+    live = _job(0, status="Running", glidein_site=DEST)
+    done = _job(1, status="Completed", exit_code=0)
+
+    class SplitCondor:
+        def query(self, campaign_id: str, source: str | None = None, dest: str | None = None):
+            return [live]
+
+        def history(
+            self,
+            campaign_id: str,
+            source: str | None = None,
+            dest: str | None = None,
+            limit: int = 200,
+        ):
+            return [done]
+
+    state = LoopState(started_at=NOW)
+    tick = run_tick(
+        config,
+        build_plan(config),
+        SplitCondor(),
+        state,
+        NOW,
+        lambda *_args: None,
+    )
+    assert [job.id for job in tick.live_jobs] == [live.id]
+    inventory, decision = write_tick_metrics(
+        config, tick.live_jobs, tick.actions, state, NOW
+    )
+    text = inventory.read_text(encoding="utf-8")
+    assert 'status="Running"' in text
+    assert 'status="Completed"' not in text
+    assert decision.name == "tckestrel_loop_x.prom"
+    assert decision.is_file()
 
 
 def test_encode_loop_metrics_one_cell() -> None:
@@ -218,7 +260,7 @@ def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
         state,
         NOW,
         lambda _source, _dest, index: asked.append(index),
-    )
+    ).actions
     assert actions[0].reason == "replenish"
     assert actions[0].submit_n == 1
     assert asked == [9]
@@ -277,7 +319,7 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
         state,
         NOW,
         lambda *_args: pytest.fail("setup must not submit"),
-    )
+    ).actions
     assert actions[0].reason == "setup"
     assert actions[0].submit_n == 0
     assert actions[0].remove == ("2.0", "3.0")
@@ -291,7 +333,7 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
         state,
         NOW + 1,
         lambda *_args: pytest.fail("stopped cell must not submit"),
-    )
+    ).actions
     assert again[0].reason == "stopped"
     assert again[0].submit_n == 0
 

@@ -25,7 +25,7 @@ payload:
   required_os: rhel9
 
 submit:
-  chirp_prom_path: <textfile directory>/
+  prom_path: <textfile directory>/
   snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   keep_claim_idle_s: 600
@@ -117,8 +117,8 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `backend` | no | `condor` | Job scheduler. `condor` is HTCondor. `diracx` is reserved and rejected until a `JobBackend` adapter exists. |
-| `chirp_prom_path` | no | `""` | node_exporter textfile directory on the schedd. When set: `sinks.chirp` in `job.json`, `want_io_proxy`, and `tckestrel metrics` `--out` default `<dir>/tckestrel.prom`. Empty: metrics writes `~/alloy/textfile_collector/tckestrel.prom` on the host that launched the command. That fallback is not scraped. Chirp puts land on the schedd; `tckestrel.prom` is written by the local process. [monitoring.md](monitoring.md). |
-| `snapshot_interval_s` | no | `15` without chirp; `30` when `chirp_prom_path` is set | How often xrdhover snapshots (`sinks.snapshot_interval`). Chirp ClassAds and `.prom` puts share this clock. |
+| `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `sinks.chirp.prom_path`. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
+| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`sinks.snapshot_interval`). Chirp ClassAds, `.prom` puts, and the loop's own `.prom` files share this clock. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |

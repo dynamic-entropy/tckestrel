@@ -1,4 +1,4 @@
-"""Encode job records as Prometheus text for Alloy."""
+"""Encode job records as Prometheus text for the schedd textfile collector."""
 
 from __future__ import annotations
 
@@ -19,18 +19,6 @@ class MetricsError(RuntimeError):
 
 MIB = 1024 * 1024
 KIB = 1024
-METRICS_FILENAME = "tckestrel.prom"
-DEFAULT_INTERVAL_S = 60.0
-TERMINAL_STATUSES = frozenset({"Completed", "Removed"})
-
-
-def default_metrics_path(chirp_prom_path: str) -> Path:
-    """Alloy textfile dir: YAML ``submit.chirp_prom_path``, else ``~/alloy/textfile_collector``."""
-    if chirp_prom_path:
-        return Path(chirp_prom_path).expanduser() / METRICS_FILENAME
-    return Path.home() / "alloy" / "textfile_collector" / METRICS_FILENAME
-
-
 def _escape_label(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
@@ -203,42 +191,6 @@ def write_metrics_file(path: Path, body: str) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(body, encoding="utf-8")
     tmp.replace(path)
-
-
-def campaign_active(jobs: list[JobRecord]) -> bool:
-    """True while any job is still Idle / Running / Held / Transferring."""
-    return any(job.status not in TERMINAL_STATUSES for job in jobs)
-
-
-def run_metrics_watch(
-    query: Callable[[], list[JobRecord]],
-    dest: Path,
-    campaign_id: str,
-    *,
-    interval_s: float = DEFAULT_INTERVAL_S,
-    once: bool = False,
-    sleep: Callable[[float], None] = time.sleep,
-    on_write: Callable[[int], None] | None = None,
-) -> str:
-    """Write ``tckestrel.prom`` until the campaign queue is finished.
-
-    One scrape per ``interval_s``. Returns ``once`` after a single write, or
-    ``done`` when every job is Completed/Removed or has left the schedd.
-    An empty first scrape waits (submit may still be in flight).
-    """
-    seen_active = False
-    while True:
-        jobs = query()
-        write_metrics_file(dest, encode_metrics(jobs, campaign_id))
-        if on_write is not None:
-            on_write(len(jobs))
-        if once:
-            return "once"
-        if campaign_active(jobs):
-            seen_active = True
-        elif seen_active or jobs:
-            return "done"
-        sleep(interval_s)
 
 
 def metrics_log_path(dest: Path) -> Path:

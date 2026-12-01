@@ -6,4 +6,5 @@ plan:
   min_jobs_per_cell: 1
   read_size_bytes: 8000000
 
-submit: {}
+submit:
+  prom_path: /home/grid/rchauhan/prom/

@@ -154,17 +154,11 @@ def loop_metrics_filename(campaign_id: str) -> str:
 
 
 def loop_metrics_path(config: Config) -> Path:
-    """Prometheus textfile Alloy scrapes. One file per campaign.
-
-    Schedd chirp dir when that path exists, else the laptop collector.
-    """
-    filename = loop_metrics_filename(config.campaign_id)
-    chirp = config.submit.chirp_prom_path
-    if chirp:
-        directory = Path(chirp).expanduser()
-        if directory.is_dir():
-            return directory / filename
-    return Path.home() / "alloy" / "textfile_collector" / filename
+    """Decision series for this campaign, in ``submit.prom_path``."""
+    return (
+        Path(config.submit.prom_path).expanduser()
+        / loop_metrics_filename(config.campaign_id)
+    )
 
 
 def load_state(path: Path | None, now: float) -> LoopState:
@@ -296,23 +290,31 @@ def encode_loop_metrics(
     return "\n".join(lines) + "\n"
 
 
-def write_loop_metrics(
+def write_tick_metrics(
     config: Config,
+    live_jobs: list[JobRecord],
     actions: list[CellAction],
     state: LoopState,
     now: float,
-) -> Path:
-    from tckestrel.metrics import write_metrics_file
+) -> tuple[Path, Path]:
+    """Write inventory and decision text into ``submit.prom_path``.
 
+    ``live_jobs`` is the queue from this tick. Schedd history is not included.
+    """
+    from tckestrel.metrics import encode_metrics, write_metrics_file
+
+    directory = Path(config.submit.prom_path).expanduser()
+    inventory = directory / "tckestrel.prom"
+    decision = loop_metrics_path(config)
     recent = sum(1 for stamp in state.submit_times if now - stamp < 60.0)
-    path = loop_metrics_path(config)
+    write_metrics_file(inventory, encode_metrics(live_jobs, config.campaign_id))
     write_metrics_file(
-        path,
+        decision,
         encode_loop_metrics(
             actions, config.campaign_id, submits_last_minute=recent
         ),
     )
-    return path
+    return inventory, decision
 
 
 def format_tick(actions: list[CellAction]) -> str:
@@ -409,6 +411,14 @@ def plan_tick(
     return actions
 
 
+@dataclass(frozen=True)
+class TickResult:
+    """One reconcile. ``live_jobs`` is the queue, without schedd history."""
+
+    actions: list[CellAction]
+    live_jobs: list[JobRecord]
+
+
 def run_tick(
     config: Config,
     cells: list[PlannedCell],
@@ -416,12 +426,12 @@ def run_tick(
     state: LoopState,
     now: float,
     submit_one: Callable[[str, str, int], None],
-) -> list[CellAction]:
+) -> TickResult:
     """Reconcile, decide, remove faults, submit the deficit."""
-    jobs = _reconcile(condor, config.campaign_id)
+    live, jobs = _reconcile(condor, config.campaign_id)
     actions = plan_tick(cells, jobs, config, state, now)
     _apply(condor, actions, state, now, submit_one)
-    return actions
+    return TickResult(actions=actions, live_jobs=live)
 
 
 def commit_state(state: LoopState, actions: list[CellAction], now: float) -> None:
@@ -436,24 +446,28 @@ def commit_state(state: LoopState, actions: list[CellAction], now: float) -> Non
         state.last_errors[action.run_id] = action.errors
 
 
-def _reconcile(condor: object, campaign_id: str) -> list[JobRecord]:
+def _reconcile(
+    condor: object, campaign_id: str
+) -> tuple[list[JobRecord], list[JobRecord]]:
+    """Return ``(live queue, live queue plus schedd history)``."""
     query = getattr(condor, "query", None)
     if query is None:
         raise LoopError("job backend has no query")
-    jobs = list(query(campaign_id))
+    live = list(query(campaign_id))
     history = getattr(condor, "history", None)
     if history is None:
-        return jobs
+        return live, list(live)
     try:
         extra = list(history(campaign_id))
     except SchedulerError:
-        return jobs
-    seen = {job.id for job in jobs}
+        return live, list(live)
+    merged = list(live)
+    seen = {job.id for job in merged}
     for job in extra:
         if job.id not in seen:
-            jobs.append(job)
+            merged.append(job)
             seen.add(job.id)
-    return jobs
+    return live, merged
 
 
 def _apply(

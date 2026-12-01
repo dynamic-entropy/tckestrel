@@ -11,8 +11,7 @@ import yaml
 DEFAULT_XRDHOVER_VERSION = "latest"
 DEFAULT_CMSSW = "CMSSW_20_1_0_pre2"
 DEFAULT_KEEP_CLAIM_IDLE_S = 600
-DEFAULT_SNAPSHOT_INTERVAL_S = 15
-DEFAULT_CHIRP_SNAPSHOT_INTERVAL_S = 30
+DEFAULT_SNAPSHOT_INTERVAL_S = 30
 DEFAULT_SESSION_MAX_BYTES = 32_000_000
 DEFAULT_READ_SIZE_BYTES = 8_000_000
 MAX_READ_SIZE_BYTES = 16 * 1024 * 1024
@@ -82,7 +81,7 @@ class SubmitConfig:
     condor_pool: str | None = None
     condor_schedd: str | None = None
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
-    chirp_prom_path: str = ""
+    prom_path: str = ""
     requirements: RequirementsConfig = field(default_factory=RequirementsConfig)
 
 
@@ -283,15 +282,11 @@ def _require_int(
     return number
 
 
-def _snapshot_interval_s(submit: dict, chirp_prom_path: str) -> int:
-    """Local results default to 15s. Chirp ClassAd + put defaults to 30s."""
+def _snapshot_interval_s(submit: dict) -> int:
+    """Chirp ClassAd + put defaults to 30s. An explicit value wins."""
     raw = _opt(submit, "snapshot_interval_s")
     if raw is None:
-        raw = (
-            DEFAULT_CHIRP_SNAPSHOT_INTERVAL_S
-            if chirp_prom_path
-            else DEFAULT_SNAPSHOT_INTERVAL_S
-        )
+        raw = DEFAULT_SNAPSHOT_INTERVAL_S
     return _require_int("submit.snapshot_interval_s", raw, minimum=1)
 
 
@@ -365,7 +360,7 @@ SUBMIT_KEYS = frozenset(
         "condor_pool",
         "condor_schedd",
         "keep_claim_idle_s",
-        "chirp_prom_path",
+        "prom_path",
         "requirements",
     }
 )
@@ -579,7 +574,9 @@ def load_config(path: str | Path) -> Config:
     _reject_unknown_keys(submit, SUBMIT_KEYS, "submit")
     _reject_unknown_keys(loop, LOOP_KEYS, "loop")
     config_dir = config_path.parent
-    chirp_prom_path = str(_opt(submit, "chirp_prom_path", "") or "")
+    prom_path = str(_opt(submit, "prom_path", "") or "")
+    if not prom_path:
+        raise ConfigError("submit.prom_path is required")
 
     return Config(
         campaign_id=str(campaign_id),
@@ -635,7 +632,7 @@ def load_config(path: str | Path) -> Config:
             xrd_loglevel=_optional_xrd_loglevel(_opt(payload, "xrd_loglevel")),
         ),
         submit=SubmitConfig(
-            snapshot_interval_s=_snapshot_interval_s(submit, chirp_prom_path),
+            snapshot_interval_s=_snapshot_interval_s(submit),
             backend=_require_backend(_opt(submit, "backend", "condor")),
             condor_pool=_optional_host(_opt(submit, "condor_pool")),
             condor_schedd=_optional_host(_opt(submit, "condor_schedd")),
@@ -644,7 +641,7 @@ def load_config(path: str | Path) -> Config:
                 _opt(submit, "keep_claim_idle_s", DEFAULT_KEEP_CLAIM_IDLE_S),
                 minimum=0,
             ),
-            chirp_prom_path=chirp_prom_path,
+            prom_path=prom_path,
             requirements=_load_requirements(raw, submit),
         ),
         auth=_load_auth(raw),

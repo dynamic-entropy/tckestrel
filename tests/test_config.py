@@ -33,8 +33,8 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.loop.rate_deadband_frac == 0.05
     assert config.auth.accounting_group is None
     assert config.auth.proxy is None
-    assert config.submit.snapshot_interval_s == 15
-    assert config.submit.chirp_prom_path == ""
+    assert config.submit.snapshot_interval_s == 30
+    assert config.submit.prom_path == "/home/grid/rchauhan/prom/"
     assert config.submit.backend == "condor"
 
 
@@ -130,7 +130,7 @@ def test_missing_required_field(tmp_path: Path, fixtures_dir: Path) -> None:
                 "campaign_id": "x",
                 "matrix": str(fixtures_dir / "matrix.csv"),
                 "plan": {"min_jobs_per_cell": 1},
-                "submit": {},
+                "submit": {"prom_path": "/home/grid/rchauhan/prom/"},
             }
         ),
         encoding="utf-8",
@@ -491,38 +491,47 @@ def test_rejects_max_bytes_per_file_negative(tmp_path: Path, fixtures_dir: Path)
         load_config(path)
 
 
-def test_snapshot_interval_defaults_to_15_without_chirp(
+def test_prom_path_is_required(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"prom_path": ""},
+    )
+    with pytest.raises(ConfigError, match="submit.prom_path is required"):
+        load_config(yaml_path)
+
+
+def test_chirp_prom_path_is_unknown(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"chirp_prom_path": "/home/grid/rchauhan/prom/"},
+    )
+    with pytest.raises(ConfigError, match="chirp_prom_path"):
+        load_config(yaml_path)
+
+
+def test_snapshot_interval_defaults_to_30(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
+        submit={"prom_path": "/var/lib/node_exporter/textfile_collector/"},
     )
     config = load_config(yaml_path)
-    assert config.submit.snapshot_interval_s == 15
-
-
-def test_snapshot_interval_defaults_to_30_with_chirp(
-    tmp_path: Path, fixtures_dir: Path
-) -> None:
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        submit={"chirp_prom_path": "/var/lib/node_exporter/textfile_collector/"},
-    )
-    config = load_config(yaml_path)
-    assert config.submit.chirp_prom_path.endswith("textfile_collector/")
+    assert config.submit.prom_path.endswith("textfile_collector/")
     assert config.submit.snapshot_interval_s == 30
 
 
-def test_chirp_snapshot_interval_explicit_wins(
+def test_snapshot_interval_explicit_wins(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
         submit={
-            "chirp_prom_path": "/var/lib/node_exporter/textfile_collector/",
+            "prom_path": "/var/lib/node_exporter/textfile_collector/",
             "snapshot_interval_s": 15,
         },
     )

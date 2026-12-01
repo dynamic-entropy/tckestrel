@@ -47,7 +47,7 @@ payload:
   required_os: rhel9
 
 submit:
-  chirp_prom_path: <textfile directory>/
+  prom_path: <textfile directory>/
   snapshot_interval_s: 30
   condor_pool: vocms4100.cern.ch
   requirements:
@@ -72,8 +72,7 @@ tckestrel COMMAND -c/--config YAML
 | `render` | Write `job.json` + `files.txt` for every planned cell |
 | `submit` | Resolve, render, write `job.sub`, queue N jobs per cell |
 | `jobs` | Query the campaign on the schedd |
-| `loop` | Hold each cell at `N`. Idle counts as in-flight. `--once` for a single tick |
-| `metrics` | Write campaign ClassAds as Prometheus text until the campaign queue is empty |
+| `loop` | Hold each cell at `N`. Idle counts as in-flight. Writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom`. `--once` for a single tick |
 | `rm` | `condor_rm` the campaign |
 
 `submit` already resolves and renders. `resolve` / `render` are preflight. The matrix selects cells.
@@ -83,18 +82,12 @@ tckestrel COMMAND -c/--config YAML
 | `--dry-run` | submit | Write files; do not contact the schedd |
 | `--validate` | render, submit | `xrdhover validate job.json` |
 | `--out` / `--job-id` | render, submit | Single-cell `N=1` only. Default job dir is under `filelists_dir`. `job-id` is the chirp series label, not a Grafana dimension |
-| `--out` | metrics | Prometheus textfile path. Default YAML `chirp_prom_path/tckestrel.prom` on the schedd |
-| `--interval` | metrics | Seconds between scrapes (default 60) |
-| `--once` | metrics | One scrape and exit |
-| `--background` | metrics | Fork, detach the tty, print `pid` / `log` / `pidfile`; child writes `<out>.log` until the queue is empty |
-| `--status` | metrics | Print running/stopped from `<out>.pid` (exit 0 if running, 1 if stopped) |
-| `--stop` | metrics | SIGTERM the `--background` daemon in `<out>.pid` |
 | `--site-map` | resolve, render, submit | If the sidecar has no `rse` column. Else YAML `site_map:` or `filelists_dir/site_map.csv` |
 | `--once` | loop | One control tick and exit |
 | `--interval` | loop | Seconds between ticks (default `submit.snapshot_interval_s`) |
 | `--background` | loop | Fork and detach. Log and pid are `{filelists_dir}/.tckestrel/loop.log` and `loop.pid` |
 | `--status` / `--stop` | loop | Whether the background loop is running, or SIGTERM it |
-| `--pool` / `--schedd` | submit, jobs, metrics, loop, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
+| `--pool` / `--schedd` | submit, jobs, loop, rm | Override YAML `submit.condor_pool` / `submit.condor_schedd`. Pool is the collector (`-pool`), not a schedd |
 | `--accounting-group` | submit | Override YAML `auth.accounting_group` (`accounting_group` / `+AccountingGroup` in the JDL) |
 | `--arch` | payload | Override YAML `submit.requirements.arch`. Condor (`X86_64`) or GitHub (`linux-amd64`) names both work. |
 
@@ -104,13 +97,11 @@ uv run tckestrel payload --config examples/controller.yaml
 uv run tckestrel submit --config examples/controller.yaml --dry-run
 uv run tckestrel submit --config examples/controller.yaml
 uv run tckestrel jobs --config examples/controller.yaml
-uv run tckestrel metrics --config examples/controller.yaml --background
-uv run tckestrel metrics --config examples/controller.yaml --status
-uv run tckestrel metrics --config examples/controller.yaml --stop
+uv run tckestrel loop --config examples/controller.yaml
 uv run tckestrel rm --config examples/controller.yaml
 ```
 
-`tckestrel metrics` and `tckestrel loop` write the textfile directory when they run on the schedd. node_exporter on that host serves it. [docs/monitoring.md](docs/monitoring.md).
+`tckestrel loop` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 
 `submit` always needs `X509_USER_PROXY` to be a file (xrdhover storage reads). Condor IDTOKENS are a separate process env (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`) and do not replace that proxy. `export X509_USER_PROXY=$(voms-proxy-info --path)` before submit.
 

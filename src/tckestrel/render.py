@@ -170,21 +170,15 @@ def build_workload(
             "connection_retry": 2,
             "request_timeout": 60,
         },
-        "sinks": {
+            "sinks": {
             "results_dir": "results",
             "snapshot_interval": format_duration(config.submit.snapshot_interval_s),
             "job_id": job_id,
             "write_results": True,
-            **(
-                {
-                    "chirp": {
-                        "classads": True,
-                        "prom_path": config.submit.chirp_prom_path,
-                    }
-                }
-                if config.submit.chirp_prom_path
-                else {}
-            ),
+            "chirp": {
+                "classads": True,
+                "prom_path": config.submit.prom_path,
+            },
         },
     }
 

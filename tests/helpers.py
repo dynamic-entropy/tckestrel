@@ -40,6 +40,7 @@ def dump_controller(
         "matrix": str(matrix),
         "plan": _plan_body(plan),
         "submit": {
+            "prom_path": "/home/grid/rchauhan/prom/",
             **(submit or {}),
         },
     }
