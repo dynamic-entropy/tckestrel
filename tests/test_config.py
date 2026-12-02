@@ -274,14 +274,17 @@ def test_auth_proxy_requires_min_ttl_s(tmp_path: Path, fixtures_dir: Path) -> No
         load_config(path)
 
 
-def test_submit_backend_diracx_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_submit_backend_diracx_is_an_unknown_backend(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
         matrix=fixtures_dir / "matrix.csv",
         submit={"backend": "diracx"},
     )
-    with pytest.raises(ConfigError, match="tckestrel.scheduler.JobBackend"):
+    with pytest.raises(ConfigError, match="supported value is condor") as exc:
         load_config(path)
+    assert "DIRAC" not in str(exc.value)
 
 
 def test_submit_backend_unknown_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -290,8 +293,9 @@ def test_submit_backend_unknown_is_rejected(tmp_path: Path, fixtures_dir: Path) 
         matrix=fixtures_dir / "matrix.csv",
         submit={"backend": "slurm"},
     )
-    with pytest.raises(ConfigError, match="not implemented"):
+    with pytest.raises(ConfigError, match="supported value is condor") as exc:
         load_config(path)
+    assert "DIRAC" not in str(exc.value)
 
 
 def test_rejects_unknown_submit_key(tmp_path: Path, fixtures_dir: Path) -> None:

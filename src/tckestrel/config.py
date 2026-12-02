@@ -500,7 +500,7 @@ def _xrdhover_version(raw: object) -> str:
 
 
 def _require_backend(value: object) -> str:
-    """``submit.backend``. ``condor`` is implemented. ``diracx`` is reserved."""
+    """``submit.backend``. The only supported value is ``condor``."""
     if value is None or value == "":
         return "condor"
     if not isinstance(value, str):
@@ -508,14 +508,8 @@ def _require_backend(value: object) -> str:
     name = value.strip().lower()
     if name == "condor":
         return "condor"
-    if name == "diracx":
-        raise ConfigError(
-            "submit.backend diracx is not implemented; "
-            "a DIRACX adapter must implement tckestrel.scheduler.JobBackend"
-        )
     raise ConfigError(
-        f"submit.backend {value!r} is not implemented; "
-        "supported value is condor (diracx is reserved)"
+        f"submit.backend {value!r} is not supported; supported value is condor"
     )
 
 

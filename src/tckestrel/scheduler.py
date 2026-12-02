@@ -1,7 +1,6 @@
 """Scheduler-neutral job submit, query, and remove.
 
-HTCondor is the only adapter. A future DIRACX adapter implements
-``JobBackend`` and is not part of this module.
+HTCondor is the only adapter.
 """
 
 from __future__ import annotations
@@ -162,8 +161,7 @@ def open_backend(
     name = config.submit.backend if config is not None else "condor"
     if name != "condor":
         raise SchedulerError(
-            f"submit.backend {name} is not implemented; "
-            "a DIRACX adapter must implement tckestrel.scheduler.JobBackend"
+            f"submit.backend {name} is not supported; supported value is condor"
         )
     # Imported here so the Condor adapter can import this module without a cycle.
     from tckestrel.backends.condor import LiveCondor
