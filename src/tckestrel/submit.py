@@ -6,15 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
-from tckestrel.backends.condor import (
-    LOG_DIR,
-    WRAPPER_NAME,
-    CondorError,
-    proxy_path,
-    submit_text,
-    wall_time_mins,
+from tckestrel.jdl import LOG_DIR, WRAPPER_NAME, proxy_path, submit_text, wall_time_mins
+from tckestrel.scheduler import (
+    JobBackend,
+    JobSpec,
+    SchedulerError,
+    SubmitResult,
+    open_backend,
 )
-from tckestrel.scheduler import JobBackend, JobSpec, SubmitResult, open_backend
 from tckestrel.config import Config
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlannedCell, build_plan
@@ -160,7 +159,7 @@ def submit_cell(
         if submit:
             client = condor if condor is not None else open_backend()
             result = client.submit(spec)
-    except (CondorError, SubmitError, RenderError, PayloadError, ResolveError):
+    except (SchedulerError, SubmitError, RenderError, PayloadError, ResolveError):
         raise
     except Exception as exc:
         raise SubmitError(str(exc)) from exc
@@ -230,7 +229,7 @@ def submit_cell_queue(
         if submit:
             client = condor if condor is not None else open_backend()
             result = client.submit(spec)
-    except (CondorError, SubmitError, RenderError, PayloadError, ResolveError):
+    except (SchedulerError, SubmitError, RenderError, PayloadError, ResolveError):
         raise
     except Exception as exc:
         raise SubmitError(str(exc)) from exc

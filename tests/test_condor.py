@@ -12,15 +12,14 @@ from tckestrel.backends.condor import (
     campaign_constraint,
     condor_argv,
     job_from_q_fields,
-    submit_items,
-    submit_text,
-    wall_time_mins,
 )
+from tckestrel.jdl import JdlError, submit_items, submit_text, wall_time_mins
 from tckestrel.scheduler import JobSpec
 from tckestrel.config import DEFAULT_CMSSW, load_config
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 from tckestrel.stamp_proc import stamp
+import tckestrel.submit as submit
 from tckestrel.submit import SubmitError, submit_cell, submit_plan
 
 CERN_LFN = "/store/mc/PREMIX/cern-fnal.root"
@@ -72,8 +71,13 @@ def test_wall_time_mins_rounds_up() -> None:
     assert wall_time_mins(7200) == 120
     assert wall_time_mins(8) == 1
     assert wall_time_mins(61) == 2
-    with pytest.raises(CondorError):
+    with pytest.raises(JdlError):
         wall_time_mins(0)
+
+
+def test_submit_module_does_not_import_condor() -> None:
+    source = Path(submit.__file__).read_text(encoding="utf-8")
+    assert "tckestrel.backends.condor" not in source
 
 
 def test_submit_text_sets_max_wall_time_mins(tmp_path: Path) -> None:
