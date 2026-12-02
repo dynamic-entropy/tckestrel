@@ -42,6 +42,19 @@ class SubmittedJob:
     result: SubmitResult | None
 
 
+def format_submit(result: SubmittedJob) -> str:
+    submitted = "false" if result.result is None else result.result.cluster_proc
+    if result.spec.queue_count > 1:
+        return (
+            f"{result.rendered.source}  {result.rendered.dest}  "
+            f"queue {result.spec.queue_count}  submitted {submitted}"
+        )
+    return (
+        f"{result.rendered.source}  {result.rendered.dest}  "
+        f"{result.rendered.job_id}  submitted {submitted}"
+    )
+
+
 def packaged_wrapper() -> Path:
     return Path(__file__).resolve().parent / WRAPPER_NAME
 
@@ -245,8 +258,6 @@ def submit_cell_queue(
 def submit_plan(
     config: Config,
     *,
-    job_id: str | None = None,
-    out_dir: Path | None = None,
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
@@ -257,8 +268,8 @@ def submit_plan(
 ) -> list[SubmittedJob]:
     """Submit ``X`` jobs per matrix cell. Each holds ``plan.target_rate_gbps``.
 
-    The matrix is the cell selector. ``--job-id`` / ``--out`` apply only when
-    the plan is a single cell with ``X = 1``. Each job gets its own file list.
+    The matrix is the cell selector. A cell with ``X = 1`` uses ``link_id``
+    and ``default_out_dir``. Each job gets its own file list.
     ``X >= 2`` is one ``condor_submit`` with ``queue X``.
     """
     _xrdhover_proxy()
@@ -271,7 +282,6 @@ def submit_plan(
         raise SubmitError(f"no links.csv row or sidecar for {', '.join(missing)}")
 
     binary = payload or ensure_payload(config)
-    single = len(rows) == 1 and rows[0].n_jobs == 1
     jobs: list[SubmittedJob] = []
     for row in rows:
         resolved = resolve_cell(
@@ -303,8 +313,6 @@ def submit_plan(
                 config,
                 row.source,
                 row.dest,
-                job_id=job_id if single else None,
-                out_dir=out_dir if single else None,
                 backend=backend,
                 cache=store,
                 site_map=site_map,

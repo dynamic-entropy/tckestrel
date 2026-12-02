@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,36 @@ from tckestrel.backends.condor import RecordingCondor
 from tckestrel.scheduler import JobRecord, JobSpec
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
+
+_LINK = "T2_CH_CERN__T1_US_FNAL"
+
+
+def _copy_campaign(tmp_path: Path, fixtures_dir: Path) -> Path:
+    dest = tmp_path / "campaign"
+    shutil.copytree(fixtures_dir / "campaign", dest)
+    return dest
+
+
+def _job_dir(campaign: Path, link: str = _LINK) -> Path:
+    return campaign / ".tckestrel" / "jobs" / link / link
+
+
+def _one_link_yaml(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    campaign: Path,
+    *,
+    campaign_id: str = "test-onelink",
+    auth: dict | None = None,
+) -> Path:
+    return dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id=campaign_id,
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=campaign,
+        plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
+        auth=auth,
+    )
 
 
 def test_plan_cli_prints_six_cells(fixtures_dir: Path, capsys: object) -> None:
@@ -99,25 +130,17 @@ def test_render_cli_writes_job(
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
-    out = tmp_path / "rendered"
-    code = main(
-        [
-            "render",
-            "--config",
-            str(fixtures_dir / "one_link.yaml"),
-            "--out",
-            str(out),
-            "--job-id",
-            "cli.0",
-        ]
-    )
+    campaign = _copy_campaign(tmp_path, fixtures_dir)
+    yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
+    job_dir = _job_dir(campaign)
+    code = main(["render", "--config", str(yaml_path)])
     captured = capsys.readouterr()
     assert code == 0
-    assert (out / "job.json").is_file()
-    assert (out / "files_0.txt").is_file()
-    assert "100Mbps" in (out / "job.json").read_text(encoding="utf-8")
-    assert "auto" not in (out / "job.json").read_text(encoding="utf-8")
-    assert str(out / "job.json") in captured.out
+    assert (job_dir / "job.json").is_file()
+    assert (job_dir / "files_0.txt").is_file()
+    assert "100Mbps" in (job_dir / "job.json").read_text(encoding="utf-8")
+    assert "auto" not in (job_dir / "job.json").read_text(encoding="utf-8")
+    assert str(job_dir / "job.json") in captured.out
 
 
 def test_submit_cli_dry_run_writes_sub(
@@ -134,9 +157,9 @@ def test_submit_cli_dry_run_writes_sub(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     set_x509_proxy(tmp_path, monkeypatch)
-    monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
+    monkeypatch.setattr("tckestrel.resolve.default_backend", lambda: backend)
     monkeypatch.setattr(
-        "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
+        "tckestrel.submit.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -144,16 +167,15 @@ def test_submit_cli_dry_run_writes_sub(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
-    out = tmp_path / "submitted"
+    campaign = _copy_campaign(tmp_path, fixtures_dir)
+    yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
+    out = _job_dir(campaign)
     code = main(
         [
-            "submit",
+            "run",
             "--config",
-            str(fixtures_dir / "one_link.yaml"),
-            "--out",
-            str(out),
-            "--job-id",
-            "cli.sub.0",
+            str(yaml_path),
+            "--run-once",
             "--dry-run",
         ]
     )
@@ -183,9 +205,9 @@ def test_submit_cli_accounting_group_override(
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
     set_x509_proxy(tmp_path, monkeypatch)
-    monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
+    monkeypatch.setattr("tckestrel.resolve.default_backend", lambda: backend)
     monkeypatch.setattr(
-        "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
+        "tckestrel.submit.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -193,34 +215,29 @@ def test_submit_cli_accounting_group_override(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
+    campaign = _copy_campaign(tmp_path, fixtures_dir)
+    yaml_path = _one_link_yaml(
+        tmp_path,
+        fixtures_dir,
+        campaign,
         campaign_id="acct",
-        matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
         auth={"accounting_group": "group_CMS.yaml"},
     )
-    out = tmp_path / "submitted"
+    out = _job_dir(campaign)
     code = main(
         [
-            "submit",
+            "run",
             "--config",
             str(yaml_path),
-            "--out",
-            str(out),
-            "--job-id",
-            "cli.acct.0",
+            "--run-once",
             "--dry-run",
-            "--accounting-group",
-            "group_CMS.cli",
         ]
     )
     captured = capsys.readouterr()
     assert code == 0, captured.err
     text = (out / "job.sub").read_text(encoding="utf-8")
     assert "accounting_group" in text
-    assert "group_CMS.cli" in text
-    assert "group_CMS.yaml" not in text
+    assert "group_CMS.yaml" in text
 
 
 def test_submit_cli_queues_with_mock(
@@ -238,12 +255,12 @@ def test_submit_cli_queues_with_mock(
     binary.chmod(0o755)
     recorder = RecordingCondor()
     set_x509_proxy(tmp_path, monkeypatch)
-    monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
+    monkeypatch.setattr("tckestrel.resolve.default_backend", lambda: backend)
     monkeypatch.setattr(
-        "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
+        "tckestrel.submit.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
     monkeypatch.setattr(
-        "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
+        "tckestrel.run.open_backend", lambda *args, **kwargs: recorder
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -251,22 +268,21 @@ def test_submit_cli_queues_with_mock(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
+    campaign = _copy_campaign(tmp_path, fixtures_dir)
+    yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
     code = main(
         [
-            "submit",
+            "run",
+            "--run-once",
             "--config",
-            str(fixtures_dir / "one_link.yaml"),
-            "--out",
-            str(tmp_path / "queued"),
-            "--job-id",
-            "cli.q.0",
+            str(yaml_path),
         ]
     )
     captured = capsys.readouterr()
     assert code == 0
     assert "submitted 100.0" in captured.out
     assert len(recorder.submitted) == 1
-    assert recorder.submitted[0].job_id == "cli.q.0"
+    assert recorder.submitted[0].job_id == _LINK
 
 
 def test_submit_cli_queues_plan(
@@ -306,12 +322,12 @@ def test_submit_cli_queues_plan(
     binary.chmod(0o755)
     recorder = RecordingCondor()
     set_x509_proxy(tmp_path, monkeypatch)
-    monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
+    monkeypatch.setattr("tckestrel.resolve.default_backend", lambda: backend)
     monkeypatch.setattr(
-        "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
+        "tckestrel.submit.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
     monkeypatch.setattr(
-        "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
+        "tckestrel.run.open_backend", lambda *args, **kwargs: recorder
     )
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
@@ -319,11 +335,20 @@ def test_submit_cli_queues_plan(
             path=binary, version="0.2.0", arch=arch, fetched=False
         ),
     )
+    campaign = _copy_campaign(tmp_path, fixtures_dir)
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="test-6cell",
+        matrix=fixtures_dir / "matrix.csv",
+        filelists_dir=campaign,
+        plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
+    )
     code = main(
         [
-            "submit",
+            "run",
+            "--run-once",
             "--config",
-            str(fixtures_dir / "controller.yaml"),
+            str(yaml_path),
         ]
     )
     captured = capsys.readouterr()
@@ -526,11 +551,32 @@ def test_resolve_cli_bad_rucio_config(
     assert "Rucio" in captured.err
 
 
+def test_run_parser_rejects_dry_run_without_run_once(capsys: object) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["run", "-c", "controller.yaml", "--dry-run"])
+    assert exc.value.code == 2
+
+
+def test_removed_commands_are_rejected() -> None:
+    for argv in (
+        ["submit", "-c", "controller.yaml"],
+        ["loop", "-c", "controller.yaml"],
+        ["run", "-c", "controller.yaml", "--background"],
+        ["run", "-c", "controller.yaml", "--pool", "vocms4100.cern.ch"],
+        ["jobs", "-c", "controller.yaml", "--schedd", "crab3@vocms059.cern.ch"],
+        ["render", "-c", "controller.yaml", "--out", "/tmp/out"],
+        ["payload", "-c", "controller.yaml", "--arch", "X86_64"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 2
+
+
 def test_cli_rejects_cell_flag(fixtures_dir: Path) -> None:
     with pytest.raises(SystemExit) as exc:
         main(
             [
-                "submit",
+                "run",
                 "--config",
                 str(fixtures_dir / "one_link.yaml"),
                 "--cell",

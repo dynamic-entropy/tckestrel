@@ -1,16 +1,34 @@
-"""Reconcile one tick and store loop state."""
+"""Reconcile one tick and keep the foreground process alive."""
 
 from __future__ import annotations
 
 import json
+import signal
+import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tckestrel.config import Config
-from tckestrel.controller import CellAction, LoopError, LoopState, commit_state, plan_tick
-from tckestrel.plan import PlannedCell
-from tckestrel.scheduler import JobRecord, SchedulerError
+from tckestrel.cache import PrefixCache
+from tckestrel.campaign import CampaignError
+from tckestrel.config import Config, ConfigError, load_config
+from tckestrel.controller import (
+    CellAction,
+    LoopError,
+    LoopState,
+    commit_state,
+    format_tick,
+    plan_tick,
+)
+from tckestrel.matrix import MatrixError
+from tckestrel.metrics import write_tick_metrics
+from tckestrel.payload import Payload, PayloadError, ensure_payload
+from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
+from tckestrel.render import RenderError, link_id, workload_seed
+from tckestrel.resolve import ResolveError, cache_file, default_backend
+from tckestrel.scheduler import JobBackend, JobRecord, SchedulerError, open_backend
+from tckestrel.submit import SubmitError, format_submit, submit_cell, submit_plan
 
 
 def loop_runtime_dir(config: Config) -> Path:
@@ -115,3 +133,163 @@ def _apply(
         for index in action.job_indexes:
             submit_one(action.source, action.dest, index)
         commit_state(state, [action], now)
+
+
+class _Stop(Exception):
+    """SIGTERM or SIGINT arrived outside a tick."""
+
+
+def _one_pass(
+    config: Config,
+    cells: list[PlannedCell],
+    backend: JobBackend,
+    *,
+    validate: bool,
+    clock: Callable[[], float],
+) -> None:
+    now = clock()
+    path = state_path(config)
+    state = load_state(path, now)
+    binary: Payload | None = None
+    catalog = None
+    store = None
+    site = None
+
+    def submit_one(source: str, dest: str, index: int) -> None:
+        nonlocal binary, catalog, store
+        cell = next(row for row in cells if row.source == source and row.dest == dest)
+        if binary is None:
+            binary = ensure_payload(config)
+        if catalog is None or store is None:
+            catalog = default_backend()
+            store = PrefixCache(cache_file(config))
+        submit_cell(
+            config,
+            source,
+            dest,
+            job_id=f"{link_id(source, dest)}__{index}",
+            backend=catalog,
+            cache=store,
+            site_map=site,
+            condor=backend,
+            payload=binary,
+            submit=True,
+            validate=validate,
+            cell=cell,
+            seed=workload_seed(index),
+        )
+
+    tick = run_tick(config, cells, backend, state, now, submit_one)
+    save_state(path, state)
+    try:
+        inventory, decision = write_tick_metrics(
+            config, tick.live_jobs, tick.actions, state, now
+        )
+    except OSError as exc:
+        print(f"tckestrel run: metrics: {exc}", flush=True)
+    else:
+        print(f"metrics {inventory}", flush=True)
+        print(f"metrics {decision}", flush=True)
+    print(format_tick(tick.actions), flush=True)
+
+
+def _fail(exc: BaseException, code: int) -> int:
+    print(f"tckestrel run: {exc}", file=sys.stderr)
+    return code
+
+
+def run_command(
+    config_path: str,
+    *,
+    run_once: bool,
+    dry_run: bool,
+    validate: bool,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.time,
+) -> int:
+    try:
+        config = load_config(config_path)
+    except ConfigError as exc:
+        return _fail(exc, 2)
+    try:
+        cells = build_plan(config)
+    except (PlanError, MatrixError, CampaignError) as exc:
+        return _fail(exc, 2)
+    if not cells:
+        print("tckestrel run: plan has no cells", file=sys.stderr)
+        return 2
+    if has_missing(cells):
+        print(
+            "tckestrel run: one or more cells have no links.csv row or sidecar",
+            file=sys.stderr,
+        )
+        return 2
+
+    if run_once:
+        try:
+            condor = None if dry_run else open_backend(config)
+            jobs = submit_plan(
+                config,
+                condor=condor,
+                validate=validate,
+                submit=not dry_run,
+            )
+        except (
+            SubmitError,
+            SchedulerError,
+            ResolveError,
+            RenderError,
+            PayloadError,
+            OSError,
+        ) as exc:
+            return _fail(exc, 1)
+        print("\n".join(format_submit(job) for job in jobs))
+        queued = sum(job.spec.queue_count for job in jobs if job.result is not None)
+        print(f"queued {queued}  written {len(jobs)}")
+        return 0
+
+    in_pass = False
+    stop = False
+
+    def _handle(signum: int, frame: object) -> None:
+        nonlocal stop
+        stop = True
+        if not in_pass:
+            raise _Stop
+
+    previous_term = signal.signal(signal.SIGTERM, _handle)
+    previous_int = signal.signal(signal.SIGINT, _handle)
+    try:
+        try:
+            backend = open_backend(config)
+        except _Stop:
+            return 0
+        while True:
+            in_pass = True
+            try:
+                _one_pass(config, cells, backend, validate=validate, clock=clock)
+            except _Stop:
+                return 0
+            except (
+                SchedulerError,
+                SubmitError,
+                ResolveError,
+                RenderError,
+                PayloadError,
+                LoopError,
+                CampaignError,
+                OSError,
+            ) as exc:
+                print(f"tckestrel run: {exc}", file=sys.stderr)
+                return 1
+            finally:
+                in_pass = False
+            if stop:
+                return 0
+            try:
+                sleep(float(config.submit.snapshot_interval_s))
+            except _Stop:
+                return 0
+    finally:
+        signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGINT, previous_int)
