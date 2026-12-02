@@ -1,0 +1,20 @@
+[Unit]
+Description=tckestrel campaign controller
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__TCKESTREL_USER__
+WorkingDirectory=__TCKESTREL_WORKDIR__
+ExecStart=__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__
+StandardOutput=append:__TCKESTREL_LOG__
+StandardError=append:__TCKESTREL_LOG__
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=120
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=multi-user.target
