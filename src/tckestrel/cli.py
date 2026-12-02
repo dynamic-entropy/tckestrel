@@ -42,7 +42,7 @@ from tckestrel.resolve import (
     resolve_cell,
     resolve_plan,
 )
-from tckestrel.submit import SubmitError, SubmittedJob, submit_plan
+from tckestrel.submit import SubmitError, SubmittedJob, submit_cell, submit_plan
 from tckestrel.metrics import write_tick_metrics
 
 HEADERS = (
