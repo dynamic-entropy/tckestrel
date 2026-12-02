@@ -106,11 +106,11 @@ Used by `tckestrel payload` and by submit (which fetches if needed). The WN glid
 
 ## `submit`
 
-Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
+Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for the pool). `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `backend` | no | `condor` | Job scheduler. `condor` is HTCondor. `diracx` is reserved and rejected until a `JobBackend` adapter exists. |
+| `backend` | no | `condor` | Job scheduler. `condor` is the only supported value. An unknown value fails while loading the YAML. |
 | `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. A set path turns ClassAds on. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
 | `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds, `.prom` puts, and the loop's own `.prom` files share this clock. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
@@ -132,9 +132,9 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 
 ### Job backend
 
-`submit.backend` selects the scheduler. The default is `condor`, so a controller that omits the key stays on HTCondor. `diracx` is reserved and rejected at load. There is no Dirac URL, token, or site-map key.
+`submit.backend` selects the scheduler. The only supported value is `condor`. An unknown value fails while loading the YAML, before the process starts. The default is `condor`, so a controller that omits the key stays on HTCondor.
 
-`tckestrel submit`, `jobs`, `rm`, `loop`, and `metrics` talk to `tckestrel.scheduler.JobBackend`. Adapters live in `tckestrel.backends` (`condor` today, `diracx` beside it later). `open_backend` imports only the configured module.
+`tckestrel run`, `jobs`, and `rm` talk to `tckestrel.scheduler.JobBackend`. The adapter is `tckestrel.backends.condor`. `open_backend` imports that module.
 
 | Method | What it does |
 |---|---|
@@ -147,22 +147,20 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 
 `JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `--pool` and `--schedd` apply only to this adapter (`condor_pool` is `-pool`; `condor_schedd` is `-remote` / `-name`).
-
-A future DIRACX adapter implements the same protocol. It would submit one Dirac job per proc (no `queue N`), set the Dirac site from the matrix dest, and map Dirac statuses onto the set above. It would leave rate and glidein fields empty. Chirp and dest-mismatch checks stay Condor-only until a Dirac rate source exists. The client (CLI or `diracx` Python) is not chosen.
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-remote` / `-name`.
 
 ## `auth`
 
 Two independent credentials. Do not mix them.
 
 - **Condor client** (schedd / collector): process environment only (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, IDTOKEN files). Not a YAML key.
-- **xrdhover / storage**: `X509_USER_PROXY` must be a file at `tckestrel submit`. That path is always written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
+- **xrdhover / storage**: `X509_USER_PROXY` must be a file at `tckestrel run` (including `--run-once`). That path is always written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
 
 Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. Override with `--accounting-group` on `submit`. |
+| `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. |
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
 | `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ wall + 300 s. |
 
@@ -170,11 +168,11 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 
 ## `loop`
 
-`tckestrel loop` actuates these. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, and Held occupy an index. A refill submits the lowest free indexes, at most `ramp_jobs_per_tick`, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
+`tckestrel run` actuates these. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, and Held occupy an index. A refill submits the lowest free indexes, at most `ramp_jobs_per_tick`, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
 
-Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `submits_per_minute` still limits the tick.
+Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
 
-`tckestrel loop --once` is a single tick. With no `--once`, the period is `submit.snapshot_interval_s` (override with `--interval`). State is `{filelists_dir}/.tckestrel/loop_state.json`.
+`tckestrel run` sleeps `submit.snapshot_interval_s` and stores state in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
 
 Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A Running job at ~0 after `min_job_lifetime_s` is removed and not replaced on that tick. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after the same grace. A completed index is free on the next tick.
 

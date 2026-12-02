@@ -20,7 +20,7 @@ flowchart LR
   subgraph schedd [schedd]
     classads[Condor ClassAds]
     prom["textfile directory"]
-    loop[tckestrel loop]
+    loop[tckestrel run]
     node[node_exporter :9100]
   end
   subgraph outside [Outside the schedd]
@@ -45,7 +45,7 @@ required. That string is copied into each job as `metrics.prom_path`.
 xrdhover strips a trailing slash and writes `xrdhover_{run_id}_{job_id}.prom`
 there. The schedd shadow creates the file as the job owner.
 
-`tckestrel loop` writes `tckestrel.prom` and
+`tckestrel run` writes `tckestrel.prom` and
 `tckestrel_loop_<campaign_id>.prom` in the same directory, from the machine
 it runs on. That machine has to be the schedd. A process on the laptop
 cannot see this path.
@@ -69,8 +69,8 @@ with N = 200 looks like this:
 | File | Who writes it | Scraped |
 | --- | --- | --- |
 | `xrdhover_{run_id}_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. |
-| `tckestrel.prom` | `tckestrel loop`, each tick, from the live queue | Yes. Job counts, dest mismatch, slot CPU, memory, disk. |
-| `tckestrel_loop_<campaign_id>.prom` | `tckestrel loop`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. `/` in the campaign id becomes `_`. |
+| `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, dest mismatch, slot CPU, memory, disk. |
+| `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. `/` in the campaign id becomes `_`. |
 | `*.prom.tmp`, `*.pid`, `*.log` | Local writers beside the prom file | No. The collector only reads names ending in `.prom`. |
 
 `run_id` is the link, `{source}__{dest}`, shared by every job on that cell.
@@ -112,7 +112,7 @@ sequenceDiagram
   participant p as Prometheus
   x->>s: set_job_attr × 10
   x->>s: put xrdhover_*.prom
-  Note over s: tckestrel loop reads the ClassAds
+  Note over s: tckestrel run reads the ClassAds
   n->>s: read *.prom on each scrape
   p->>n: GET :9100/metrics
 ```
@@ -187,6 +187,6 @@ the job is Running.
 | No `xrdhover_*.prom` while the job is Running | `want_io_proxy = true` in the JDL. `condor_chirp` on the worker. `{job_dir}/logs/` for `chirp:`. |
 | Files exist, `:9100` has no `xrdhover_` series | File mode. `0664` and `0666` are skipped. `node_textfile_scrape_error` and the node_exporter log. |
 | ClassAds empty in `condor_q` | The job is Running, not Idle. `set_job_attr` needs `want_io_proxy`. |
-| `tckestrel.prom` missing | `tckestrel loop` is running on the schedd, and `submit.prom_path` is this directory. |
+| `tckestrel.prom` missing | `tckestrel run` is running on the schedd, and `submit.prom_path` is this directory. |
 | Job Completed in seconds, no `results/` | Setup (`libXrdCl`, the wrapper). Not a collector failure. [xrdhover.md](xrdhover.md). |
 | Dashboard panels empty | The Prometheus datasource is CMS monitoring, and the dashboard `job` variable is `si`. |

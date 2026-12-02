@@ -8,8 +8,8 @@ onto that port: [../docs/monitoring.md](../docs/monitoring.md).
 | --- | --- |
 | [`tckestrel-dc27.json`](tckestrel-dc27.json) | Condor inventory (`tckestrel_*`): job status, dest mismatch, worker nodes and jobs per node, slot CPU/memory/disk vs one request line, holds. Control-loop tick (`tckestrel_loop_*`) from `tckestrel_loop_<campaign_id>.prom`. |
 
-`tckestrel loop` on the schedd writes `<textfile directory>/tckestrel.prom`
-and `tckestrel_loop_<campaign_id>.prom` on each tick. One loop owns
+`tckestrel run` on the schedd writes `<textfile directory>/tckestrel.prom`
+and `tckestrel_loop_<campaign_id>.prom` on each tick. One `tckestrel run` owns
 `tckestrel.prom` in that directory.
 
 The JSON defaults the `job` variable to `si`.

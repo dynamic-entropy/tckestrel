@@ -25,3 +25,16 @@ def test_unit_file_has_placeholders_and_no_host() -> None:
     assert "ExecStart=__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__" in text
     assert "StandardOutput=append:__TCKESTREL_LOG__" in text
     assert "StandardError=append:__TCKESTREL_LOG__" in text
+
+
+def test_readme_names_run_and_drops_old_commands() -> None:
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert "tckestrel run --config" in readme
+    assert "tckestrel run --run-once" in readme or "--run-once" in readme
+    assert "tckestrel loop" not in readme
+    assert "tckestrel submit" not in readme
+    config = Path("docs/configuration.md").read_text(encoding="utf-8")
+    assert "diracx" not in config
+    assert "DIRAC" not in config
+    assert "loop.submits_per_minute" in config
+    assert "loop_state.json" in config
