@@ -108,7 +108,7 @@ def make_spec(
         opsys=config.submit.requirements.opsys,
         xrd_loglevel=config.payload.xrd_loglevel,
         queue_count=queue_count,
-        max_wall_time_mins=wall_time_mins(config.plan.job_duration_s),
+        max_wall_time_mins=wall_time_mins(config.plan.wall_s),
     )
 
 
@@ -149,6 +149,7 @@ def submit_cell(
             seed=seed,
         )
         wrapper = install_wrapper(rendered.job_json.parent)
+        install_stamp(rendered.job_json.parent)
         spec = make_spec(config, rendered, wrapper, binary.path)
         (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
         if spec.event_log is not None:
@@ -187,9 +188,9 @@ def submit_cell_queue(
 ) -> SubmittedJob:
     """One ``condor_submit`` for every job on this cell.
 
-    The jobs share a site, a file list, and a ``job.json``. ``queue N`` builds
-    one ClassAd per proc. ``$(Process)`` becomes ``TckestrelJobId`` and
-    ``TCKESTREL_INDEX``; the wrapper stamps ``seed`` and ``sinks.job_id``.
+    The jobs share a site and a ``job.json``. Each proc copies
+    ``files_$(Process).txt``. ``$(Process)`` becomes ``TckestrelJobId`` and
+    ``TCKESTREL_INDEX``; the wrapper stamps ``seed`` and ``metrics.job_id``.
     """
     if cell.n_jobs < 2:
         raise SubmitError("queue submit is for a cell with N >= 2")
@@ -255,12 +256,11 @@ def submit_plan(
     validate: bool = False,
     submit: bool = False,
 ) -> list[SubmittedJob]:
-    """Submit ``N`` jobs per matrix cell. Each holds ``job_rate_gbps`` (R/N, then overshoot).
+    """Submit ``X`` jobs per matrix cell. Each holds ``plan.target_rate_gbps``.
 
     The matrix is the cell selector. ``--job-id`` / ``--out`` apply only when
-    the plan is a single cell with ``N = 1``. Every job on a cell gets the
-    same sidecar. ``N >= 2`` is one ``condor_submit`` with ``queue N``;
-    ``$(Process)`` is the ClassAd that makes each proc's seed and job id differ.
+    the plan is a single cell with ``X = 1``. Each job gets its own file list.
+    ``X >= 2`` is one ``condor_submit`` with ``queue X``.
     """
     _xrdhover_proxy()
     store = cache if cache is not None else PrefixCache(cache_file(config))

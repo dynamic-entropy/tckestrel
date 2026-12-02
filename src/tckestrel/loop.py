@@ -12,7 +12,6 @@ changes ``N``.
 from __future__ import annotations
 
 import json
-import math
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -27,7 +26,6 @@ from tckestrel.render import run_id_for
 _BPS_PER_GBPS = 1e9 / 8.0
 _NEAR_ZERO = 0.05
 _SETUP_EXIT = frozenset({2, 127})
-_SESSION_EXIT = 1
 _INFLIGHT = frozenset({"Idle", "Running", "Transferring"})
 _SETUP_WALL_S = 90.0
 _SETUP_TOKENS = ("libXrdCl", "GLIBC_", "GLIBCXX_", "libssl")
@@ -386,6 +384,11 @@ def plan_tick(
     recent = [stamp for stamp in state.submit_times if now - stamp < 60.0]
     submit_budget = config.loop.submits_per_minute - len(recent)
     grace = float(config.loop.min_job_lifetime_s)
+    dest_x: dict[str, int] = defaultdict(int)
+    campaign_x = 0
+    for cell in cells:
+        dest_x[cell.dest] += cell.n_jobs
+        campaign_x += cell.n_jobs
 
     actions: list[CellAction] = []
     for cell in sorted(cells, key=lambda row: (row.source, row.dest)):
@@ -397,11 +400,12 @@ def plan_tick(
             state,
             now,
             chirp_rate(cell_jobs),
-            idle_dest[cell.dest],
             inflight_dest[cell.dest],
             global_inflight,
             submit_budget,
             grace,
+            dest_x[cell.dest],
+            campaign_x,
         )
         actions.append(action)
         idle_dest[cell.dest] += used_idle
@@ -495,11 +499,12 @@ def _plan_cell(
     state: LoopState,
     now: float,
     rate: LinkRate | None,
-    dest_idle: int,
     dest_inflight: int,
     global_inflight: int,
     submit_budget: int,
     grace: float,
+    dest_ceiling: int,
+    campaign_ceiling: int,
 ) -> tuple[CellAction, int, int]:
     loop = config.loop
     run_id = run_id_for(cell.source, cell.dest)
@@ -529,19 +534,15 @@ def _plan_cell(
         for job in jobs
         if _is_dark(job, slice_bps, grace, now, rate) and job not in mismatch
     ]
-    exit1 = [job for job in jobs if job.status == "Completed" and job.exit_code == _SESSION_EXIT]
-
     if stop_reason:
         remove = tuple(
             job.id
             for job in jobs
             if job.status in _INFLIGHT or job.status == "Held"
         )
-        withheld = len(remove) + len(exit1)
     else:
         remove_jobs = mismatch + dark
         remove = tuple(job.id for job in remove_jobs)
-        withheld = len(remove_jobs) + len(exit1)
 
     remove_ids = set(remove)
     kept = [
@@ -550,9 +551,6 @@ def _plan_cell(
         if job.status in _INFLIGHT and job.id not in remove_ids
     ]
     n_kept = len(kept)
-    occupied = n_kept + n_held
-    # Slots we are deleting, and exit-1 completions, stay empty this tick.
-    job_deficit = max(0, n_target - occupied - withheld)
 
     achieved_gbps = bps_to_gbps(rate.achieved_bps) if rate is not None and rate.fresh else 0.0
     if rate is not None and rate.fresh:
@@ -565,53 +563,28 @@ def _plan_cell(
     errors = rate.errors if rate is not None else state.last_errors.get(run_id, 0)
     errors_rising = rate is not None and errors > state.last_errors.get(run_id, 0)
 
-    recycle_blocked = bool(cell.shortfall) and (now - state.started_at) < loop.recycle_lfn_after_s
-    healthy = _sessions_healthy(jobs)
-
+    free = _free_indexes(jobs, n_target, remove_ids)
     reason = "hold"
     submit_n = 0
+    indexes: tuple[int, ...] = ()
     if stop_reason:
         reason = "stopped" if key in state.stopped else "setup"
-    elif recycle_blocked and job_deficit > 0:
-        reason = "recycle"
-    elif errors_rising and (job_deficit > 0 or credited < cell.rate_gbps):
+    elif errors_rising and (free or credited < cell.rate_gbps):
         reason = "errors"
-    else:
-        submit_n = job_deficit
-        # Uncapped N is min_jobs_per_cell. A low achieved rate is line rate,
-        # not a gap to fill with more jobs.
-        if (
-            not config.plan.uncapped
-            and submit_n == 0
-            and n_kept >= n_target
-            and healthy
-            and not errors_rising
-            and _rate_settled(kept, grace, now)
-        ):
-            floor = cell.rate_gbps * (1.0 - loop.rate_deadband_frac)
-            if credited < floor and slice_gbps > 0:
-                submit_n = max(1, math.ceil((cell.rate_gbps - credited) / slice_gbps))
-                reason = "undershoot"
-        elif submit_n > 0:
-            reason = "replenish"
-        submit_n = min(submit_n, loop.ramp_jobs_per_tick)
-        capped = _cap_submit(
+    elif free:
+        submit_n = min(len(free), loop.ramp_jobs_per_tick)
+        submit_n, cap_reason = _cap_submit(
             submit_n,
-            n_idle=n_idle,
-            dest_idle=dest_idle,
-            dest_inflight=dest_inflight,
-            global_inflight=global_inflight,
+            cell_room=n_target - n_idle,
+            dest_room=dest_ceiling - dest_inflight,
+            campaign_room=campaign_ceiling - global_inflight,
             submit_budget=submit_budget,
-            config=config,
         )
-        submit_n, cap_reason = capped
-        if submit_n == 0 and reason in ("replenish", "undershoot") and cap_reason:
+        indexes = tuple(free[:submit_n])
+        if submit_n > 0:
+            reason = "replenish"
+        elif cap_reason:
             reason = cap_reason
-        elif submit_n == 0 and job_deficit == 0 and reason == "hold":
-            reason = "hold"
-
-    nxt = _next_index(state, jobs, key)
-    indexes = tuple(range(nxt, nxt + submit_n))
     return (
         CellAction(
             source=cell.source,
@@ -637,22 +610,40 @@ def _plan_cell(
     )
 
 
+_OCCUPIED = frozenset({"Idle", "Running", "Transferring", "Held"})
+
+
+def _free_indexes(
+    jobs: list[JobRecord],
+    n_target: int,
+    remove_ids: set[str],
+) -> list[int]:
+    """Lowest indexes in ``0 .. X-1`` that no live job holds.
+
+    A job removed on this tick keeps its index until the next tick.
+    """
+    taken: set[int] = set()
+    for job in jobs:
+        index = parse_job_index(job)
+        if index is None or index < 0 or index >= n_target:
+            continue
+        if job.id in remove_ids or job.status in _OCCUPIED:
+            taken.add(index)
+    return [index for index in range(n_target) if index not in taken]
+
+
 def _cap_submit(
     submit_n: int,
     *,
-    n_idle: int,
-    dest_idle: int,
-    dest_inflight: int,
-    global_inflight: int,
+    cell_room: int,
+    dest_room: int,
+    campaign_room: int,
     submit_budget: int,
-    config: Config,
 ) -> tuple[int, str]:
-    loop = config.loop
     rooms = [
-        (loop.max_idle_jobs_per_cell - n_idle, "idle-cap"),
-        (loop.max_idle_jobs_per_dest - dest_idle, "idle-cap"),
-        (loop.max_jobs_per_dest - dest_inflight, "job-cap"),
-        (loop.max_jobs_global - global_inflight, "job-cap"),
+        (cell_room, "idle-cap"),
+        (dest_room, "job-cap"),
+        (campaign_room, "job-cap"),
         (submit_budget, "submit-cap"),
     ]
     reason = ""
@@ -662,15 +653,6 @@ def _cap_submit(
             submit_n = room
             reason = name
     return submit_n, reason
-
-
-def _next_index(state: LoopState, jobs: list[JobRecord], key: str) -> int:
-    observed = state.next_index.get(key, 0)
-    for job in jobs:
-        index = parse_job_index(job)
-        if index is not None:
-            observed = max(observed, index + 1)
-    return observed
 
 
 def _is_setup(job: JobRecord) -> bool:
@@ -723,35 +705,6 @@ def _is_dark(
         return False
     running_floor = _NEAR_ZERO * slice_bps
     return rate.n_series == 0 or rate.achieved_bps < running_floor
-
-
-def _rate_settled(jobs: list[JobRecord], grace: float, now: float) -> bool:
-    """True once every in-flight job is Running and past the scrape-lag grace.
-
-    A young job at ~0 is the token-bucket burst, not a reason to raise ``N``.
-    """
-    if not jobs:
-        return False
-    for job in jobs:
-        if job.status != "Running":
-            return False
-        age = job_age_s(job, now)
-        if age is None or age < grace:
-            return False
-    return True
-
-
-def _sessions_healthy(jobs: list[JobRecord]) -> bool:
-    fails = 0
-    oks = 0
-    for job in jobs:
-        if job.status != "Running":
-            continue
-        fails += job.chirp_sessions_fail or 0
-        oks += job.chirp_sessions_ok or 0
-    if fails == 0:
-        return True
-    return oks > fails
 
 
 def _int_map(raw: object) -> dict[str, int]:

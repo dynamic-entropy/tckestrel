@@ -88,7 +88,9 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["universe"] == "vanilla"
     assert items["transfer_executable"] == "true"
     assert items["arguments"] == f"-C {DEFAULT_CMSSW} -- run job.json"
-    assert items["transfer_input_files"] == f"job.json, files.txt, {tmp_path / 'xrdhover'}"
+    assert items["transfer_input_files"] == (
+        f"job.json, files_0.txt, stamp_proc.py, {tmp_path / 'xrdhover'}"
+    )
     assert items["+DesiredOS"] == "REQUIRED_OS"
     assert items["should_transfer_files"] == "YES"
     assert items["should_transfer_output"] == "YES"
@@ -105,7 +107,7 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["+TckestrelSource"] == '"T2_CH_CERN"'
     assert items["+TckestrelDest"] == '"T1_US_FNAL"'
     assert items["+TckestrelRunId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL"'
-    assert items["+TckestrelJobId"] == '"job.0"'
+    assert items["+TckestrelJobId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL__0"'
     assert items["request_cpus"] == "1"
     assert items["request_memory"] == "1024MB"
     assert items["request_disk"] == "2048MB"
@@ -113,7 +115,7 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["requirements"] == '(TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")'
     assert items["want_io_proxy"] == "true"
     assert "accounting_group" not in items
-    assert "environment" not in items
+    assert items["environment"] == '"TCKESTREL_INDEX=0"'
     assert text.endswith("queue\n")
     assert "transfer_executable" in text and "= true" in text
     assert "arguments" in text and f"-C {DEFAULT_CMSSW}" in text
@@ -150,7 +152,7 @@ def test_submit_text_includes_xrd_loglevel(tmp_path: Path) -> None:
         xrd_loglevel="Debug",
     )
     items = submit_items(spec)
-    assert items["environment"] == '"XRD_LOGLEVEL=Debug"'
+    assert items["environment"] == '"TCKESTREL_INDEX=0 XRD_LOGLEVEL=Debug"'
 
 
 def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
@@ -405,7 +407,7 @@ def test_submit_cell_dry_run_writes_sub(
     assert '"T1_US_FNAL"' in text
     assert str(result.spec.executable) in text
     assert (tmp_path / "job" / "job.json").is_file()
-    assert (tmp_path / "job" / "files.txt").is_file()
+    assert (tmp_path / "job" / "files_0.txt").is_file()
     assert (tmp_path / "job" / "logs").is_dir()
     assert (tmp_path / "job" / "run_xrdhover.sh").is_file()
     assert "run_xrdhover.sh" in text
@@ -606,19 +608,14 @@ def test_submit_plan_shares_filelist_and_varies_seed(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
-    campaign = write_link_campaign(tmp_path, n_files=4, file_bytes=1_000_000_000)
+    campaign = write_link_campaign(tmp_path, n_files=2, rate_gbps=0.2)
     matrix = tmp_path / "matrix.csv"
-    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,2.0\n", encoding="utf-8")
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
         filelists_dir=campaign,
-        plan={
-            "max_job_rate_gbps": 1.0,
-            "min_jobs_per_cell": 1,
-            "job_duration_s": 8,
-            "read_size_bytes": 1,
-        },
+        plan={"target_rate_gbps": 0.1, "read_size_bytes": 1},
     )
     config = load_config(yaml_path)
     backend = MappingBackend(
@@ -635,19 +632,19 @@ def test_submit_plan_shares_filelist_and_varies_seed(
         payload=_payload(tmp_path),
         submit=True,
     )
-    expected = (
-        "/eos/cms/store/mc/PREMIX/f0.root\n"
-        "/eos/cms/store/mc/PREMIX/f1.root\n"
-        "/eos/cms/store/mc/PREMIX/f2.root\n"
-        "/eos/cms/store/mc/PREMIX/f3.root\n"
-    )
     assert len(jobs) == 1
     assert jobs[0].spec.queue_count == 2
-    assert jobs[0].rendered.files_txt.read_text(encoding="utf-8") == expected
+    assert jobs[0].rendered.files_txt.read_text(encoding="utf-8") == (
+        "/eos/cms/store/mc/PREMIX/f0.root\n"
+    )
+    assert (jobs[0].rendered.job_json.parent / "files_1.txt").read_text(
+        encoding="utf-8"
+    ) == "/eos/cms/store/mc/PREMIX/f1.root\n"
     text = jobs[0].submit_file.read_text(encoding="utf-8")
     assert text.endswith("queue 2\n")
+    assert "files_0.txt" in text and "files_1.txt" in text
     assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 1")
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 134")
         for line in text.splitlines()
     )
     assert '"T2_CH_CERN__T1_US_FNAL__$(Process)"' in text
@@ -663,7 +660,9 @@ def test_submit_plan_shares_filelist_and_varies_seed(
 def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "job.json"
     path.write_text(
-        json.dumps({"run_id": "T2_CH_CERN__T1_UK_RAL", "seed": 1, "sinks": {"job_id": "x"}})
+        json.dumps(
+            {"run_id": "T2_CH_CERN__T1_UK_RAL", "seed": 1, "metrics": {"job_id": "x"}}
+        )
         + "\n",
         encoding="utf-8",
     )
@@ -671,24 +670,20 @@ def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.Mon
     stamp(path, int(os.environ["TCKESTREL_INDEX"]))
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert doc["seed"] == 5
-    assert doc["sinks"]["job_id"] == "T2_CH_CERN__T1_UK_RAL__4"
+    assert doc["metrics"]["job_id"] == "T2_CH_CERN__T1_UK_RAL__4"
 
 
 def test_submit_plan_proxy_failure_does_not_write_jobs(
     tmp_path: Path, monkeypatch: object
 ) -> None:
-    campaign = write_link_campaign(tmp_path, n_files=4, file_bytes=1_000_000_000)
+    campaign = write_link_campaign(tmp_path, n_files=1, rate_gbps=0.1)
     matrix = tmp_path / "matrix.csv"
-    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,2.0\n", encoding="utf-8")
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
         filelists_dir=campaign,
-        plan={
-            "max_job_rate_gbps": 1.0,
-            "job_duration_s": 8,
-            "read_size_bytes": 1,
-        },
+        plan={"read_size_bytes": 1},
     )
     config = load_config(yaml_path)
     backend = MappingBackend(

@@ -42,8 +42,8 @@ def test_planned_cell_rate_includes_overshoot(tmp_path: Path) -> None:
         plan={"max_job_rate_gbps": 1.0, "overshoot_percent": 10, "job_duration_s": 1800},
     )
     config = load_config(yaml_path)
-    assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.1)
-    assert planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.1)
+    assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.0)
+    assert planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.0)
 
 
 def test_eos_double_slash_normalized(fixtures_dir: Path, tmp_path: Path) -> None:
@@ -161,11 +161,11 @@ def test_old_premix_uses_site_map(tmp_path: Path) -> None:
     (campaign / "filelists").mkdir(parents=True)
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n"
-        "T2_CH_CERN,T1_DE_KIT,0.017,,filelists/T2_CH_CERN__T1_DE_KIT.csv,1,100,100,false\n",
+        "T2_CH_CERN,T1_DE_KIT,0.1,,filelists/T2_CH_CERN__T1_DE_KIT.csv,1,100000000000,100000000000,false\n",
         encoding="utf-8",
     )
     (campaign / "filelists" / "T2_CH_CERN__T1_DE_KIT.csv").write_text(
-        "file,size\n/store/mc/PREMIX/old.root,100\n",
+        "file,size\n/store/mc/PREMIX/old.root,100000000000\n",
         encoding="utf-8",
     )
     site_map = tmp_path / "site_map.csv"
@@ -175,7 +175,7 @@ def test_old_premix_uses_site_map(tmp_path: Path) -> None:
     )
     matrix = tmp_path / "matrix.csv"
     matrix.write_text(
-        "source,T1_DE_KIT\nT2_CH_CERN,0.017\n",
+        "source,T1_DE_KIT\nT2_CH_CERN,0.1\n",
         encoding="utf-8",
     )
     yaml_path = dump_controller(
@@ -256,7 +256,7 @@ def _link_config(
     tmp_path: Path,
     *,
     n_files: int = 4,
-    file_bytes: int = 1_000_000_000,
+    file_bytes: int = 100_000_000_000,
     rate_gbps: float = 2.0,
     duration_s: int = 8,
     max_job_rate_gbps: float = 1.0,

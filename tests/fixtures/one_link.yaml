@@ -3,14 +3,8 @@ matrix: one_link.csv
 filelists_dir: campaign
 
 plan:
-  max_job_rate_gbps: 0.1
-  min_jobs_per_cell: 1
   read_size_bytes: 8000000
-  max_bytes_per_session: 32000000
-  job_duration_s: 7200
+  max_session_bytes: 32000000
 
 submit:
   prom_path: /home/grid/rchauhan/prom/
-
-loop:
-  recycle_lfn_after_s: 7200

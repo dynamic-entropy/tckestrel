@@ -114,8 +114,8 @@ def test_render_cli_writes_job(
     captured = capsys.readouterr()
     assert code == 0
     assert (out / "job.json").is_file()
-    assert (out / "files.txt").is_file()
-    assert "17Mbps" in (out / "job.json").read_text(encoding="utf-8")
+    assert (out / "files_0.txt").is_file()
+    assert "100Mbps" in (out / "job.json").read_text(encoding="utf-8")
     assert "auto" not in (out / "job.json").read_text(encoding="utf-8")
     assert str(out / "job.json") in captured.out
 

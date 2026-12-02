@@ -194,7 +194,22 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
-# One queue N shares job.json. $(Process) arrives as TCKESTREL_INDEX.
+# Each proc reads its own slice. files.txt is what job.json names.
+index="${TCKESTREL_INDEX:-0}"
+case "$index" in
+  ''|*[!0-9]*)
+    echo "tckestrel: TCKESTREL_INDEX must be an integer" >&2
+    exit 2
+    ;;
+esac
+src="$SANDBOX/files_${index}.txt"
+if [ ! -f "$src" ]; then
+  echo "tckestrel: ${src} is not in the sandbox" >&2
+  exit 2
+fi
+cp "$src" "$SANDBOX/files.txt"
+
+# $(Process) arrives as TCKESTREL_INDEX. Stamp seed and metrics.job_id.
 if [ -n "${TCKESTREL_INDEX:-}" ]; then
   case "$TCKESTREL_INDEX" in
     ''|*[!0-9]*)

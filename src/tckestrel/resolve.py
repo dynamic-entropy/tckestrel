@@ -122,12 +122,12 @@ def planned_cell(config: Config, source: str, dest: str) -> PlannedCell:
 
 
 def planned_cell_rate(config: Config, source: str, dest: str) -> float:
-    """Cell hold (requested × overshoot): N × job_rate_gbps."""
+    """Cell token-bucket sum: X × plan.target_rate_gbps."""
     return planned_cell(config, source, dest).hold_rate_gbps
 
 
 def planned_job_rate(config: Config, source: str, dest: str) -> float:
-    """Per-job hold (R/N × overshoot) written as xrdhover ``target_rate``."""
+    """Per-job token bucket written as xrdhover ``target_rate``."""
     return planned_cell(config, source, dest).job_rate_gbps
 
 

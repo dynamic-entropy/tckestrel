@@ -12,9 +12,9 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.campaign_id == "test-6cell"
     assert config.matrix == (fixtures_dir / "matrix.csv").resolve()
     assert config.filelists_dir == (fixtures_dir / "campaign").resolve()
-    assert config.plan.max_job_rate_gbps == 0.1
-    assert config.plan.min_jobs_per_cell == 1
-    assert config.plan.job_duration_s == 7200
+    assert config.plan.target_rate_gbps == pytest.approx(0.1)
+    assert config.plan.uncapped is False
+    assert config.plan.wall_s == 8000
     assert config.payload.required_os == "rhel9"
     assert config.submit.requirements.cpus == 1
     assert config.submit.requirements.memory_mb == 1024
@@ -25,12 +25,10 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.submit.keep_claim_idle_s == 600
     assert config.submit.requirements.arch == "X86_64"
     assert config.submit.requirements.opsys == "LINUX"
-    assert config.plan.max_bytes_per_session == 32_000_000
+    assert config.plan.max_session_bytes == 32_000_000
     assert config.plan.read_size_bytes == 8_000_000
-    assert config.plan.target_rate_sum_gbps is None
-    assert config.plan.overshoot_percent == 0.0
-    assert config.loop.max_idle_jobs_per_cell == 4
-    assert config.loop.rate_deadband_frac == 0.05
+    assert config.loop.submits_per_minute == 10
+    assert config.loop.ramp_jobs_per_tick == 1
     assert config.auth.accounting_group is None
     assert config.auth.proxy is None
     assert config.submit.snapshot_interval_s == 30
@@ -113,12 +111,12 @@ def test_loop_section_loads(tmp_path: Path, fixtures_dir: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        loop={"max_idle_jobs_per_cell": 8, "recycle_lfn_after_s": 1800},
+        loop={"ramp_jobs_per_tick": 8, "submits_per_minute": 30},
         payload={"xrdhover_version": "v0.3.0", "required_os": "rhel9"},
     )
     config = load_config(yaml_path)
-    assert config.loop.max_idle_jobs_per_cell == 8
-    assert config.loop.recycle_lfn_after_s == 1800
+    assert config.loop.ramp_jobs_per_tick == 8
+    assert config.loop.submits_per_minute == 30
     assert config.payload.xrdhover_version == "0.3.0"
 
 
@@ -135,7 +133,7 @@ def test_missing_required_field(tmp_path: Path, fixtures_dir: Path) -> None:
         ),
         encoding="utf-8",
     )
-    with pytest.raises(ConfigError, match="max_job_rate_gbps"):
+    with pytest.raises(ConfigError, match="min_jobs_per_cell is deduced"):
         load_config(path)
 
 
@@ -365,33 +363,44 @@ def test_submit_arch_linux_amd64_alias(tmp_path: Path, fixtures_dir: Path) -> No
     assert load_config(yaml_path).submit.requirements.arch == "X86_64"
 
 
-def test_rejects_non_positive_rate(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_target_rate_zero_is_uncapped(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "uncapped.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"target_rate_gbps": 0},
+    )
+    config = load_config(path)
+    assert config.plan.target_rate_gbps == 0
+    assert config.plan.uncapped is True
+    assert config.plan.wall_s == 8000
+
+
+def test_rejects_negative_target_rate(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"max_job_rate_gbps": 0},
+        plan={"target_rate_gbps": -0.1},
     )
-    with pytest.raises(ConfigError, match="max_job_rate_gbps"):
+    with pytest.raises(ConfigError, match="target_rate_gbps"):
         load_config(path)
 
 
-def test_load_overshoot_percent(tmp_path: Path, fixtures_dir: Path) -> None:
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"overshoot_percent": 10},
+def test_deduced_plan_keys_name_the_replacement(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    path = tmp_path / "old.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "campaign_id": "old",
+                "matrix": str(fixtures_dir / "matrix.csv"),
+                "plan": {"overshoot_percent": 10},
+                "submit": {"prom_path": "/home/grid/rchauhan/prom/"},
+            }
+        ),
+        encoding="utf-8",
     )
-    assert load_config(yaml_path).plan.overshoot_percent == 10
-    assert load_config(yaml_path).plan.overshoot_factor == pytest.approx(1.1)
-
-
-def test_rejects_negative_overshoot_percent(tmp_path: Path, fixtures_dir: Path) -> None:
-    path = dump_controller(
-        tmp_path / "bad.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"overshoot_percent": -1},
-    )
-    with pytest.raises(ConfigError, match="overshoot_percent"):
+    with pytest.raises(ConfigError, match="overshoot_percent is deduced"):
         load_config(path)
 
 
@@ -405,105 +414,50 @@ def test_rejects_read_size_over_8mb(tmp_path: Path, fixtures_dir: Path) -> None:
         load_config(path)
 
 
-def test_uncapped_flag(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_max_session_defaults_to_read_size(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
-        tmp_path / "uncapped.yaml",
+        tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": True, "min_jobs_per_cell": 250},
+        plan={"read_size_bytes": 4_000_000},
     )
     config = load_config(path)
-    assert config.plan.uncapped is True
-    assert config.plan.max_job_rate_gbps is None
-    assert config.plan.min_jobs_per_cell == 250
-    assert config.plan.overshoot_percent == 0.0
-    assert config.plan.max_bytes_per_session == 0
-
-
-def test_uncapped_rejects_max_job_rate(tmp_path: Path, fixtures_dir: Path) -> None:
-    path = dump_controller(
-        tmp_path / "bad.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": True, "max_job_rate_gbps": 0.5},
-    )
-    with pytest.raises(ConfigError, match="max_job_rate_gbps"):
-        load_config(path)
-
-
-def test_uncapped_accepts_session_cap(tmp_path: Path, fixtures_dir: Path) -> None:
-    path = dump_controller(
-        tmp_path / "uncapped.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={
-            "uncapped": True,
-            "min_jobs_per_cell": 10,
-            "max_bytes_per_session": 32_000_000,
-        },
-    )
-    config = load_config(path)
-    assert config.plan.max_bytes_per_session == 32_000_000
-
-
-def test_uncapped_zero_max_bytes_reads_whole_file(
-    tmp_path: Path, fixtures_dir: Path
-) -> None:
-    path = dump_controller(
-        tmp_path / "whole.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": True, "min_jobs_per_cell": 10, "max_bytes_per_session": 0},
-    )
-    config = load_config(path)
-    assert config.plan.max_bytes_per_session == 0
+    assert config.plan.max_session_bytes == 4_000_000
 
 
 def test_rejects_old_max_bytes_per_file_key(tmp_path: Path, fixtures_dir: Path) -> None:
-    path = dump_controller(
-        tmp_path / "old.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"max_bytes_per_file": 32_000_000},
+    path = tmp_path / "old.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "campaign_id": "old",
+                "matrix": str(fixtures_dir / "matrix.csv"),
+                "plan": {"max_bytes_per_file": 32_000_000},
+                "submit": {"prom_path": "/home/grid/rchauhan/prom/"},
+            }
+        ),
+        encoding="utf-8",
     )
-    with pytest.raises(ConfigError, match="max_bytes_per_session"):
+    with pytest.raises(ConfigError, match="max_bytes_per_file is deduced"):
         load_config(path)
 
 
-def test_uncapped_rejects_overshoot(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_rejects_zero_max_session_bytes(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": True, "overshoot_percent": 10},
+        plan={"max_session_bytes": 0},
     )
-    with pytest.raises(ConfigError, match="overshoot_percent"):
+    with pytest.raises(ConfigError, match="max_session_bytes"):
         load_config(path)
 
 
-def test_rejects_uncapped_not_bool(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_proxy_ttl_covers_the_wall(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
-        tmp_path / "bad.yaml",
+        tmp_path / "short.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": "yes"},
+        auth={"proxy": {"min_ttl_s": 8000}},
     )
-    with pytest.raises(ConfigError, match="uncapped"):
-        load_config(path)
-
-
-def test_max_bytes_per_session_zero_reads_whole_open(
-    tmp_path: Path, fixtures_dir: Path
-) -> None:
-    path = dump_controller(
-        tmp_path / "whole.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"max_bytes_per_session": 0},
-    )
-    config = load_config(path)
-    assert config.plan.max_bytes_per_session == 0
-
-
-def test_rejects_max_bytes_per_session_negative(tmp_path: Path, fixtures_dir: Path) -> None:
-    path = dump_controller(
-        tmp_path / "bad.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        plan={"max_bytes_per_session": -1},
-    )
-    with pytest.raises(ConfigError, match="max_bytes_per_session"):
+    with pytest.raises(ConfigError, match="wall \\+ 300"):
         load_config(path)
 
 

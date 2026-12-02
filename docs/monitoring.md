@@ -41,7 +41,7 @@ the files after Prometheus scrapes node_exporter. The loop does not query
 Prometheus.
 
 `submit.prom_path` in the campaign YAML is the textfile directory. It is
-required. That string is copied into each job as `sinks.chirp.prom_path`.
+required. That string is copied into each job as `metrics.prom_path`.
 xrdhover strips a trailing slash and writes `xrdhover_{run_id}_{job_id}.prom`
 there. The schedd shadow creates the file as the job owner.
 

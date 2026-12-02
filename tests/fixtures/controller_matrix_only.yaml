@@ -2,8 +2,6 @@ campaign_id: test-6cell-matrix
 matrix: matrix.csv
 
 plan:
-  max_job_rate_gbps: 0.1
-  min_jobs_per_cell: 1
   read_size_bytes: 8000000
 
 submit:

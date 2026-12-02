@@ -4,7 +4,7 @@ tckestrel reads one nested YAML file (`--config`). Keys live under the CLI comma
 
 Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to this file, then the current working directory. `$HOME` and `~` are expanded.
 
-`plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional (defaults apply). The live file is edited on the CMS Connect schedd (`cmscon`); a local `examples/controller.yaml` is not used on submit.
+`plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional (defaults apply). The live file is `examples/controller.yaml` on the submit laptop. Do not copy it to cmscon or vocms059.
 
 ```yaml
 campaign_id: premix-2026-08-29
@@ -12,13 +12,9 @@ matrix: output/bidirectional.csv
 filelists_dir: output/2026-08-29/tckestrel_premix
 
 plan:
-  max_job_rate_gbps: 0.2
-  min_jobs_per_cell: 1
+  target_rate_gbps: 0.1
   read_size_bytes: 8000000
-  max_bytes_per_session: 32000000
-  job_duration_s: 1800
-  target_rate_sum_gbps: 0.4
-  overshoot_percent: 10
+  max_session_bytes: 8000000
 
 payload:
   xrdhover_version: "0.3.0"
@@ -42,14 +38,8 @@ auth:
     min_ttl_s: 25200
 
 loop:
-  max_idle_jobs_per_cell: 4
-  max_idle_jobs_per_dest: 20
-  max_jobs_per_dest: 50
-  max_jobs_global: 200
   submits_per_minute: 10
   min_job_lifetime_s: 120
-  recycle_lfn_after_s: 7200
-  rate_deadband_frac: 0.05
   ramp_jobs_per_tick: 1
 ```
 
@@ -66,36 +56,40 @@ Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` a
 
 ## `plan`
 
-Used by `tckestrel plan` (and by submit, which walks the plan). Two modes.
+Used by `tckestrel plan` (and by submit, which walks the plan). The matrix cell rate `R` (Gbps) is the only link-size input. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
 
-Capped (`uncapped: false`). For each matrix cell rate `R`:
-
-```text
-N = max(min_jobs_per_cell, ceil(R / max_job_rate_gbps))
-job_rate_gbps = (R / N) × (1 + overshoot_percent / 100)
-```
-
-Uncapped (`uncapped: true`):
+Paced (`target_rate_gbps` > 0):
 
 ```text
-N = min_jobs_per_cell
-target_rate = "uncapped"
+X = R / target_rate_gbps
 ```
 
-`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). In capped mode `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket. In uncapped mode there is no per-job rate, so `max_job_rate_gbps` and `overshoot_percent` are rejected. `max_bytes_per_session` omitted in that mode is `0`: one open reads to EOF. A positive value is a per-open cap in either mode. After Close, xrdhover may open the same file again and read another session from byte 0.
+`R` must be a positive integer multiple of `target_rate_gbps` (tolerance `1e-6`). Each job’s token bucket is exactly `target_rate_gbps`. `X` jobs sum to `R`. CERN→FNAL at 100 Gbps and 0.1 Gbps is 1000 jobs. `job.json` `target_rate` is that rate as an SI bit string (`0.1` → `"100Mbps"`).
+
+Uncapped (`target_rate_gbps: 0`):
+
+```text
+target_rate = "0"
+X = number of disjoint 100 GB slices in the cell sidecar
+```
+
+A cell with no sidecar cannot be planned. There is no jobs knob.
+
+Each job receives its own files, about `100_000_000_000` bytes, in sidecar order. No other job receives those files. A trailing group that does not fill another slice stays unused. A slice that cannot be filled makes that `X` impossible (`PlanError`).
+
+Wall seconds are `100e9 * 8 / (target_rate_gbps * 1e9)` when the rate is positive (8000 s at 0.1 Gbps). Uncapped uses 8000 s. Condor `MaxWallTimeMins` is `ceil(wall / 60)`.
+
+`X` is the number of Condor jobs for that cell. It is not xrdhover `max_inflight` (how many of those opens run at once; the JSON writes 16).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `max_job_rate_gbps` | when capped | | Cap on one job’s xrdhover `--rate`. A crash costs this much throughput until replenish. Must be > 0. Rejected when `uncapped` is true. |
-| `min_jobs_per_cell` | yes | | Floor on `N` when capped. The whole `N` when uncapped. Integer ≥ 1. |
-| `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 16 MiB. Not the LFN-pool slice and not bytes-per-file. |
-| `max_bytes_per_session` | no | `32000000` (32 MB) when capped; `0` when uncapped | Bytes from one Open..Close (`pattern.max_bytes`). `0` reads that open to EOF. A positive value stops the open at that many bytes, then Close. The file stays eligible: the next session may open it again from byte 0. Allowed when `uncapped` is true. Do not set this to a PREMIX file size. |
-| `job_duration_s` | no | `7200` | Job wall clock. Live hold: `1800`. |
-| `target_rate_sum_gbps` | no | unset (use matrix as-is) | Scale every matrix cell uniformly so rates sum to this. Spark 200 Gbps campaign → `10` for a 10 Gbps hold. |
-| `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Rejected when `uncapped` is true. |
-| `uncapped` | no | `false` | Write `target_rate: "uncapped"`. The token bucket does not pace. `N` is `min_jobs_per_cell`. Omit `max_job_rate_gbps` and `overshoot_percent`. `max_bytes_per_session` still applies; omitted means `0` (that open reads to EOF). |
+| `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps. `0` writes `target_rate: "0"` and takes `X` from the sidecar. Must be ≥ 0. |
+| `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
+| `max_session_bytes` | no | same as `read_size_bytes` | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are rejected. |
 
-Changing `max_job_rate_gbps`, `min_jobs_per_cell`, or `overshoot_percent` does not require a Spark rerun. Changing which sites or rates are in the matrix does.
+These keys are rejected. The error says the key is deduced and names the replacement: `min_jobs_per_cell`, `max_job_rate_gbps`, `overshoot_percent`, `uncapped`, and `target_rate_sum_gbps` (`target_rate_gbps`, or `0` for uncapped); `job_duration_s` (the 100 GB slice and `target_rate_gbps`); `max_bytes_per_file` and `max_bytes_per_session` (`max_session_bytes`).
+
+Changing `target_rate_gbps` changes `X` and the wall. The sidecar must still hold `X` slices of 100 GB. Changing which sites or rates are in the matrix requires a Spark rerun when the new `R` needs more slices.
 
 ## `payload`
 
@@ -117,8 +111,8 @@ Used by `tckestrel submit` (and `jobs` / `rm` for the pool). `condor_pool` is a 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `backend` | no | `condor` | Job scheduler. `condor` is HTCondor. `diracx` is reserved and rejected until a `JobBackend` adapter exists. |
-| `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `sinks.chirp.prom_path`. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
-| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`sinks.snapshot_interval`). Chirp ClassAds, `.prom` puts, and the loop's own `.prom` files share this clock. |
+| `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. A set path turns ClassAds on. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
+| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds, `.prom` puts, and the loop's own `.prom` files share this clock. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
@@ -170,26 +164,24 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 |---|---|---|---|
 | `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. Override with `--accounting-group` on `submit`. |
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
-| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL intended at Execute (≥ duration + 300s). Loaded; not checked yet. |
+| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ wall + 300 s. |
 
 `submit.accounting_group` and `submit.proxy_min_ttl_s` are rejected.
 
 ## `loop`
 
-`tckestrel loop` actuates these. One tick per matrix cell: reconcile Condor, sum Running chirp ClassAd gauges, then submit only the deficit that Idle+Running jobs have not already covered. Idle produces zero rate and still counts as in-flight. When the payload is rate-capped, the tick can raise `N` above the plan if the achieved rate stays below the cell target. When `plan.uncapped` is true, `N` stays `min_jobs_per_cell`: the tick only fills that count back up. It does not edit a running job’s `target_rate`.
+`tckestrel loop` actuates these. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, and Held occupy an index. A refill submits the lowest free indexes, at most `ramp_jobs_per_tick`, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
+
+Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `submits_per_minute` still limits the tick.
 
 `tckestrel loop --once` is a single tick. With no `--once`, the period is `submit.snapshot_interval_s` (override with `--interval`). State is `{filelists_dir}/.tckestrel/loop_state.json`.
 
-Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. Exit 1 and a Running job at ~0 after `min_job_lifetime_s` are removed and not replaced on that tick. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after the same grace. Recycle (more submits while `shortfall` is true) waits until `recycle_lfn_after_s`.
+Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A Running job at ~0 after `min_job_lifetime_s` is removed and not replaced on that tick. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after the same grace. A completed index is free on the next tick.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `max_idle_jobs_per_cell` | no | `4` | Max Idle jobs on one matrix cell. Stops submitting because Mbps is low while dest is still matching. |
-| `max_idle_jobs_per_dest` | no | `20` | Max Idle at one dest, summed across cells that land there. |
-| `max_jobs_per_dest` | no | `50` | Max Idle+Running at one dest. |
-| `max_jobs_global` | no | `200` | Max Idle+Running in the campaign. |
-| `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay overshoots if the whole deficit is queued in one tick. |
+| `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay piles up Idle jobs if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
-| `recycle_lfn_after_s` | no | `7200` | Cache-TTL policy for reusing LFNs on sidecar `shortfall` (control loop). Submit stamps the full sidecar; jobs sample it at random. |
-| `rate_deadband_frac` | no | `0.05` | Skip raising `N` above the plan when achieved rate is within this fraction of target. Replacing a finished job still happens, so `N` does not drift inside the band. Does not raise `N` when `plan.uncapped` is true. |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |
+
+These keys are rejected. The error says the key is deduced and names the replacement: `recycle_lfn_after_s` and `rate_deadband_frac` (refill stays inside `X`); `max_idle_jobs_per_cell` (`X - idle`); `max_idle_jobs_per_dest` and `max_jobs_per_dest` (the sum of `X` at that dest); `max_jobs_global` (the sum of `X` in the campaign).

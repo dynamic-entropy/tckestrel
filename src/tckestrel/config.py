@@ -12,9 +12,10 @@ DEFAULT_XRDHOVER_VERSION = "latest"
 DEFAULT_CMSSW = "CMSSW_20_1_0_pre2"
 DEFAULT_KEEP_CLAIM_IDLE_S = 600
 DEFAULT_SNAPSHOT_INTERVAL_S = 30
-DEFAULT_SESSION_MAX_BYTES = 32_000_000
 DEFAULT_READ_SIZE_BYTES = 8_000_000
 MAX_READ_SIZE_BYTES = 16 * 1024 * 1024
+SLICE_BYTES = 100_000_000_000
+DEFAULT_TARGET_RATE_GBPS = 0.1
 DEFAULT_CONDOR_ARCH = "X86_64"
 ALLOWED_ARCH = {
     "X86_64": "X86_64",
@@ -36,21 +37,30 @@ class ConfigError(ValueError):
     """Invalid or incomplete controller YAML."""
 
 
+def wall_seconds(target_rate_gbps: float) -> int:
+    """Seconds to move one 100 GB slice at ``target_rate_gbps``.
+
+    ``0`` (no token bucket) uses the same 8000 s as 0.1 Gbps.
+    """
+    if target_rate_gbps <= 0:
+        return 8000
+    seconds = SLICE_BYTES * 8 / (target_rate_gbps * 1_000_000_000)
+    return max(1, int(round(seconds)))
+
+
 @dataclass(frozen=True)
 class PlanConfig:
-    max_job_rate_gbps: float | None
-    min_jobs_per_cell: int
+    target_rate_gbps: float = DEFAULT_TARGET_RATE_GBPS
     read_size_bytes: int = DEFAULT_READ_SIZE_BYTES
-    max_bytes_per_session: int = DEFAULT_SESSION_MAX_BYTES
-    job_duration_s: int = 7200
-    target_rate_sum_gbps: float | None = None
-    overshoot_percent: float = 0.0
-    uncapped: bool = False
+    max_session_bytes: int = DEFAULT_READ_SIZE_BYTES
 
     @property
-    def overshoot_factor(self) -> float:
-        """Token-bucket multiplier: 10 → 1.1× requested rate."""
-        return 1.0 + self.overshoot_percent / 100.0
+    def uncapped(self) -> bool:
+        return self.target_rate_gbps == 0
+
+    @property
+    def wall_s(self) -> int:
+        return wall_seconds(self.target_rate_gbps)
 
 
 @dataclass(frozen=True)
@@ -102,16 +112,10 @@ class AuthConfig:
 
 @dataclass(frozen=True)
 class LoopConfig:
-    """Outer-loop caps. ``tckestrel loop`` enforces these on each tick."""
+    """Tick pacing. Job ceilings are the planned index count ``X``."""
 
-    max_idle_jobs_per_cell: int = 4
-    max_idle_jobs_per_dest: int = 20
-    max_jobs_per_dest: int = 50
-    max_jobs_global: int = 200
     submits_per_minute: int = 10
     min_job_lifetime_s: int = 120
-    recycle_lfn_after_s: int = 7200
-    rate_deadband_frac: float = 0.05
     ramp_jobs_per_tick: int = 1
 
 
@@ -316,8 +320,22 @@ def _first_present(
     return section[present[0]]
 
 
-MOVED_PLAN_KEYS = {
-    "max_bytes_per_file": "plan.max_bytes_per_session",
+# These keys are not inputs. The error names the value that replaces each one.
+DEDUCED_KEYS = {
+    ("plan", "min_jobs_per_cell"): "X from the matrix rate and plan.target_rate_gbps",
+    ("plan", "max_job_rate_gbps"): "plan.target_rate_gbps",
+    ("plan", "overshoot_percent"): "plan.target_rate_gbps",
+    ("plan", "uncapped"): "plan.target_rate_gbps 0",
+    ("plan", "target_rate_sum_gbps"): "the matrix cell rate",
+    ("plan", "job_duration_s"): "the 100 GB slice and plan.target_rate_gbps",
+    ("plan", "max_bytes_per_file"): "plan.max_session_bytes",
+    ("plan", "max_bytes_per_session"): "plan.max_session_bytes",
+    ("loop", "recycle_lfn_after_s"): "index refill",
+    ("loop", "rate_deadband_frac"): "X",
+    ("loop", "max_idle_jobs_per_cell"): "X - idle",
+    ("loop", "max_idle_jobs_per_dest"): "the sum of X at that dest",
+    ("loop", "max_jobs_per_dest"): "the sum of X at that dest",
+    ("loop", "max_jobs_global"): "the sum of X in the campaign",
 }
 
 MOVED_SUBMIT_KEYS = {
@@ -344,14 +362,9 @@ TOP_LEVEL_KEYS = frozenset(
 )
 PLAN_KEYS = frozenset(
     {
-        "max_job_rate_gbps",
-        "min_jobs_per_cell",
+        "target_rate_gbps",
         "read_size_bytes",
-        "max_bytes_per_session",
-        "job_duration_s",
-        "target_rate_sum_gbps",
-        "overshoot_percent",
-        "uncapped",
+        "max_session_bytes",
     }
 )
 PAYLOAD_KEYS = frozenset(
@@ -372,14 +385,8 @@ AUTH_KEYS = frozenset({"accounting_group", "proxy"})
 PROXY_KEYS = frozenset({"min_ttl_s"})
 LOOP_KEYS = frozenset(
     {
-        "max_idle_jobs_per_cell",
-        "max_idle_jobs_per_dest",
-        "max_jobs_per_dest",
-        "max_jobs_global",
         "submits_per_minute",
         "min_job_lifetime_s",
-        "recycle_lfn_after_s",
-        "rate_deadband_frac",
         "ramp_jobs_per_tick",
     }
 )
@@ -447,6 +454,12 @@ def _load_requirements(raw: dict, submit: dict) -> RequirementsConfig:
             minimum=1,
         ),
     )
+
+
+def _reject_deduced(sections: dict[str, dict]) -> None:
+    for (section, key), replacement in DEDUCED_KEYS.items():
+        if key in sections.get(section, {}):
+            raise ConfigError(f"{section}.{key} is deduced; {replacement} replaces it")
 
 
 def _reject_moved_keys(section: dict, moved: dict[str, str], section_name: str) -> None:
@@ -534,28 +547,6 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError("missing required field: matrix")
 
     plan = _section(raw, "plan", required=True)
-    uncapped = _require_bool("plan.uncapped", _opt(plan, "uncapped", False))
-    if uncapped and "max_job_rate_gbps" in plan:
-        raise ConfigError(
-            "plan.max_job_rate_gbps cannot be set when plan.uncapped is true; "
-            "N is plan.min_jobs_per_cell"
-        )
-    if uncapped and "overshoot_percent" in plan:
-        raise ConfigError(
-            "plan.overshoot_percent cannot be set when plan.uncapped is true"
-        )
-    _reject_moved_keys(plan, MOVED_PLAN_KEYS, "plan")
-    if "max_bytes_per_session" in plan:
-        max_bytes_per_session = _require_int(
-            "plan.max_bytes_per_session",
-            plan["max_bytes_per_session"],
-            minimum=0,
-        )
-    elif uncapped:
-        # One open reads to EOF. The path stays eligible after Close.
-        max_bytes_per_session = 0
-    else:
-        max_bytes_per_session = DEFAULT_SESSION_MAX_BYTES
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
     loop = _section(raw, "loop")
@@ -563,6 +554,7 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(
             "requirements must be submit.requirements, not a top-level section"
         )
+    _reject_deduced({"plan": plan, "loop": loop})
     _reject_unknown_keys(raw, TOP_LEVEL_KEYS, "controller YAML")
     _reject_unknown_keys(plan, PLAN_KEYS, "plan")
     _reject_unknown_keys(payload, PAYLOAD_KEYS, "payload")
@@ -573,50 +565,41 @@ def load_config(path: str | Path) -> Config:
     prom_path = str(_opt(submit, "prom_path", "") or "")
     if not prom_path:
         raise ConfigError("submit.prom_path is required")
+    read_size_bytes = _require_int(
+        "plan.read_size_bytes",
+        _opt(plan, "read_size_bytes", DEFAULT_READ_SIZE_BYTES),
+        minimum=1,
+        maximum=MAX_READ_SIZE_BYTES,
+    )
+    if "max_session_bytes" in plan:
+        max_session_bytes = _require_int(
+            "plan.max_session_bytes",
+            plan["max_session_bytes"],
+            minimum=1,
+        )
+    else:
+        max_session_bytes = read_size_bytes
+    plan_config = PlanConfig(
+        target_rate_gbps=_require_non_negative_float(
+            "plan.target_rate_gbps",
+            _opt(plan, "target_rate_gbps", DEFAULT_TARGET_RATE_GBPS),
+        ),
+        read_size_bytes=read_size_bytes,
+        max_session_bytes=max_session_bytes,
+    )
+    auth = _load_auth(raw)
+    if auth.proxy is not None and auth.proxy.min_ttl_s < plan_config.wall_s + 300:
+        raise ConfigError(
+            "auth.proxy.min_ttl_s must be >= wall + 300 "
+            f"({plan_config.wall_s + 300}s)"
+        )
 
     return Config(
         campaign_id=str(campaign_id),
         matrix=resolve_path(str(matrix_raw), config_dir),
         filelists_dir=_optional_path(raw, "filelists_dir", config_dir),
         site_map=_optional_path(raw, "site_map", config_dir),
-        plan=PlanConfig(
-            max_job_rate_gbps=(
-                None
-                if uncapped
-                else _require_positive_float(
-                    "plan.max_job_rate_gbps",
-                    _need(plan, "max_job_rate_gbps", "plan.max_job_rate_gbps"),
-                )
-            ),
-            min_jobs_per_cell=_require_int(
-                "plan.min_jobs_per_cell",
-                _need(plan, "min_jobs_per_cell", "plan.min_jobs_per_cell"),
-                minimum=1,
-            ),
-            read_size_bytes=_require_int(
-                "plan.read_size_bytes",
-                _opt(plan, "read_size_bytes", DEFAULT_READ_SIZE_BYTES),
-                minimum=1,
-                maximum=MAX_READ_SIZE_BYTES,
-            ),
-            max_bytes_per_session=max_bytes_per_session,
-            job_duration_s=_require_int(
-                "plan.job_duration_s",
-                _opt(plan, "job_duration_s", 7200),
-                minimum=1,
-            ),
-            target_rate_sum_gbps=_optional_positive_float(
-                "plan.target_rate_sum_gbps", _opt(plan, "target_rate_sum_gbps")
-            ),
-            overshoot_percent=(
-                0.0
-                if uncapped
-                else _require_non_negative_float(
-                    "plan.overshoot_percent", _opt(plan, "overshoot_percent", 0.0)
-                )
-            ),
-            uncapped=uncapped,
-        ),
+        plan=plan_config,
         payload=PayloadConfig(
             xrdhover_version=_xrdhover_version(
                 _opt(payload, "xrdhover_version", DEFAULT_XRDHOVER_VERSION)
@@ -640,28 +623,8 @@ def load_config(path: str | Path) -> Config:
             prom_path=prom_path,
             requirements=_load_requirements(raw, submit),
         ),
-        auth=_load_auth(raw),
+        auth=auth,
         loop=LoopConfig(
-            max_idle_jobs_per_cell=_require_int(
-                "loop.max_idle_jobs_per_cell",
-                _opt(loop, "max_idle_jobs_per_cell", 4),
-                minimum=0,
-            ),
-            max_idle_jobs_per_dest=_require_int(
-                "loop.max_idle_jobs_per_dest",
-                _opt(loop, "max_idle_jobs_per_dest", 20),
-                minimum=0,
-            ),
-            max_jobs_per_dest=_require_int(
-                "loop.max_jobs_per_dest",
-                _opt(loop, "max_jobs_per_dest", 50),
-                minimum=1,
-            ),
-            max_jobs_global=_require_int(
-                "loop.max_jobs_global",
-                _opt(loop, "max_jobs_global", 200),
-                minimum=1,
-            ),
             submits_per_minute=_require_int(
                 "loop.submits_per_minute",
                 _opt(loop, "submits_per_minute", 10),
@@ -671,15 +634,6 @@ def load_config(path: str | Path) -> Config:
                 "loop.min_job_lifetime_s",
                 _opt(loop, "min_job_lifetime_s", 120),
                 minimum=0,
-            ),
-            recycle_lfn_after_s=_require_int(
-                "loop.recycle_lfn_after_s",
-                _opt(loop, "recycle_lfn_after_s", 7200),
-                minimum=1,
-            ),
-            rate_deadband_frac=_require_frac(
-                "loop.rate_deadband_frac",
-                _opt(loop, "rate_deadband_frac", 0.05),
             ),
             ramp_jobs_per_tick=_require_int(
                 "loop.ramp_jobs_per_tick",

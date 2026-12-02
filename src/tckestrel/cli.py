@@ -669,7 +669,7 @@ def build_parser() -> argparse.ArgumentParser:
     job_files.add_argument(
         "--job-id",
         dest="job_id",
-        help="sinks.job_id (single-cell N=1 only; default SOURCE__DEST)",
+        help="metrics.job_id (single-cell X=1 only; default SOURCE__DEST)",
     )
     job_files.add_argument(
         "--validate",

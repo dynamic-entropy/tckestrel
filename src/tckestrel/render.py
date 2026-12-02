@@ -16,6 +16,7 @@ from tckestrel.rucio_backend import RucioBackend
 
 FILELIST_NAME = "files.txt"
 WORKLOAD_NAME = "job.json"
+MAX_INFLIGHT = 16
 Validator = Callable[[Path, Path], None]
 
 
@@ -34,12 +35,13 @@ class RenderedJob:
     job_json: Path
     files_txt: Path
     workload: dict[str, object]
+    file_lists: tuple[Path, ...] = ()
 
 
-def format_target_rate(uncapped: bool, gbps: float) -> str:
-    """xrdhover ``target_rate``. ``uncapped`` skips the token bucket."""
-    if uncapped:
-        return "uncapped"
+def format_target_rate(gbps: float) -> str:
+    """xrdhover ``target_rate``. ``0`` skips the token bucket."""
+    if gbps <= 0:
+        return "0"
     return format_si_bit_rate(gbps)
 
 
@@ -56,7 +58,7 @@ def format_si_bit_rate(gbps: float) -> str:
 
 def format_duration(seconds: int) -> str:
     if seconds < 1:
-        raise RenderError("job_duration_s must be >= 1")
+        raise RenderError("duration must be >= 1")
     if seconds % 3600 == 0:
         return f"{seconds // 3600}h"
     if seconds % 60 == 0:
@@ -67,7 +69,7 @@ def format_duration(seconds: int) -> str:
 def format_size(n: int) -> str:
     if n < 1:
         raise RenderError(
-            "plan.max_bytes_per_session / plan.read_size_bytes must be >= 1"
+            "plan.max_session_bytes / plan.read_size_bytes must be >= 1"
         )
     for unit, scale in (
         ("GiB", 1024**3),
@@ -88,24 +90,17 @@ def link_id(source: str, dest: str) -> str:
 
 
 def run_id_for(source: str, dest: str) -> str:
-    """Prom ``src_dst``. Shared by all N jobs on this cell.
+    """Prom ``src_dst``. Shared by every job on this cell.
 
-    Uniqueness is ``sinks.job_id``, a chirp label, not a Grafana dimension.
+    Uniqueness is ``metrics.job_id``, a chirp label, not a Grafana dimension.
     """
     return link_id(source, dest)
 
 
-def format_pattern_max_bytes(n: int) -> str:
-    """Bytes from one Open..Close. ``0`` reads that open to EOF, not ``auto``.
-
-    Closing the file does not retire it. The next session may open the same
-    path again and read another session from offset 0.
-    """
-    if n == 0:
-        return "0"
-    if n < 0:
-        raise RenderError("plan.max_bytes_per_session must be >= 0")
-    return format_size(n)
+def index_filelist_name(index: int) -> str:
+    if index < 0:
+        raise RenderError("job index must be >= 0")
+    return f"files_{index}.txt"
 
 
 def default_out_dir(config: Config, source: str, dest: str, job_id: str) -> Path:
@@ -124,7 +119,7 @@ def find_planned_cell(config: Config, source: str, dest: str) -> PlannedCell:
 
 
 def workload_seed(job_index: int) -> int:
-    """xrdhover RNG seed. Distinct per job so N copies of one filelist diverge."""
+    """Offset RNG seed. Job k uses seed k+1. The wrapper stamps the proc."""
     if job_index < 0:
         raise RenderError("job index must be >= 0")
     return job_index + 1
@@ -140,16 +135,14 @@ def build_workload(
 ) -> dict[str, object]:
     if not resolved.endpoint.startswith("root://"):
         raise RenderError(f"endpoint is not root:// : {resolved.endpoint}")
-    rate = format_target_rate(config.plan.uncapped, cell.job_rate_gbps)
-    size = format_pattern_max_bytes(config.plan.max_bytes_per_session)
+    rate = format_target_rate(cell.job_rate_gbps)
     read_size = format_size(config.plan.read_size_bytes)
-    if size == "auto":
-        raise RenderError("pattern.max_bytes must not be auto")
+    session = format_size(config.plan.max_session_bytes)
     name = link_id(resolved.source, resolved.dest)
     return {
         "schema_version": 1,
         "run_id": run_id_for(resolved.source, resolved.dest),
-        "duration": format_duration(config.plan.job_duration_s),
+        "duration": format_duration(config.plan.wall_s),
         "seed": seed,
         "auth": {"mode": "x509"},
         "targets": [
@@ -158,11 +151,10 @@ def build_workload(
                 "endpoint": resolved.endpoint,
                 "filelist": FILELIST_NAME,
                 "target_rate": rate,
-                "max_inflight": 16,
-                "pattern": {
-                    "type": "sequential",
+                "read_pattern": {
                     "read_size": read_size,
-                    "max_bytes": size,
+                    "max_session_bytes": session,
+                    "max_inflight": MAX_INFLIGHT,
                 },
             }
         ],
@@ -172,24 +164,41 @@ def build_workload(
             "connection_retry": 2,
             "request_timeout": 60,
         },
-            "sinks": {
-            "results_dir": "results",
-            "snapshot_interval": format_duration(config.submit.snapshot_interval_s),
+        "metrics": {
             "job_id": job_id,
-            "write_results": True,
-            "chirp": {
-                "classads": True,
-                "prom_path": config.submit.prom_path,
-            },
+            "interval": format_duration(config.submit.snapshot_interval_s),
+            "prom_path": config.submit.prom_path,
         },
     }
 
 
-def write_filelist(path: Path, resolved: ResolvedSlice) -> None:
-    if not resolved.pfns:
-        raise RenderError("resolved slice has no PFNs")
-    lines = [pfn.path for pfn in resolved.pfns]
+def write_filelist(path: Path, lines: list[str]) -> None:
+    if not lines:
+        raise RenderError("file list is empty")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_index_filelists(
+    dest_dir: Path,
+    paths: list[str],
+    slices: tuple[tuple[int, ...], ...],
+) -> tuple[Path, ...]:
+    """One path list per job index. Two jobs never share a path."""
+    if not slices:
+        raise RenderError("cell has no 100 GB slices to write")
+    written: list[Path] = []
+    for index, members in enumerate(slices):
+        chosen: list[str] = []
+        for member in members:
+            if member < 0 or member >= len(paths):
+                raise RenderError(
+                    f"slice {index} index {member} is outside the resolved file list"
+                )
+            chosen.append(paths[member])
+        path = dest_dir / index_filelist_name(index)
+        write_filelist(path, chosen)
+        written.append(path)
+    return tuple(written)
 
 
 def validate_workload(job_json: Path, binary: Path) -> None:
@@ -238,8 +247,11 @@ def render_cell(
     dest_dir.mkdir(parents=True, exist_ok=True)
     workload = build_workload(config, planned, stamped, issued, seed=seed)
     job_json = dest_dir / WORKLOAD_NAME
-    files_txt = dest_dir / FILELIST_NAME
-    write_filelist(files_txt, stamped)
+    lists = write_index_filelists(
+        dest_dir,
+        [pfn.path for pfn in stamped.pfns],
+        planned.file_slices,
+    )
     job_json.write_text(json.dumps(workload, indent=2) + "\n", encoding="utf-8")
     if validate is not None:
         if xrdhover is None:
@@ -253,6 +265,7 @@ def render_cell(
         job_id=issued,
         run_id=str(workload["run_id"]),
         job_json=job_json,
-        files_txt=files_txt,
+        files_txt=lists[0],
         workload=workload,
+        file_lists=lists,
     )

@@ -1,13 +1,12 @@
-"""Build the per-cell plan: N, job rate, and optional Spark join."""
+"""Build the per-cell plan: X jobs, each holding plan.target_rate_gbps."""
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
-from tckestrel.campaign import CampaignError, Link, load_links, sidecar_exists
-from tckestrel.config import Config
-from tckestrel.matrix import Cell, load_cells
+from tckestrel.campaign import CampaignError, Link, load_links, load_sidecar_rows, sidecar_exists
+from tckestrel.config import SLICE_BYTES, Config
+from tckestrel.matrix import load_cells
 
 
 class PlanError(ValueError):
@@ -25,6 +24,7 @@ class PlannedCell:
     n_files: int | None
     shortfall: bool | None
     missing: bool = False
+    file_slices: tuple[tuple[int, ...], ...] = ()
 
     @property
     def n(self) -> int:
@@ -32,96 +32,131 @@ class PlannedCell:
 
     @property
     def hold_rate_gbps(self) -> float:
-        """Token-bucket cell sum: requested ``rate_gbps`` × overshoot factor."""
+        """Token-bucket sum. X jobs at ``target_rate_gbps`` equal the cell rate."""
         return self.n_jobs * self.job_rate_gbps
 
 
-def derive_n(rate_gbps: float, max_job_rate_gbps: float, min_jobs_per_cell: int) -> int:
-    if max_job_rate_gbps <= 0:
-        raise PlanError("plan.max_job_rate_gbps must be > 0")
-    return max(min_jobs_per_cell, math.ceil(rate_gbps / max_job_rate_gbps))
+def jobs_for_rate(rate_gbps: float, target_rate_gbps: float) -> int:
+    """X = R / plan.target_rate_gbps. R must be a positive integer multiple."""
+    if target_rate_gbps <= 0:
+        raise PlanError("plan.target_rate_gbps must be > 0 to derive X from the matrix rate")
+    if rate_gbps <= 0:
+        raise PlanError("matrix rate must be > 0")
+    ratio = rate_gbps / target_rate_gbps
+    nearest = round(ratio)
+    if nearest < 1 or abs(ratio - nearest) > 1e-6:
+        raise PlanError(
+            f"matrix rate {rate_gbps} Gbps is not a positive integer multiple of "
+            f"plan.target_rate_gbps {target_rate_gbps}"
+        )
+    return int(nearest)
 
 
-def derive_job_rate(rate_gbps: float, n_jobs: int) -> float:
-    if n_jobs < 1:
-        raise PlanError("N must be >= 1")
-    return rate_gbps / n_jobs
+def slice_indexes(sizes: list[int], slice_bytes: int = SLICE_BYTES) -> list[list[int]]:
+    """Group sidecar rows, in order, into disjoint slices of ``slice_bytes``.
 
-
-def apply_overshoot(rate_gbps: float, overshoot_percent: float) -> float:
-    """Inflate a requested rate for the xrdhover token bucket.
-
-    ``overshoot_percent`` 10 → 1.1×. ``N`` is still derived from the
-    requested rate; only the token-bucket hold grows.
+    A file larger than the slice is its own slice. A trailing group that does
+    not reach the slice is unused.
     """
-    if overshoot_percent < 0:
-        raise PlanError("plan.overshoot_percent must be >= 0")
-    return rate_gbps * (1.0 + overshoot_percent / 100.0)
+    if slice_bytes < 1:
+        raise PlanError("slice size must be >= 1")
+    groups: list[list[int]] = []
+    current: list[int] = []
+    total = 0
+    for index, size in enumerate(sizes):
+        if size < 0:
+            raise PlanError("sidecar byte size must be >= 0")
+        current.append(index)
+        total += size
+        if total >= slice_bytes:
+            groups.append(current)
+            current = []
+            total = 0
+    return groups
 
 
-def scale_cells(cells: list[Cell], target_sum_gbps: float | None) -> list[Cell]:
-    """Uniformly scale matrix rates so they sum to ``target_sum_gbps``."""
-    if target_sum_gbps is None:
-        return cells
-    current = sum(cell.rate_gbps for cell in cells)
-    if current <= 0:
-        raise PlanError("matrix rate sum must be > 0 to scale")
-    factor = target_sum_gbps / current
-    return [
-        Cell(source=cell.source, dest=cell.dest, rate_gbps=cell.rate_gbps * factor)
-        for cell in cells
-    ]
+def _sizes(link: Link) -> list[int]:
+    try:
+        rows = load_sidecar_rows(link.sidecar)
+    except CampaignError as exc:
+        raise PlanError(str(exc)) from exc
+    sizes: list[int] = []
+    for row in rows:
+        if row.size_bytes is None:
+            raise PlanError(f"sidecar row has no byte size: {link.sidecar}")
+        sizes.append(row.size_bytes)
+    return sizes
 
 
-def _jobs_for_cell(cell: Cell, config: Config) -> tuple[int, float]:
-    """Job count and per-job token-bucket rate.
+def _assign(cell_rate: float, config: Config, link: Link | None, *, missing: bool) -> tuple[int, float, tuple[tuple[int, ...], ...]]:
+    target = config.plan.target_rate_gbps
+    if target == 0:
+        if missing or link is None:
+            raise PlanError(
+                "plan.target_rate_gbps 0 needs a sidecar for every cell; "
+                "X is how many 100 GB slices that sidecar yields"
+            )
+        groups = slice_indexes(_sizes(link))
+        if not groups:
+            raise PlanError(
+                f"{link.source},{link.dest} sidecar cannot fill a 100 GB slice"
+            )
+        return len(groups), 0.0, tuple(tuple(group) for group in groups)
 
-    Capped: ``N`` splits ``R`` under ``max_job_rate_gbps``. Uncapped: ``N`` is
-    ``min_jobs_per_cell`` and the payload rate is not a number.
-    """
-    if config.plan.uncapped:
-        return config.plan.min_jobs_per_cell, 0.0
-    rate_cap = config.plan.max_job_rate_gbps
-    if rate_cap is None:
-        raise PlanError("plan.max_job_rate_gbps is required when plan.uncapped is false")
-    n_jobs = derive_n(cell.rate_gbps, rate_cap, config.plan.min_jobs_per_cell)
-    job_rate = apply_overshoot(
-        derive_job_rate(cell.rate_gbps, n_jobs), config.plan.overshoot_percent
-    )
-    return n_jobs, job_rate
+    n_jobs = jobs_for_rate(cell_rate, target)
+    if missing or link is None:
+        return n_jobs, target, ()
+    groups = slice_indexes(_sizes(link))
+    if len(groups) < n_jobs:
+        raise PlanError(
+            f"{link.source},{link.dest} sidecar has {len(groups)} full 100 GB slices; "
+            f"X is {n_jobs}"
+        )
+    assigned = tuple(tuple(group) for group in groups[:n_jobs])
+    return n_jobs, target, assigned
 
 
-def _from_cell(cell: Cell, config: Config, link: Link | None, *, missing: bool) -> PlannedCell:
-    n_jobs, job_rate = _jobs_for_cell(cell, config)
+def _from_cell(cell_rate: float, source: str, dest: str, config: Config, link: Link | None, *, missing: bool) -> PlannedCell:
+    n_jobs, job_rate, slices = _assign(cell_rate, config, link, missing=missing)
     if missing or link is None:
         return PlannedCell(
-            source=cell.source,
-            dest=cell.dest,
-            rate_gbps=cell.rate_gbps,
+            source=source,
+            dest=dest,
+            rate_gbps=cell_rate,
             n_jobs=n_jobs,
             job_rate_gbps=job_rate,
             rse=None,
             n_files=None,
             shortfall=None,
             missing=missing,
+            file_slices=slices,
         )
     return PlannedCell(
-        source=cell.source,
-        dest=cell.dest,
-        rate_gbps=cell.rate_gbps,
+        source=source,
+        dest=dest,
+        rate_gbps=cell_rate,
         n_jobs=n_jobs,
         job_rate_gbps=job_rate,
         rse=link.rse,
         n_files=link.n_files,
         shortfall=link.shortfall,
         missing=False,
+        file_slices=slices,
     )
 
 
 def build_plan(config: Config) -> list[PlannedCell]:
-    cells = scale_cells(load_cells(config.matrix), config.plan.target_rate_sum_gbps)
+    cells = load_cells(config.matrix)
     if config.filelists_dir is None:
-        return [_from_cell(cell, config, None, missing=False) for cell in cells]
+        if config.plan.uncapped:
+            raise PlanError(
+                "plan.target_rate_gbps 0 needs a sidecar for every cell; "
+                "X is how many 100 GB slices that sidecar yields"
+            )
+        return [
+            _from_cell(cell.rate_gbps, cell.source, cell.dest, config, None, missing=False)
+            for cell in cells
+        ]
 
     try:
         links = load_links(config.filelists_dir)
@@ -132,7 +167,9 @@ def build_plan(config: Config) -> list[PlannedCell]:
     for cell in cells:
         link = links.get((cell.source, cell.dest))
         missing = link is None or not sidecar_exists(link)
-        planned.append(_from_cell(cell, config, link, missing=missing))
+        planned.append(
+            _from_cell(cell.rate_gbps, cell.source, cell.dest, config, link, missing=missing)
+        )
     return planned
 
 

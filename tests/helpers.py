@@ -15,11 +15,32 @@ def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
     return path
 
 
+_PLAN_KEEP = frozenset({"target_rate_gbps", "read_size_bytes", "max_session_bytes"})
+_LOOP_KEEP = frozenset({"submits_per_minute", "min_job_lifetime_s", "ramp_jobs_per_tick"})
+
+
 def _plan_body(plan: dict | None) -> dict:
-    body = {"min_jobs_per_cell": 1, **(plan or {})}
-    if not body.get("uncapped"):
-        body.setdefault("max_job_rate_gbps", 0.1)
+    """Keep the new plan keys. Map the old rate knob onto ``target_rate_gbps``."""
+    src = dict(plan or {})
+    body = {key: src[key] for key in _PLAN_KEEP if key in src}
+    if "target_rate_gbps" not in body:
+        if src.get("uncapped"):
+            body["target_rate_gbps"] = 0
+        elif "max_job_rate_gbps" in src:
+            body["target_rate_gbps"] = src["max_job_rate_gbps"]
+    if "max_session_bytes" not in body and src.get("max_bytes_per_session") not in (
+        None,
+        0,
+    ):
+        body["max_session_bytes"] = src["max_bytes_per_session"]
     return body
+
+
+def _loop_body(loop: dict | None) -> dict | None:
+    if not loop:
+        return None
+    body = {key: loop[key] for key in _LOOP_KEEP if key in loop}
+    return body or None
 
 
 def dump_controller(
@@ -52,8 +73,9 @@ def dump_controller(
         body["payload"] = payload
     if auth:
         body["auth"] = auth
-    if loop:
-        body["loop"] = loop
+    kept_loop = _loop_body(loop)
+    if kept_loop:
+        body["loop"] = kept_loop
     path.write_text(yaml.safe_dump(body), encoding="utf-8")
     return path
 
@@ -62,7 +84,7 @@ def write_link_campaign(
     tmp_path: Path,
     *,
     n_files: int = 4,
-    file_bytes: int = 1_000_000_000,
+    file_bytes: int = 100_000_000_000,
     source: str = "T2_CH_CERN",
     dest: str = "T1_US_FNAL",
     rate_gbps: float = 2.0,

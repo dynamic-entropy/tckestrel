@@ -8,7 +8,6 @@ from tckestrel.config import load_config
 from tckestrel.render import (
     RenderError,
     format_duration,
-    format_pattern_max_bytes,
     format_si_bit_rate,
     format_size,
     format_target_rate,
@@ -36,16 +35,14 @@ def test_format_duration() -> None:
     assert format_duration(120) == "2m"
 
 
-def test_format_target_rate_uncapped() -> None:
-    assert format_target_rate(True, 1.0) == "uncapped"
-    assert format_target_rate(False, 1.0) == "1Gbps"
+def test_format_target_rate_zero_skips_the_bucket() -> None:
+    assert format_target_rate(0) == "0"
+    assert format_target_rate(1.0) == "1Gbps"
 
 
 def test_render_uncapped_skips_token_bucket(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
-    config = replace(
-        config, plan=replace(config.plan, uncapped=True, max_bytes_per_session=0)
-    )
+    config = replace(config, plan=replace(config.plan, target_rate_gbps=0.0))
     backend = MappingBackend({CERN_LFN: CERN_PFN})
     result = render_cell(
         config,
@@ -57,35 +54,10 @@ def test_render_uncapped_skips_token_bucket(fixtures_dir: Path, tmp_path: Path) 
         cache=PrefixCache(tmp_path / "cache.json"),
     )
     target = result.workload["targets"][0]
-    assert target["target_rate"] == "uncapped"
-    assert target["max_inflight"] == 16
-    assert target["pattern"]["read_size"] == "8MB"
-    assert target["pattern"]["max_bytes"] == "0"
-
-
-def test_render_uncapped_keeps_session_cap(fixtures_dir: Path, tmp_path: Path) -> None:
-    config = load_config(fixtures_dir / "controller.yaml")
-    config = replace(
-        config, plan=replace(config.plan, uncapped=True, max_bytes_per_session=32_000_000)
-    )
-    backend = MappingBackend({CERN_LFN: CERN_PFN})
-    result = render_cell(
-        config,
-        "T2_CH_CERN",
-        "T1_US_FNAL",
-        job_id="render.0",
-        out_dir=tmp_path / "job",
-        backend=backend,
-        cache=PrefixCache(tmp_path / "cache.json"),
-    )
-    target = result.workload["targets"][0]
-    assert target["target_rate"] == "uncapped"
-    assert target["pattern"]["max_bytes"] == "32MB"
-
-
-def test_format_pattern_max_bytes_zero_is_eof() -> None:
-    assert format_pattern_max_bytes(0) == "0"
-    assert format_pattern_max_bytes(32_000_000) == "32MB"
+    assert target["target_rate"] == "0"
+    assert target["read_pattern"]["read_size"] == "8MB"
+    assert target["read_pattern"]["max_session_bytes"] == "32MB"
+    assert target["read_pattern"]["max_inflight"] == 16
 
 
 def test_format_size() -> None:
@@ -101,24 +73,6 @@ def test_workload_seed_is_one_based() -> None:
     assert workload_seed(1) == 2
     with pytest.raises(RenderError, match="job index"):
         workload_seed(-1)
-
-
-def test_render_whole_file_when_max_bytes_is_zero(fixtures_dir: Path, tmp_path: Path) -> None:
-    config = load_config(fixtures_dir / "controller.yaml")
-    config = replace(config, plan=replace(config.plan, max_bytes_per_session=0))
-    backend = MappingBackend({CERN_LFN: CERN_PFN})
-    result = render_cell(
-        config,
-        "T2_CH_CERN",
-        "T1_US_FNAL",
-        job_id="render.0",
-        out_dir=tmp_path / "job",
-        backend=backend,
-        cache=PrefixCache(tmp_path / "cache.json"),
-    )
-    pattern = result.workload["targets"][0]["pattern"]
-    assert pattern["max_bytes"] == "0"
-    assert pattern["read_size"] == "8MB"
 
 
 def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
@@ -141,26 +95,24 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
         "auth",
         "targets",
         "client_tuning",
-        "sinks",
+        "metrics",
     }
     assert result.workload["schema_version"] == 1
     assert result.workload["run_id"] == "T2_CH_CERN__T1_US_FNAL"
-    assert result.workload["duration"] == "2h"
+    assert result.workload["duration"] == "8000s"
     assert result.workload["seed"] == 1
     assert result.workload["auth"] == {"mode": "x509"}
     target = result.workload["targets"][0]
     assert target["name"] == "T2_CH_CERN__T1_US_FNAL"
     assert target["endpoint"] == "root://eoscms.cern.ch:1094/"
     assert target["filelist"] == "files.txt"
-    assert target["target_rate"] == "17Mbps"
-    assert target["pattern"]["read_size"] == "8MB"
-    assert target["pattern"]["max_bytes"] == "32MB"
-    assert target["pattern"]["max_bytes"] != "auto"
-    assert result.workload["sinks"]["job_id"] == "render.0"
-    assert "pushgateway" not in result.workload["sinks"]
-    assert result.workload["sinks"]["snapshot_interval"] == "30s"
-    assert result.workload["sinks"]["chirp"]["prom_path"] == "/home/grid/rchauhan/prom/"
-    assert result.workload["sinks"]["chirp"]["classads"] is True
+    assert target["target_rate"] == "100Mbps"
+    assert target["read_pattern"]["read_size"] == "8MB"
+    assert target["read_pattern"]["max_session_bytes"] == "32MB"
+    assert target["read_pattern"]["max_inflight"] == 16
+    assert result.workload["metrics"]["job_id"] == "render.0"
+    assert result.workload["metrics"]["interval"] == "30s"
+    assert result.workload["metrics"]["prom_path"] == "/home/grid/rchauhan/prom/"
     assert result.job_json.is_file()
     assert result.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/cern-fnal.root\n"
@@ -250,9 +202,9 @@ def test_render_includes_chirp_when_prom_path_set(
         backend=backend,
         cache=PrefixCache(tmp_path / "cache.json"),
     )
-    chirp = result.workload["sinks"]["chirp"]
-    assert chirp["classads"] is True
-    assert chirp["prom_path"] == "/var/lib/node_exporter/textfile_collector/"
+    assert result.workload["metrics"]["prom_path"] == (
+        "/var/lib/node_exporter/textfile_collector/"
+    )
 
 
 def test_render_always_includes_chirp(fixtures_dir: Path, tmp_path: Path) -> None:
@@ -267,5 +219,4 @@ def test_render_always_includes_chirp(fixtures_dir: Path, tmp_path: Path) -> Non
         backend=backend,
         cache=PrefixCache(tmp_path / "cache.json"),
     )
-    assert result.workload["sinks"]["chirp"]["classads"] is True
-    assert result.workload["sinks"]["chirp"]["prom_path"] == "/home/grid/rchauhan/prom/"
+    assert result.workload["metrics"]["prom_path"] == "/home/grid/rchauhan/prom/"

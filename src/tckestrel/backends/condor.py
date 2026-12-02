@@ -55,17 +55,21 @@ def campaign_constraint(
     return " && ".join(parts)
 
 
+def _transfer_inputs(spec: JobSpec) -> str:
+    lists = ", ".join(f"files_{index}.txt" for index in range(spec.queue_count))
+    names = f"job.json, {lists}, stamp_proc.py"
+    if spec.payload is not None:
+        return f"{names}, {spec.payload}"
+    return names
+
+
 def submit_items(spec: JobSpec) -> dict[str, str]:
     items = {
         "universe": "vanilla",
         "executable": str(spec.executable),
         "transfer_executable": "true",
         "arguments": f"-C {spec.cmssw} -- run job.json",
-        "transfer_input_files": (
-            f"job.json, files.txt, {spec.payload}"
-            if spec.payload is not None
-            else "job.json, files.txt"
-        ),
+        "transfer_input_files": _transfer_inputs(spec),
         "should_transfer_files": "YES",
         "should_transfer_output": "YES",
         "when_to_transfer_output": "ON_EXIT_OR_EVICT",
@@ -91,9 +95,9 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
         "+TckestrelDest": ad_string(spec.dest),
         "+TckestrelRunId": ad_string(spec.run_id),
         "+TckestrelJobId": (
-            ad_string(spec.job_id)[:-1] + '__$(Process)"'
+            ad_string(spec.run_id)[:-1] + '__$(Process)"'
             if spec.queue_count > 1
-            else ad_string(spec.job_id)
+            else ad_string(f"{spec.run_id}__0")
         ),
         "+DESIRED_Sites": ad_string(spec.dest),
         "want_io_proxy": "true",
@@ -102,14 +106,6 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
         if spec.max_wall_time_mins < 1:
             raise CondorError("MaxWallTimeMins must be >= 1")
         items["+MaxWallTimeMins"] = str(spec.max_wall_time_mins)
-    if spec.queue_count > 1:
-        items["transfer_input_files"] = (
-            f"job.json, files.txt, stamp_proc.py, {spec.payload}"
-            if spec.payload is not None
-            else "job.json, files.txt, stamp_proc.py"
-        )
-        # Last proc to finish must not overwrite another's results/ in initialdir.
-        items["transfer_output_remaps"] = '"results=results_$(Process)"'
     if spec.accounting_group:
         items["accounting_group"] = spec.accounting_group
         items["+AccountingGroup"] = ad_string(spec.accounting_group)
@@ -119,6 +115,8 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
     env: list[str] = []
     if spec.queue_count > 1:
         env.append("TCKESTREL_INDEX=$(Process)")
+    else:
+        env.append("TCKESTREL_INDEX=0")
     if spec.xrd_loglevel:
         env.append(f"XRD_LOGLEVEL={spec.xrd_loglevel}")
     if env:

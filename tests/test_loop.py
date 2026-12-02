@@ -191,43 +191,32 @@ def test_cern_ral_five_thousand_idle_holds_for_three_ticks(tmp_path: Path) -> No
         assert action.achieved_gbps == pytest.approx(0.0)
 
 
-def test_idle_cap_blocks_submit_while_achieved_is_zero(tmp_path: Path) -> None:
-    config = _config(
-        tmp_path,
-        1.0,
-        plan={"max_job_rate_gbps": 0.1, "min_jobs_per_cell": 1},
-        loop={"max_idle_jobs_per_cell": 4, "ramp_jobs_per_tick": 10},
-    )
-    jobs = [_job(index) for index in range(4)]
-    actions = _tick(config, jobs, LoopState(started_at=NOW))
-    action = actions[0]
+def test_full_idle_set_holds(tmp_path: Path) -> None:
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
+    jobs = [_job(index) for index in range(10)]
+    action = _tick(config, jobs, LoopState(started_at=NOW))[0]
     assert action.n_target == 10
-    assert action.n_idle == 4
+    assert action.n_idle == 10
     assert action.submit_n == 0
-    assert action.reason == "idle-cap"
+    assert action.reason == "hold"
 
 
-def test_default_dest_cap_stops_a_five_thousand_job_ramp(tmp_path: Path) -> None:
-    """Defaults stop at 50 jobs/dest. The 5k challenge has to raise that cap."""
+def test_ramp_is_limited_by_x(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
         500.0,
-        plan={"max_job_rate_gbps": 0.1, "min_jobs_per_cell": 1},
-        loop={
-            "ramp_jobs_per_tick": 100,
-            "submits_per_minute": 200,
-            "max_idle_jobs_per_cell": 5000,
-            "max_idle_jobs_per_dest": 5000,
-        },
+        plan={"target_rate_gbps": 0.1},
+        loop={"ramp_jobs_per_tick": 100, "submits_per_minute": 200},
     )
     state = LoopState(started_at=NOW)
     first = _tick(config, [], state)[0]
-    assert first.submit_n == 50
+    assert first.submit_n == 100
     assert first.n_target == 5000
-    jobs = [_job(index) for index in range(50)]
+    assert first.job_indexes == tuple(range(100))
+    jobs = [_job(index) for index in range(100)]
     second = _tick(config, jobs, state)[0]
-    assert second.submit_n == 0
-    assert second.reason == "job-cap"
+    assert second.submit_n == 100
+    assert second.job_indexes[0] == 100
 
 
 def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
@@ -267,8 +256,8 @@ def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
     assert state.next_index[cell_key(SOURCE, DEST)] == 10
 
 
-def test_exit_one_is_not_replaced(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.4, plan={"max_job_rate_gbps": 0.1})
+def test_completed_index_is_submitted_again(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
         _job(i, status="Running", chirp_achieved_rate=slice_bps, chirp_wall_s=400.0)
@@ -281,7 +270,8 @@ def test_exit_one_is_not_replaced(tmp_path: Path) -> None:
         LoopState(started_at=NOW),
     )[0]
     assert action.n_target == 4
-    assert action.submit_n == 0
+    assert action.submit_n == 1
+    assert action.job_indexes == (3,)
     assert action.remove == ()
 
 
@@ -419,12 +409,12 @@ def test_dest_mismatch_is_removed_after_grace(tmp_path: Path) -> None:
     assert action.submit_n == 0
 
 
-def test_undershoot_adds_jobs_inside_ramp(tmp_path: Path) -> None:
+def test_low_rate_does_not_add_jobs_past_x(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
         1.0,
-        plan={"max_job_rate_gbps": 0.1},
-        loop={"ramp_jobs_per_tick": 10, "max_idle_jobs_per_cell": 10},
+        plan={"target_rate_gbps": 0.1},
+        loop={"ramp_jobs_per_tick": 10},
     )
     half = _gbps_bps(0.05)
     jobs = [
@@ -445,40 +435,8 @@ def test_undershoot_adds_jobs_inside_ramp(tmp_path: Path) -> None:
         LoopState(started_at=NOW),
     )[0]
     assert action.credited_gbps == pytest.approx(0.5)
-    assert action.reason == "undershoot"
-    assert action.submit_n == 5
-
-
-def test_uncapped_full_n_does_not_undershoot(tmp_path: Path) -> None:
-    """Uncapped N is fixed. A low achieved rate is not a reason to add jobs."""
-    config = _config(
-        tmp_path,
-        1.0,
-        plan={"uncapped": True, "min_jobs_per_cell": 10},
-        loop={"ramp_jobs_per_tick": 10, "max_idle_jobs_per_cell": 10},
-    )
-    half = _gbps_bps(0.05)
-    jobs = [
-        _job(
-            index,
-            status="Running",
-            chirp_achieved_rate=half,
-            chirp_sessions_ok=8,
-            chirp_sessions_fail=0,
-            chirp_wall_s=400.0,
-            glidein_site=DEST,
-        )
-        for index in range(10)
-    ]
-    action = _tick(
-        config,
-        jobs,
-        LoopState(started_at=NOW),
-    )[0]
-    assert action.n_target == 10
-    assert action.credited_gbps == pytest.approx(0.5)
-    assert action.submit_n == 0
     assert action.reason == "hold"
+    assert action.submit_n == 0
 
 
 def test_deadband_does_not_add_when_rate_is_close(tmp_path: Path) -> None:
@@ -520,7 +478,7 @@ def test_rising_errors_block_replenish_until_they_stop_rising(tmp_path: Path) ->
     assert second.submit_n == 1
 
 
-def test_shortfall_blocks_recycle_until_ttl(tmp_path: Path) -> None:
+def test_shortfall_does_not_block_refill(tmp_path: Path) -> None:
     campaign = write_link_campaign(
         tmp_path,
         source=SOURCE,
@@ -531,21 +489,14 @@ def test_shortfall_blocks_recycle_until_ttl(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
         0.4,
-        plan={"max_job_rate_gbps": 0.1},
+        plan={"target_rate_gbps": 0.1},
         filelists=campaign,
-        loop={"recycle_lfn_after_s": 7200, "ramp_jobs_per_tick": 4},
+        loop={"ramp_jobs_per_tick": 4},
     )
     early = _tick(config, [], LoopState(started_at=NOW), now=NOW + 10)[0]
-    assert early.reason == "recycle"
-    assert early.submit_n == 0
-    later = _tick(
-        config,
-        [],
-        LoopState(started_at=NOW),
-        now=NOW + 7200,
-    )[0]
-    assert later.reason == "replenish"
-    assert later.submit_n == 4
+    assert early.reason == "replenish"
+    assert early.submit_n == 4
+    assert early.job_indexes == (0, 1, 2, 3)
 
 
 def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
