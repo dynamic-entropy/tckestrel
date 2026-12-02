@@ -28,6 +28,7 @@ from tckestrel.loop import (
     state_path,
 )
 from tckestrel.matrix import MatrixError
+from tckestrel.prepare import PrepareError, format_prepare, prepare_campaign
 from tckestrel.payload import (
     Payload,
     PayloadError,
@@ -597,6 +598,22 @@ def _cmd_loop(
         return 1
 
 
+def _cmd_prepare(config_path: str) -> int:
+    try:
+        result = prepare_campaign(config_path)
+    except PrepareError as exc:
+        print(f"tckestrel prepare: {exc}", file=sys.stderr)
+        return 1
+    print(format_prepare(result))
+    if not result.ok:
+        print(
+            "tckestrel prepare: one or more cells do not have enough source files",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def _cmd_plan(config_path: str) -> int:
     try:
         config = load_config(config_path)
@@ -619,7 +636,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="tckestrel",
         description="Fleet controller for xrdhover WAN-hold jobs on HTCondor.",
         epilog=(
-            "Workflow: plan → payload → resolve → render → submit → loop / jobs / rm. "
+            "Workflow: prepare → plan → payload → resolve → render → submit → loop / jobs / rm. "
+            "prepare reads the Rucio database once and writes per-job file lists. "
             "submit already resolves and renders; resolve/render are preflight. "
             "loop keeps N in flight per cell. The matrix selects cells. "
             "YAML holds pool/schedd/site_map."
@@ -659,6 +677,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="run xrdhover validate on job.json",
     )
 
+    sub.add_parser(
+        "prepare",
+        parents=[config],
+        help="query Rucio and write a disjoint file list per job",
+        description=(
+            "Query cms_rucio_prod once and write filelists/<source>__<dest>/job_<k>.csv. "
+            "Each job is 100 Mbps and gets its own 100 GB list. "
+            "Credentials are read from .env: TCKESTREL_RUCIO_DB_USER, "
+            "TCKESTREL_RUCIO_DB_PASSWORD, TCKESTREL_RUCIO_DB_DSN "
+            "(host:port/service_name). A variable already in the environment wins."
+        ),
+    )
     sub.add_parser(
         "plan",
         parents=[config],
@@ -751,6 +781,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "prepare":
+        return _cmd_prepare(args.config)
     if args.command == "plan":
         return _cmd_plan(args.config)
     if args.command == "resolve":

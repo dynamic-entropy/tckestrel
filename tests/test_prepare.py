@@ -1,0 +1,247 @@
+"""tckestrel prepare: size unique file lists from a catalog."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from helpers import dump_controller
+from tckestrel.cli import main
+from tckestrel.prepare import (
+    BYTES_PER_JOB,
+    JOB_RATE_GBPS,
+    FileRecord,
+    PrepareError,
+    assign_cells,
+    choose_disk_rse,
+    job_count,
+    load_env_file,
+    prepare_campaign,
+)
+from tckestrel.rucio_db import OracleCatalog
+
+
+class ListCatalog:
+    """In-memory catalog. Files are already largest-first."""
+
+    def __init__(self, rses: dict[str, str], pools: dict[str, list[FileRecord]]) -> None:
+        self.rses = rses
+        self.pools = pools
+        self.asked: list[str] = []
+
+    def disk_rse(self, cms_site: str) -> str:
+        try:
+            return self.rses[cms_site]
+        except KeyError as exc:
+            raise PrepareError(f"no read-available disk RSE for {cms_site}") from exc
+
+    def iter_files(self, rse: str):
+        self.asked.append(rse)
+        yield from self.pools.get(rse, [])
+
+
+def _files(rse: str, n: int, size: int) -> list[FileRecord]:
+    return [
+        FileRecord(lfn=f"/store/mc/f{i}.root", size_bytes=size, rse=rse)
+        for i in range(n)
+    ]
+
+
+def test_job_count_is_rate_divided_by_100_mbps() -> None:
+    assert JOB_RATE_GBPS == 0.1
+    assert BYTES_PER_JOB == 100_000_000_000
+    assert job_count(100) == 1000
+    assert job_count(0.3) == 3
+
+
+def test_job_count_rejects_a_rate_that_is_not_a_multiple_of_100_mbps() -> None:
+    with pytest.raises(PrepareError, match="0.15"):
+        job_count(0.15)
+
+
+def test_choose_disk_rse_prefers_site_disk() -> None:
+    assert choose_disk_rse("T2_CH_CERN", ["T2_CH_CERN", "T2_CH_CERN_Disk"]) == "T2_CH_CERN_Disk"
+
+
+def test_choose_disk_rse_names_the_site_when_none_match() -> None:
+    with pytest.raises(PrepareError, match="T2_CH_CERN"):
+        choose_disk_rse("T2_CH_CERN", [])
+
+
+def test_assign_gives_each_job_a_disjoint_list(tmp_path: Path) -> None:
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: _files(rse, 6, 100)},
+    )
+    cells = assign_cells(
+        [("T2_CH_CERN", "T1_US_FNAL", 0.2)],
+        catalog,
+        bytes_per_job=250,
+    )
+    assert cells[0].n_jobs == 2
+    assert cells[0].shortfall is False
+    first = [row.lfn for row in cells[0].jobs[0].files]
+    second = [row.lfn for row in cells[0].jobs[1].files]
+    assert first == ["/store/mc/f0.root", "/store/mc/f1.root", "/store/mc/f2.root"]
+    assert second == ["/store/mc/f3.root", "/store/mc/f4.root", "/store/mc/f5.root"]
+    assert catalog.asked == [rse]
+
+
+def test_assign_does_not_reuse_a_file_across_links_from_one_source() -> None:
+    rse = "T1_US_FNAL_Disk"
+    catalog = ListCatalog({"T1_US_FNAL": rse}, {rse: _files(rse, 3, 100)})
+    cells = assign_cells(
+        [
+            ("T1_US_FNAL", "T2_CH_CERN", 0.1),
+            ("T1_US_FNAL", "T1_DE_KIT", 0.1),
+        ],
+        catalog,
+        bytes_per_job=200,
+    )
+    assert cells[0].shortfall is False
+    assert cells[1].shortfall is True
+    used = {row.lfn for row in cells[0].jobs[0].files}
+    leaked = {row.lfn for job in cells[1].jobs for row in job.files}
+    assert used.isdisjoint(leaked)
+
+
+def test_load_env_file_does_not_override_the_process_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    env.write_text(
+        "\n".join(
+            [
+                "# comment",
+                "export TCKESTREL_RUCIO_DB_USER=from-file",
+                "TCKESTREL_RUCIO_DB_PASSWORD=secret",
+                'TCKESTREL_RUCIO_DB_DSN="host:1521/service"',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TCKESTREL_RUCIO_DB_USER", "already")
+    monkeypatch.delenv("TCKESTREL_RUCIO_DB_PASSWORD", raising=False)
+    monkeypatch.delenv("TCKESTREL_RUCIO_DB_DSN", raising=False)
+    load_env_file(env)
+    assert __import__("os").environ["TCKESTREL_RUCIO_DB_USER"] == "already"
+    assert __import__("os").environ["TCKESTREL_RUCIO_DB_PASSWORD"] == "secret"
+    assert __import__("os").environ["TCKESTREL_RUCIO_DB_DSN"] == "host:1521/service"
+
+
+def test_prepare_writes_per_job_lists_when_the_pool_covers_the_cell(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({ "T2_CH_CERN": rse }, {rse: _files(rse, 4, 150)})
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    job0 = (out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv").read_text(encoding="utf-8")
+    job1 = (out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_1.csv").read_text(encoding="utf-8")
+    assert job0.startswith("lfn,bytes,rse\n")
+    assert "/store/mc/f0.root,150,T2_CH_CERN_Disk" in job0
+    assert "/store/mc/f0.root" not in job1
+    links = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T2_CH_CERN,T1_US_FNAL,0.2,T2_CH_CERN_Disk,2,200" in links
+    assert "false" in links
+    assert (out / "prepare_summary.json").is_file()
+
+
+def test_prepare_writes_nothing_when_a_cell_is_short(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 1, 50)})
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert not result.ok
+    assert result.cells[0].shortfall
+    assert list(out.iterdir()) == []
+
+
+class _Cursor:
+    def __init__(self, rows: list[tuple]) -> None:
+        self.rows = rows
+        self.sql = ""
+        self.binds: dict | None = None
+
+    def execute(self, sql: str, binds: dict | None = None) -> None:
+        self.sql = sql
+        self.binds = binds
+
+    def fetchall(self) -> list[tuple]:
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
+class _Conn:
+    def __init__(self, rows: list[tuple]) -> None:
+        self.cursor_obj = _Cursor(rows)
+
+    def cursor(self) -> _Cursor:
+        return self.cursor_obj
+
+
+def test_oracle_catalog_queries_the_cms_schema_by_site() -> None:
+    conn = _Conn([("T2_CH_CERN_Disk",)])
+    catalog = OracleCatalog(conn)
+    assert catalog.disk_rse("T2_CH_CERN") == "T2_CH_CERN_Disk"
+    assert "cms_rucio_prod.rses" in conn.cursor_obj.sql
+    assert conn.cursor_obj.binds == {"site": "T2_CH_CERN"}
+
+
+def test_oracle_catalog_yields_replica_rows() -> None:
+    conn = _Conn([("/store/mc/a.root", 10), ("/store/mc/a.root", 10), ("/store/mc/b.root", 4)])
+    catalog = OracleCatalog(conn)
+    rows = list(catalog.iter_files("T2_CH_CERN_Disk"))
+    assert [(row.lfn, row.size_bytes) for row in rows] == [
+        ("/store/mc/a.root", 10),
+        ("/store/mc/b.root", 4),
+    ]
+    assert "dataset_locks" in conn.cursor_obj.sql
+    assert conn.cursor_obj.binds == {"rse": "T2_CH_CERN_Disk"}
+
+
+def test_db_credentials_name_every_missing_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tckestrel.rucio_db import db_credentials
+
+    for name in (
+        "TCKESTREL_RUCIO_DB_USER",
+        "TCKESTREL_RUCIO_DB_PASSWORD",
+        "TCKESTREL_RUCIO_DB_DSN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(PrepareError, match="TCKESTREL_RUCIO_DB_PASSWORD"):
+        db_credentials()
+
+
+def test_prepare_cli_requires_filelists_dir(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    yaml_path = dump_controller(tmp_path / "controller.yaml", matrix=matrix)
+    assert main(["prepare", "--config", str(yaml_path)]) == 1
+    assert "filelists_dir" in capsys.readouterr().err
+
+
+def test_prepare_requires_filelists_dir(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    yaml_path = dump_controller(tmp_path / "controller.yaml", matrix=matrix)
+    with pytest.raises(PrepareError, match="filelists_dir"):
+        prepare_campaign(yaml_path, catalog=ListCatalog({}, {}), bytes_per_job=200)
