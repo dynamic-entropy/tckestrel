@@ -11,14 +11,13 @@ from tckestrel.cli import main
 from tckestrel.prepare import (
     BYTES_PER_JOB,
     JOB_RATE_GBPS,
-    FileRecord,
     PrepareError,
     assign_cells,
-    choose_disk_rse,
     job_count,
     load_env_file,
     prepare_campaign,
 )
+from tckestrel.replicas import FileRecord, choose_disk_rse
 from tckestrel.rucio_db import OracleCatalog
 
 
@@ -79,8 +78,18 @@ def test_choose_disk_rse_skips_test_temp_and_tape() -> None:
 
 
 def test_choose_disk_rse_names_the_site_when_none_match() -> None:
-    with pytest.raises(PrepareError, match="T2_CH_CERN"):
+    from tckestrel.replicas import ReplicaError
+
+    with pytest.raises(ReplicaError, match="T2_CH_CERN"):
         choose_disk_rse("T2_CH_CERN", [])
+
+
+def test_rucio_db_does_not_import_prepare() -> None:
+    import tckestrel.rucio_db as rucio_db
+
+    assert not hasattr(rucio_db, "PrepareError")
+    source = Path(rucio_db.__file__).read_text(encoding="utf-8")
+    assert "tckestrel.prepare" not in source
 
 
 def test_assign_gives_each_job_a_disjoint_list(tmp_path: Path) -> None:
@@ -279,7 +288,9 @@ def test_db_credentials_name_every_missing_variable(monkeypatch: pytest.MonkeyPa
         "TCKESTREL_RUCIO_DB_DSN",
     ):
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(PrepareError, match="TCKESTREL_RUCIO_DB_PASSWORD"):
+    from tckestrel.rucio_db import RucioDbError
+
+    with pytest.raises(RucioDbError, match="TCKESTREL_RUCIO_DB_PASSWORD"):
         db_credentials()
 
 

@@ -17,14 +17,16 @@ from pathlib import Path
 
 from tckestrel.config import ConfigError, load_config
 from tckestrel.matrix import MatrixError, load_cells
+from tckestrel.replicas import (
+    ENV_KEYS,
+    FileRecord,
+    ReplicaError,
+    choose_disk_rse,
+    excluded_rse,
+)
 
 JOB_RATE_GBPS = 0.1
 BYTES_PER_JOB = 100_000_000_000
-ENV_KEYS = (
-    "TCKESTREL_RUCIO_DB_USER",
-    "TCKESTREL_RUCIO_DB_PASSWORD",
-    "TCKESTREL_RUCIO_DB_DSN",
-)
 
 
 class PrepareError(ValueError):
@@ -35,13 +37,6 @@ def log_step(message: str) -> None:
     """Write one prepare step to stderr, flushed so a long query still shows it."""
     stamp = time.strftime("%H:%M:%S")
     print(f"{stamp}  {message}", file=sys.stderr, flush=True)
-
-
-@dataclass(frozen=True)
-class FileRecord:
-    lfn: str
-    size_bytes: int
-    rse: str
 
 
 @dataclass
@@ -94,42 +89,6 @@ def job_count(rate_gbps: float) -> int:
             f"matrix rate {rate_gbps} Gbps is not a multiple of {JOB_RATE_GBPS} Gbps"
         )
     return int(rounded)
-
-
-_EXCLUDED_RSE_ROLES = frozenset({"test", "temp", "tape"})
-
-
-def excluded_rse(name: str, rse_type: str = "", info: str = "") -> bool:
-    """True when the name, ``rse_type``, or RSE info marks test, temp, or tape.
-
-    A name matches when ``test``, ``temp``, or ``tape`` is one of its ``_`` parts,
-    so ``T2_CH_CERN_Temp`` and ``T2_CH_CERN_Test`` are excluded. ``rse_type`` of
-    ``TAPE`` and an info value of ``test``, ``temp``, or ``tape`` are excluded too.
-    """
-    tokens = {part.lower() for part in name.replace("-", "_").split("_") if part}
-    if tokens & _EXCLUDED_RSE_ROLES:
-        return True
-    if rse_type.strip().lower() in _EXCLUDED_RSE_ROLES:
-        return True
-    if info.strip().lower() in _EXCLUDED_RSE_ROLES:
-        return True
-    return False
-
-
-def choose_disk_rse(site: str, rses: list[str]) -> str:
-    """The site's one production disk RSE.
-
-    After test, temp, and tape are removed, one RSE remains. Its name is the
-    CMS site (``T2_CH_CERN``) or ``<site>_Disk`` (``T1_US_FNAL_Disk``). A site
-    does not have both.
-    """
-    usable = [rse for rse in rses if not excluded_rse(rse)]
-    if len(usable) == 1:
-        return usable[0]
-    if not usable:
-        raise PrepareError(f"no read-available disk RSE for {site}")
-    names = ", ".join(sorted(usable))
-    raise PrepareError(f"multiple disk RSEs for {site}: {names}")
 
 
 def load_env_file(path: Path) -> None:
@@ -345,20 +304,26 @@ def prepare_campaign(
     own_connection = False
     if catalog is None:
         load_default_env(Path(config_path))
-        from tckestrel.rucio_db import OracleCatalog, connect_rucio
+        from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
 
         log_step("connecting to the Rucio database")
-        connection = connect_rucio()
+        try:
+            connection = connect_rucio()
+        except RucioDbError as exc:
+            raise PrepareError(str(exc)) from exc
         log_step("connected")
         catalog = OracleCatalog(connection, progress=log_step)
         own_connection = True
     try:
         log_step(f"selecting files, {bytes_per_job} bytes per job")
-        assigned = assign_cells(
-            [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
-            catalog,
-            bytes_per_job=bytes_per_job,
-        )
+        try:
+            assigned = assign_cells(
+                [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
+                catalog,
+                bytes_per_job=bytes_per_job,
+            )
+        except (ReplicaError, RucioDbError) as exc:
+            raise PrepareError(str(exc)) from exc
     finally:
         if own_connection:
             log_step("closing the database connection")

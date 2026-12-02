@@ -8,9 +8,13 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 
-from tckestrel.prepare import ENV_KEYS, FileRecord, PrepareError, choose_disk_rse, excluded_rse
+from tckestrel.replicas import ENV_KEYS, FileRecord, choose_disk_rse, excluded_rse
 
 SCHEMA = "cms_rucio_prod"
+
+
+class RucioDbError(RuntimeError):
+    """The Rucio database could not be used."""
 
 # cms_type is the RSE info flag (real / test / temp). rse_type TAPE is tape.
 # Name parts Test, Temp, and Tape are the same roles when the flag is absent.
@@ -45,7 +49,7 @@ def db_credentials() -> tuple[str, str, str]:
     """Return ``(user, password, dsn)`` from the process environment."""
     missing = [name for name in ENV_KEYS if not os.environ.get(name)]
     if missing:
-        raise PrepareError("missing database credentials: " + ", ".join(missing))
+        raise RucioDbError("missing database credentials: " + ", ".join(missing))
     user, password, dsn = (os.environ[name] for name in ENV_KEYS)
     return user, password, dsn
 
@@ -56,13 +60,13 @@ def connect_rucio() -> object:
     try:
         import oracledb
     except ImportError as exc:
-        raise PrepareError(
+        raise RucioDbError(
             "oracledb is not installed; install the prepare extra (uv sync --group prepare)"
         ) from exc
     try:
         return oracledb.connect(user=user, password=password, dsn=dsn)
     except Exception as exc:
-        raise PrepareError(f"database connection failed: {exc.__class__.__name__}: {exc}") from exc
+        raise RucioDbError(f"database connection failed: {exc.__class__.__name__}: {exc}") from exc
 
 
 class OracleCatalog:
