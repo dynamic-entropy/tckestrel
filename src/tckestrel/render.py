@@ -66,7 +66,9 @@ def format_duration(seconds: int) -> str:
 
 def format_size(n: int) -> str:
     if n < 1:
-        raise RenderError("plan.max_bytes_per_file / plan.read_size_bytes must be >= 1")
+        raise RenderError(
+            "plan.max_bytes_per_session / plan.read_size_bytes must be >= 1"
+        )
     for unit, scale in (
         ("GiB", 1024**3),
         ("GB", 10**9),
@@ -94,11 +96,15 @@ def run_id_for(source: str, dest: str) -> str:
 
 
 def format_pattern_max_bytes(n: int) -> str:
-    """Bytes from one file. ``0`` is xrdhover read-to-EOF, not ``auto``."""
+    """Bytes from one Open..Close. ``0`` reads that open to EOF, not ``auto``.
+
+    Closing the file does not retire it. The next session may open the same
+    path again and read another session from offset 0.
+    """
     if n == 0:
         return "0"
     if n < 0:
-        raise RenderError("plan.max_bytes_per_file must be >= 0")
+        raise RenderError("plan.max_bytes_per_session must be >= 0")
     return format_size(n)
 
 
@@ -134,12 +140,8 @@ def build_workload(
 ) -> dict[str, object]:
     if not resolved.endpoint.startswith("root://"):
         raise RenderError(f"endpoint is not root:// : {resolved.endpoint}")
-    if config.plan.uncapped and config.plan.max_bytes_per_file != 0:
-        raise RenderError(
-            "uncapped reads each file to EOF; plan.max_bytes_per_file must be 0"
-        )
     rate = format_target_rate(config.plan.uncapped, cell.job_rate_gbps)
-    size = format_pattern_max_bytes(config.plan.max_bytes_per_file)
+    size = format_pattern_max_bytes(config.plan.max_bytes_per_session)
     read_size = format_size(config.plan.read_size_bytes)
     if size == "auto":
         raise RenderError("pattern.max_bytes must not be auto")

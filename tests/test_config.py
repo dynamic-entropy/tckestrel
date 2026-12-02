@@ -25,7 +25,7 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.submit.keep_claim_idle_s == 600
     assert config.submit.requirements.arch == "X86_64"
     assert config.submit.requirements.opsys == "LINUX"
-    assert config.plan.max_bytes_per_file == 32_000_000
+    assert config.plan.max_bytes_per_session == 32_000_000
     assert config.plan.read_size_bytes == 8_000_000
     assert config.plan.target_rate_sum_gbps is None
     assert config.plan.overshoot_percent == 0.0
@@ -416,7 +416,7 @@ def test_uncapped_flag(tmp_path: Path, fixtures_dir: Path) -> None:
     assert config.plan.max_job_rate_gbps is None
     assert config.plan.min_jobs_per_cell == 250
     assert config.plan.overshoot_percent == 0.0
-    assert config.plan.max_bytes_per_file == 0
+    assert config.plan.max_bytes_per_session == 0
 
 
 def test_uncapped_rejects_max_job_rate(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -429,14 +429,18 @@ def test_uncapped_rejects_max_job_rate(tmp_path: Path, fixtures_dir: Path) -> No
         load_config(path)
 
 
-def test_uncapped_rejects_set_max_bytes(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_uncapped_accepts_session_cap(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
-        tmp_path / "bad.yaml",
+        tmp_path / "uncapped.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": True, "min_jobs_per_cell": 10, "max_bytes_per_file": 32_000_000},
+        plan={
+            "uncapped": True,
+            "min_jobs_per_cell": 10,
+            "max_bytes_per_session": 32_000_000,
+        },
     )
-    with pytest.raises(ConfigError, match="max_bytes_per_file"):
-        load_config(path)
+    config = load_config(path)
+    assert config.plan.max_bytes_per_session == 32_000_000
 
 
 def test_uncapped_zero_max_bytes_reads_whole_file(
@@ -445,10 +449,20 @@ def test_uncapped_zero_max_bytes_reads_whole_file(
     path = dump_controller(
         tmp_path / "whole.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"uncapped": True, "min_jobs_per_cell": 10, "max_bytes_per_file": 0},
+        plan={"uncapped": True, "min_jobs_per_cell": 10, "max_bytes_per_session": 0},
     )
     config = load_config(path)
-    assert config.plan.max_bytes_per_file == 0
+    assert config.plan.max_bytes_per_session == 0
+
+
+def test_rejects_old_max_bytes_per_file_key(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "old.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"max_bytes_per_file": 32_000_000},
+    )
+    with pytest.raises(ConfigError, match="max_bytes_per_session"):
+        load_config(path)
 
 
 def test_uncapped_rejects_overshoot(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -471,23 +485,25 @@ def test_rejects_uncapped_not_bool(tmp_path: Path, fixtures_dir: Path) -> None:
         load_config(path)
 
 
-def test_max_bytes_per_file_zero_reads_whole_file(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_max_bytes_per_session_zero_reads_whole_open(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
     path = dump_controller(
         tmp_path / "whole.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"max_bytes_per_file": 0},
+        plan={"max_bytes_per_session": 0},
     )
     config = load_config(path)
-    assert config.plan.max_bytes_per_file == 0
+    assert config.plan.max_bytes_per_session == 0
 
 
-def test_rejects_max_bytes_per_file_negative(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_rejects_max_bytes_per_session_negative(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        plan={"max_bytes_per_file": -1},
+        plan={"max_bytes_per_session": -1},
     )
-    with pytest.raises(ConfigError, match="max_bytes_per_file"):
+    with pytest.raises(ConfigError, match="max_bytes_per_session"):
         load_config(path)
 
 

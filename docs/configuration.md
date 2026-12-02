@@ -15,7 +15,7 @@ plan:
   max_job_rate_gbps: 0.2
   min_jobs_per_cell: 1
   read_size_bytes: 8000000
-  max_bytes_per_file: 32000000
+  max_bytes_per_session: 32000000
   job_duration_s: 1800
   target_rate_sum_gbps: 0.4
   overshoot_percent: 10
@@ -82,18 +82,18 @@ N = min_jobs_per_cell
 target_rate = "uncapped"
 ```
 
-`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). In capped mode `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket. In uncapped mode there is no per-job rate, so `max_job_rate_gbps` and `overshoot_percent` are rejected. Each file is read to EOF (`max_bytes_per_file` omitted or `0`). A positive per-file cap is rejected.
+`N` is the number of Condor jobs for that cell. It is **not** xrdhover `max_inflight` (concurrent Reads inside one process). In capped mode `N` is derived from the requested `R`; overshoot only inflates the xrdhover token bucket. In uncapped mode there is no per-job rate, so `max_job_rate_gbps` and `overshoot_percent` are rejected. `max_bytes_per_session` omitted in that mode is `0`: one open reads to EOF. A positive value is a per-open cap in either mode. After Close, xrdhover may open the same file again and read another session from byte 0.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `max_job_rate_gbps` | when capped | | Cap on one job’s xrdhover `--rate`. A crash costs this much throughput until replenish. Must be > 0. Rejected when `uncapped` is true. |
 | `min_jobs_per_cell` | yes | | Floor on `N` when capped. The whole `N` when uncapped. Integer ≥ 1. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`pattern.read_size`). Max 16 MiB. Not the LFN-pool slice and not bytes-per-file. |
-| `max_bytes_per_file` | no | `32000000` (32 MB) when capped; `0` when uncapped | Bytes read from one file then close (`pattern.max_bytes`). `0` reads that file to EOF. A positive value is a cap and is rejected when `uncapped` is true. Do not set this to a PREMIX file size. |
+| `max_bytes_per_session` | no | `32000000` (32 MB) when capped; `0` when uncapped | Bytes from one Open..Close (`pattern.max_bytes`). `0` reads that open to EOF. A positive value stops the open at that many bytes, then Close. The file stays eligible: the next session may open it again from byte 0. Allowed when `uncapped` is true. Do not set this to a PREMIX file size. |
 | `job_duration_s` | no | `7200` | Job wall clock. Live hold: `1800`. |
 | `target_rate_sum_gbps` | no | unset (use matrix as-is) | Scale every matrix cell uniformly so rates sum to this. Spark 200 Gbps campaign → `10` for a 10 Gbps hold. |
 | `overshoot_percent` | no | `0` | Extra percent on the token-bucket hold. `10` → 1 Gbps requested becomes 1.1 Gbps in `job.json` `target_rate`. Does not change `N`. Rejected when `uncapped` is true. |
-| `uncapped` | no | `false` | Write `target_rate: "uncapped"` and `pattern.max_bytes: "0"` (each file to EOF). The token bucket does not pace. `N` is `min_jobs_per_cell`. Omit `max_job_rate_gbps` and `overshoot_percent`. A positive `max_bytes_per_file` is rejected. |
+| `uncapped` | no | `false` | Write `target_rate: "uncapped"`. The token bucket does not pace. `N` is `min_jobs_per_cell`. Omit `max_job_rate_gbps` and `overshoot_percent`. `max_bytes_per_session` still applies; omitted means `0` (that open reads to EOF). |
 
 Changing `max_job_rate_gbps`, `min_jobs_per_cell`, or `overshoot_percent` does not require a Spark rerun. Changing which sites or rates are in the matrix does.
 

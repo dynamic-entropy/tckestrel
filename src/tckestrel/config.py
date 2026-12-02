@@ -41,7 +41,7 @@ class PlanConfig:
     max_job_rate_gbps: float | None
     min_jobs_per_cell: int
     read_size_bytes: int = DEFAULT_READ_SIZE_BYTES
-    max_bytes_per_file: int = DEFAULT_SESSION_MAX_BYTES
+    max_bytes_per_session: int = DEFAULT_SESSION_MAX_BYTES
     job_duration_s: int = 7200
     target_rate_sum_gbps: float | None = None
     overshoot_percent: float = 0.0
@@ -316,6 +316,10 @@ def _first_present(
     return section[present[0]]
 
 
+MOVED_PLAN_KEYS = {
+    "max_bytes_per_file": "plan.max_bytes_per_session",
+}
+
 MOVED_SUBMIT_KEYS = {
     "accounting_group": "auth.accounting_group",
     "proxy_min_ttl_s": "auth.proxy.min_ttl_s",
@@ -343,7 +347,7 @@ PLAN_KEYS = frozenset(
         "max_job_rate_gbps",
         "min_jobs_per_cell",
         "read_size_bytes",
-        "max_bytes_per_file",
+        "max_bytes_per_session",
         "job_duration_s",
         "target_rate_sum_gbps",
         "overshoot_percent",
@@ -540,26 +544,18 @@ def load_config(path: str | Path) -> Config:
         raise ConfigError(
             "plan.overshoot_percent cannot be set when plan.uncapped is true"
         )
-    if uncapped and "max_bytes_per_file" in plan:
-        specified = _require_int(
-            "plan.max_bytes_per_file",
-            plan["max_bytes_per_file"],
+    _reject_moved_keys(plan, MOVED_PLAN_KEYS, "plan")
+    if "max_bytes_per_session" in plan:
+        max_bytes_per_session = _require_int(
+            "plan.max_bytes_per_session",
+            plan["max_bytes_per_session"],
             minimum=0,
         )
-        if specified > 0:
-            raise ConfigError(
-                "plan.max_bytes_per_file must be 0 when plan.uncapped is true; "
-                "0 reads each file to EOF"
-            )
-        max_bytes_per_file = 0
     elif uncapped:
-        max_bytes_per_file = 0
+        # One open reads to EOF. The path stays eligible after Close.
+        max_bytes_per_session = 0
     else:
-        max_bytes_per_file = _require_int(
-            "plan.max_bytes_per_file",
-            _opt(plan, "max_bytes_per_file", DEFAULT_SESSION_MAX_BYTES),
-            minimum=0,
-        )
+        max_bytes_per_session = DEFAULT_SESSION_MAX_BYTES
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
     loop = _section(raw, "loop")
@@ -603,7 +599,7 @@ def load_config(path: str | Path) -> Config:
                 minimum=1,
                 maximum=MAX_READ_SIZE_BYTES,
             ),
-            max_bytes_per_file=max_bytes_per_file,
+            max_bytes_per_session=max_bytes_per_session,
             job_duration_s=_require_int(
                 "plan.job_duration_s",
                 _opt(plan, "job_duration_s", 7200),

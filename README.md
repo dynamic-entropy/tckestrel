@@ -37,7 +37,7 @@ plan:
   max_job_rate_gbps: 0.2
   min_jobs_per_cell: 1
   read_size_bytes: 8000000
-  max_bytes_per_file: 32000000
+  max_bytes_per_session: 32000000
   job_duration_s: 1800
   target_rate_sum_gbps: 0.4
   overshoot_percent: 10
