@@ -1,26 +1,18 @@
-"""Delay-aware hold: one tick per matrix cell.
+"""One tick's submit and remove decisions.
 
-Reconcile Condor, read achieved rate, then submit only the deficit that
-in-flight jobs have not already covered. Idle counts as in-flight and
-contributes zero rate, so a queue that has not matched yet is not a reason
-to add jobs.
-
-Running jobs keep the ``target_rate`` they were submitted with. The tick
-changes ``N``.
+The caller supplies job records and the clock. This module does not query
+the schedd, submit jobs, sleep, or write files.
 """
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from tckestrel.config import Config
-from tckestrel.scheduler import JobRecord, SchedulerError
 from tckestrel.plan import PlannedCell
 from tckestrel.render import run_id_for
+from tckestrel.scheduler import JobRecord
 
 # Requested Gbps → bytes/s. Chirp gauges are bytes/s.
 _BPS_PER_GBPS = 1e9 / 8.0
@@ -115,69 +107,6 @@ def cell_key(source: str, dest: str) -> str:
     return f"{source}\n{dest}"
 
 
-def loop_runtime_dir(config: Config) -> Path:
-    """Per-campaign loop state, pid, and log.
-
-    Two campaigns can share ``filelists_dir``. The campaign id keeps their
-    loops from sharing one pid file.
-    """
-    name = config.campaign_id or "campaign"
-    if config.filelists_dir is not None:
-        return config.filelists_dir / ".tckestrel" / name
-    if config.source_path is not None:
-        return config.source_path.parent / ".tckestrel" / name
-    return Path.cwd() / ".tckestrel" / name
-
-
-def state_path(config: Config) -> Path | None:
-    if config.filelists_dir is None:
-        return None
-    return loop_runtime_dir(config) / "loop_state.json"
-
-
-def loop_pid_path(config: Config) -> Path:
-    return loop_runtime_dir(config) / "loop.pid"
-
-
-def loop_log_path(config: Config) -> Path:
-    return loop_runtime_dir(config) / "loop.log"
-
-
-LOOP_METRICS_FILENAME = "tckestrel_loop.prom"
-
-
-def loop_metrics_filename(campaign_id: str) -> str:
-    safe = campaign_id.replace("/", "_") or "campaign"
-    return f"tckestrel_loop_{safe}.prom"
-
-
-def loop_metrics_path(config: Config) -> Path:
-    """Decision series for this campaign, in ``submit.prom_path``."""
-    return (
-        Path(config.submit.prom_path).expanduser()
-        / loop_metrics_filename(config.campaign_id)
-    )
-
-
-def load_state(path: Path | None, now: float) -> LoopState:
-    if path is None or not path.is_file():
-        return LoopState(started_at=now)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return LoopState(started_at=now)
-    return LoopState.from_json(raw, now)
-
-
-def save_state(path: Path | None, state: LoopState) -> None:
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state.to_json(), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
-
-
 def parse_job_index(job: JobRecord) -> int | None:
     prefix = f"{job.source}__{job.dest}__"
     if not job.job_id.startswith(prefix):
@@ -198,121 +127,6 @@ def job_age_s(job: JobRecord, now: float) -> float | None:
     if job.status == "Completed" and job.remote_wall_s is not None:
         return job.remote_wall_s
     return None
-
-
-def _escape_label(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
-
-
-def _loop_labels(**fields: str) -> str:
-    parts = [f'{key}="{_escape_label(value)}"' for key, value in fields.items()]
-    return "{" + ",".join(parts) + "}"
-
-
-def encode_loop_metrics(
-    actions: list[CellAction],
-    campaign_id: str,
-    *,
-    submits_last_minute: int,
-) -> str:
-    """Prometheus text for one control tick. One series per matrix cell."""
-    lines: list[str] = []
-
-    def cell_labels(action: CellAction) -> str:
-        return _loop_labels(
-            campaign_id=campaign_id,
-            source=action.source,
-            dest=action.dest,
-            run_id=action.run_id,
-        )
-
-    def emit(name: str, help_text: str, samples: list[str]) -> None:
-        lines.append(f"# HELP {name} {help_text}")
-        lines.append(f"# TYPE {name} gauge")
-        lines.extend(samples)
-
-    gauges = (
-        ("tckestrel_loop_n_target", "Planned N for the cell.", "n_target"),
-        ("tckestrel_loop_inflight", "Idle + Running + Transferring.", "n_inflight"),
-        ("tckestrel_loop_idle", "Idle jobs. Zero rate, still in-flight.", "n_idle"),
-        ("tckestrel_loop_running", "Running jobs.", "n_running"),
-        ("tckestrel_loop_held", "Held jobs.", "n_held"),
-        ("tckestrel_loop_target_gbps", "Requested cell rate.", "target_gbps"),
-        ("tckestrel_loop_achieved_gbps", "Fresh achieved rate.", "achieved_gbps"),
-        ("tckestrel_loop_credited_gbps", "Achieved plus in-flight jobs not yet reporting.", "credited_gbps"),
-        ("tckestrel_loop_submit", "Jobs this tick decided to submit.", "submit_n"),
-    )
-    for name, help_text, attr in gauges:
-        samples = []
-        for action in actions:
-            value = getattr(action, attr)
-            rendered = value if isinstance(value, int) else f"{float(value):.6g}"
-            samples.append(f"{name}{cell_labels(action)} {rendered}")
-        emit(name, help_text, samples)
-    emit(
-        "tckestrel_loop_remove",
-        "Jobs this tick decided to remove.",
-        [f"tckestrel_loop_remove{cell_labels(action)} {len(action.remove)}" for action in actions],
-    )
-    emit(
-        "tckestrel_loop_stopped",
-        "1 when the cell is stopped.",
-        [
-            f"tckestrel_loop_stopped{cell_labels(action)} {1 if action.stop_reason else 0}"
-            for action in actions
-        ],
-    )
-    emit(
-        "tckestrel_loop_reason",
-        "1 for the reason chosen on this tick.",
-        [
-            "tckestrel_loop_reason"
-            + _loop_labels(
-                campaign_id=campaign_id,
-                source=action.source,
-                dest=action.dest,
-                run_id=action.run_id,
-                reason=action.reason or "hold",
-            )
-            + " 1"
-            for action in actions
-        ],
-    )
-    emit(
-        "tckestrel_loop_submits_per_minute",
-        "Submits in the last 60s.",
-        [
-            f"tckestrel_loop_submits_per_minute{_loop_labels(campaign_id=campaign_id)} {submits_last_minute}"
-        ],
-    )
-    return "\n".join(lines) + "\n"
-
-
-def write_tick_metrics(
-    config: Config,
-    live_jobs: list[JobRecord],
-    actions: list[CellAction],
-    state: LoopState,
-    now: float,
-) -> tuple[Path, Path]:
-    """Write inventory and decision text into ``submit.prom_path``.
-
-    ``live_jobs`` is the queue from this tick. Schedd history is not included.
-    """
-    from tckestrel.metrics import encode_metrics, write_metrics_file
-
-    directory = Path(config.submit.prom_path).expanduser()
-    inventory = directory / "tckestrel.prom"
-    decision = loop_metrics_path(config)
-    recent = sum(1 for stamp in state.submit_times if now - stamp < 60.0)
-    write_metrics_file(inventory, encode_metrics(live_jobs, config.campaign_id))
-    write_metrics_file(
-        decision,
-        encode_loop_metrics(
-            actions, config.campaign_id, submits_last_minute=recent
-        ),
-    )
-    return inventory, decision
 
 
 def format_tick(actions: list[CellAction]) -> str:
@@ -415,29 +229,6 @@ def plan_tick(
     return actions
 
 
-@dataclass(frozen=True)
-class TickResult:
-    """One reconcile. ``live_jobs`` is the queue, without schedd history."""
-
-    actions: list[CellAction]
-    live_jobs: list[JobRecord]
-
-
-def run_tick(
-    config: Config,
-    cells: list[PlannedCell],
-    condor: object,
-    state: LoopState,
-    now: float,
-    submit_one: Callable[[str, str, int], None],
-) -> TickResult:
-    """Reconcile, decide, remove faults, submit the deficit."""
-    live, jobs = _reconcile(condor, config.campaign_id)
-    actions = plan_tick(cells, jobs, config, state, now)
-    _apply(condor, actions, state, now, submit_one)
-    return TickResult(actions=actions, live_jobs=live)
-
-
 def commit_state(state: LoopState, actions: list[CellAction], now: float) -> None:
     state.submit_times = [stamp for stamp in state.submit_times if now - stamp < 60.0]
     for action in actions:
@@ -448,48 +239,6 @@ def commit_state(state: LoopState, actions: list[CellAction], now: float) -> Non
         if action.stop_reason:
             state.stopped[key] = action.stop_reason
         state.last_errors[action.run_id] = action.errors
-
-
-def _reconcile(
-    condor: object, campaign_id: str
-) -> tuple[list[JobRecord], list[JobRecord]]:
-    """Return ``(live queue, live queue plus schedd history)``."""
-    query = getattr(condor, "query", None)
-    if query is None:
-        raise LoopError("job backend has no query")
-    live = list(query(campaign_id))
-    history = getattr(condor, "history", None)
-    if history is None:
-        return live, list(live)
-    try:
-        extra = list(history(campaign_id))
-    except SchedulerError:
-        return live, list(live)
-    merged = list(live)
-    seen = {job.id for job in merged}
-    for job in extra:
-        if job.id not in seen:
-            merged.append(job)
-            seen.add(job.id)
-    return live, merged
-
-
-def _apply(
-    condor: object,
-    actions: list[CellAction],
-    state: LoopState,
-    now: float,
-    submit_one: Callable[[str, str, int], None],
-) -> None:
-    remover = getattr(condor, "remove_jobs", None)
-    for action in actions:
-        if action.remove:
-            if remover is None:
-                raise LoopError("job backend cannot remove individual jobs")
-            remover(list(action.remove))
-        for index in action.job_indexes:
-            submit_one(action.source, action.dest, index)
-        commit_state(state, [action], now)
 
 
 def _plan_cell(
@@ -735,4 +484,3 @@ def _float_list(raw: object) -> list[float]:
         except (TypeError, ValueError):
             continue
     return out
-

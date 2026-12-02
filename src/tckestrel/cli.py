@@ -16,17 +16,8 @@ from tckestrel.campaign import CampaignError
 from tckestrel.backends.condor import CondorError, campaign_constraint
 from tckestrel.scheduler import JobRecord, open_backend, worker_node
 from tckestrel.config import ConfigError, load_config
-from tckestrel.loop import (
-    LoopError,
-    format_tick,
-    load_state,
-    loop_log_path,
-    loop_pid_path,
-    run_tick,
-    write_tick_metrics,
-    save_state,
-    state_path,
-)
+from tckestrel.controller import LoopError, format_tick
+from tckestrel.run import load_state, run_tick, save_state, state_path
 from tckestrel.matrix import MatrixError
 from tckestrel.prepare import PrepareError, format_prepare, prepare_campaign
 from tckestrel.payload import (
@@ -52,15 +43,7 @@ from tckestrel.resolve import (
     resolve_plan,
 )
 from tckestrel.submit import SubmitError, SubmittedJob, submit_plan
-from tckestrel.metrics import (
-    MetricsError,
-    detach_metrics_process,
-    inspect_metrics_pid,
-    metrics_log_path,
-    metrics_pid_path,
-    stop_metrics_daemon,
-    write_metrics_pid,
-)
+from tckestrel.metrics import write_tick_metrics
 
 HEADERS = (
     "source",
@@ -423,40 +406,6 @@ def _cmd_rm(
     return 0
 
 
-def _metrics_flag_conflict(
-    once: bool, background: bool, status: bool, stop: bool
-) -> str | None:
-    selected = [
-        name
-        for name, flag in (
-            ("--background", background),
-            ("--once", once),
-            ("--status", status),
-            ("--stop", stop),
-        )
-        if flag
-    ]
-    if len(selected) > 1:
-        return f"{' '.join(selected)} cannot be combined"
-    return None
-
-
-def _cmd_metrics_status(pid_path: Path, log_path: Path) -> int:
-    state, pid = inspect_metrics_pid(pid_path)
-    if state == "running":
-        print(f"running  pid {pid}")
-        print(f"pidfile  {pid_path}")
-        print(f"log      {log_path}")
-        return 0
-    if state == "stale":
-        pid_path.unlink(missing_ok=True)
-        extra = f"  stale pid {pid}" if pid is not None else ""
-        print(f"stopped{extra}")
-        return 1
-    print("stopped")
-    return 1
-
-
 def _cmd_loop(
     config_path: str,
     site_map: str | None,
@@ -464,28 +413,11 @@ def _cmd_loop(
     schedd: str | None,
     once: bool,
     interval: float | None,
-    background: bool = False,
-    status: bool = False,
-    stop: bool = False,
 ) -> int:
     try:
-        conflict = _metrics_flag_conflict(once, background, status, stop)
-        if conflict:
-            raise LoopError(conflict)
         config = load_config(config_path)
-        pid_path = loop_pid_path(config)
-        log_path = loop_log_path(config)
-        if status:
-            return _cmd_metrics_status(pid_path, log_path)
-        if stop:
-            stopped = stop_metrics_daemon(pid_path)
-            if stopped is None:
-                print("stopped")
-            else:
-                print(f"stopped  pid {stopped}")
-            return 0
         cells = build_plan(config)
-    except (ConfigError, MatrixError, CampaignError, PlanError, LoopError, MetricsError) as exc:
+    except (ConfigError, MatrixError, CampaignError, PlanError, LoopError) as exc:
         print(f"tckestrel loop: {exc}", file=sys.stderr)
         return 1
     if has_missing(cells):
@@ -506,23 +438,6 @@ def _cmd_loop(
     condor = open_backend(config, pool=pool, schedd=schedd)
     path = state_path(config)
     site = Path(site_map) if site_map else None
-    if background:
-        try:
-            state, pid = inspect_metrics_pid(pid_path)
-            if state == "running":
-                raise LoopError(f"already running pid {pid}")
-            if state == "stale":
-                pid_path.unlink(missing_ok=True)
-            child = detach_metrics_process(log_path, pid_path)
-            if child is not None:
-                write_metrics_pid(pid_path, child)
-                print(f"pid {child}")
-                print(f"log {log_path}")
-                print(f"pidfile {pid_path}")
-                return 0
-        except (LoopError, MetricsError, OSError) as exc:
-            print(f"tckestrel loop: {exc}", file=sys.stderr)
-            return 1
 
     binary: Payload | None = None
     backend = None
@@ -758,23 +673,6 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SEC",
         help="seconds between ticks (default submit.snapshot_interval_s)",
     )
-    loop.add_argument(
-        "--background",
-        action="store_true",
-        help="fork, detach the tty, and return; writes go to loop.log and loop.pid",
-    )
-    loop.add_argument(
-        "--status",
-        dest="loop_status",
-        action="store_true",
-        help="print whether the --background loop is running (exit 0) or stopped (exit 1)",
-    )
-    loop.add_argument(
-        "--stop",
-        dest="loop_stop",
-        action="store_true",
-        help="SIGTERM the --background loop recorded in loop.pid",
-    )
     return parser
 
 
@@ -821,9 +719,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.schedd,
             args.once,
             args.interval,
-            args.background,
-            args.loop_status,
-            args.loop_stop,
         )
     parser.error(f"unknown command: {args.command}")
     return 2

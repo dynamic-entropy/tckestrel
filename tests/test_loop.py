@@ -5,20 +5,18 @@ from pathlib import Path
 import pytest
 
 from helpers import dump_controller, write_link_campaign
-from tckestrel.cli import build_parser
 from tckestrel.backends.condor import RecordingCondor
 from tckestrel.scheduler import JobRecord
 from tckestrel.config import load_config
-from tckestrel.loop import (
+from tckestrel.controller import (
     CellAction,
     LoopState,
     cell_key,
     commit_state,
-    encode_loop_metrics,
     plan_tick,
-    run_tick,
-    write_tick_metrics,
 )
+from tckestrel.metrics import encode_loop_metrics, write_tick_metrics
+from tckestrel.run import run_tick
 from tckestrel.plan import build_plan
 
 SOURCE = "T2_CH_CERN"
@@ -138,34 +136,13 @@ def test_encode_loop_metrics_one_cell() -> None:
     assert 'tckestrel_loop_submits_per_minute{campaign_id="cern-ral"} 0' in text
 
 
-def test_loop_parser_accepts_once() -> None:
-    args = build_parser().parse_args(["loop", "-c", "controller.yaml", "--once"])
-    assert args.command == "loop"
-    assert args.once is True
-    assert args.interval is None
-    assert args.background is False
-
-
-def test_loop_parser_accepts_background() -> None:
-    args = build_parser().parse_args(
-        ["loop", "-c", "controller.yaml", "--background"]
-    )
-    assert args.background is True
-    assert args.loop_status is False
-    assert args.loop_stop is False
-
-
 def test_cern_ral_five_thousand_idle_holds_for_three_ticks(tmp_path: Path) -> None:
     """500 Gbps CERN→RAL, N=5000. Idle is in-flight: achieved 0 must not add jobs."""
     config = _config(
         tmp_path,
         500.0,
-        plan={"max_job_rate_gbps": 0.1, "min_jobs_per_cell": 1},
+        plan={"target_rate_gbps": 0.1},
         loop={
-            "max_idle_jobs_per_cell": 5000,
-            "max_idle_jobs_per_dest": 5000,
-            "max_jobs_per_dest": 5000,
-            "max_jobs_global": 5000,
             "submits_per_minute": 5000,
             "ramp_jobs_per_tick": 100,
         },
@@ -223,7 +200,7 @@ def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
         1.0,
-        plan={"max_job_rate_gbps": 0.1, "min_jobs_per_cell": 1},
+        plan={"target_rate_gbps": 0.1},
     )
     slice_bps = _gbps_bps(0.1)
     jobs = [
@@ -276,7 +253,7 @@ def test_completed_index_is_submitted_again(tmp_path: Path) -> None:
 
 
 def test_finished_job_is_replenished(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.4, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
         _job(i, status="Running", chirp_achieved_rate=slice_bps, chirp_sessions_ok=2)
@@ -293,7 +270,7 @@ def test_finished_job_is_replenished(tmp_path: Path) -> None:
 
 
 def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.4, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
     jobs = [
         _job(0, status="Completed", exit_code=127, remote_wall_s=8.0),
         _job(1, status="Idle"),
@@ -329,7 +306,7 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
 
 
 def test_blackhole_is_removed_and_not_replaced(tmp_path: Path) -> None:
-    config = _config(tmp_path, 1.0, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
         _job(
@@ -362,7 +339,7 @@ def test_blackhole_is_removed_and_not_replaced(tmp_path: Path) -> None:
 
 
 def test_young_job_is_not_a_blackhole(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.1, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 0.1, plan={"target_rate_gbps": 0.1})
     jobs = [
         _job(
             0,
@@ -382,7 +359,7 @@ def test_young_job_is_not_a_blackhole(tmp_path: Path) -> None:
 
 
 def test_dest_mismatch_is_removed_after_grace(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.2, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
         _job(
@@ -440,7 +417,7 @@ def test_low_rate_does_not_add_jobs_past_x(tmp_path: Path) -> None:
 
 
 def test_deadband_does_not_add_when_rate_is_close(tmp_path: Path) -> None:
-    config = _config(tmp_path, 1.0, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
     near = _gbps_bps(0.098)
     jobs = [
         _job(index, status="Running", chirp_achieved_rate=near, chirp_sessions_ok=2)
@@ -456,7 +433,7 @@ def test_deadband_does_not_add_when_rate_is_close(tmp_path: Path) -> None:
 
 
 def test_rising_errors_block_replenish_until_they_stop_rising(tmp_path: Path) -> None:
-    config = _config(tmp_path, 1.0, plan={"max_job_rate_gbps": 0.1})
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
         _job(
@@ -510,7 +487,7 @@ def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
         0.4,
-        plan={"max_job_rate_gbps": 0.1},
+        plan={"target_rate_gbps": 0.1},
         filelists=campaign,
     )
     action = _tick(config, [], LoopState(started_at=NOW))[0]

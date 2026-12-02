@@ -1,17 +1,10 @@
-import os
-import signal
 from pathlib import Path
 
 from tckestrel.scheduler import JobRecord
 from tckestrel.metrics import (
     MIB,
     encode_metrics,
-    inspect_metrics_pid,
-    metrics_log_path,
-    metrics_pid_path,
-    stop_metrics_daemon,
     write_metrics_file,
-    write_metrics_pid,
 )
 
 
@@ -143,72 +136,3 @@ def test_write_metrics_file_atomic(tmp_path: Path) -> None:
     write_metrics_file(dest, "tckestrel_cpus_requested{campaign_id=\"c\"} 1\n")
     assert dest.read_text(encoding="utf-8").startswith("tckestrel_cpus_requested")
     assert not dest.with_name("tckestrel.prom.tmp").exists()
-
-
-def test_metrics_log_path() -> None:
-    dest = Path("/tmp/prom/tckestrel.prom")
-    assert metrics_log_path(dest) == Path("/tmp/prom/tckestrel.prom.log")
-    assert metrics_pid_path(dest) == Path("/tmp/prom/tckestrel.prom.pid")
-
-
-def test_inspect_pid_stopped_running_stale(tmp_path: Path) -> None:
-    pid_path = tmp_path / "tckestrel.prom.pid"
-    missing = 2_000_000_000
-    assert inspect_metrics_pid(pid_path) == ("stopped", None)
-    write_metrics_pid(pid_path, os.getpid())
-    assert inspect_metrics_pid(pid_path) == ("running", os.getpid())
-    write_metrics_pid(pid_path, missing)
-    assert inspect_metrics_pid(pid_path) == ("stale", missing)
-    pid_path.write_text("not-a-pid\n", encoding="utf-8")
-    assert inspect_metrics_pid(pid_path) == ("stale", None)
-
-
-def test_stop_metrics_daemon_terms_then_clears(tmp_path: Path) -> None:
-    pid_path = tmp_path / "tckestrel.prom.pid"
-    write_metrics_pid(pid_path, 999)
-    signals: list[int] = []
-    alive = {"999": True}
-
-    def fake_kill(pid: int, sig: int) -> None:
-        signals.append(sig)
-        if sig == signal.SIGTERM:
-            alive[str(pid)] = False
-
-    stopped = stop_metrics_daemon(
-        pid_path,
-        kill=fake_kill,
-        sleep=lambda _: None,
-        alive=lambda pid: alive[str(pid)],
-        clock=lambda: 0.0,
-        timeout_s=5,
-    )
-    assert stopped == 999
-    assert signals == [signal.SIGTERM]
-    assert not pid_path.exists()
-
-
-def test_stop_metrics_daemon_kills_if_term_ignored(tmp_path: Path) -> None:
-    pid_path = tmp_path / "tckestrel.prom.pid"
-    write_metrics_pid(pid_path, 999)
-    signals: list[int] = []
-    ticks = iter([0.0, 5.0])
-
-    stopped = stop_metrics_daemon(
-        pid_path,
-        kill=lambda pid, sig: signals.append(sig),
-        sleep=lambda _: None,
-        alive=lambda _pid: True,
-        clock=lambda: next(ticks, 5.0),
-        timeout_s=5,
-    )
-    assert stopped == 999
-    assert signals == [signal.SIGTERM, signal.SIGKILL]
-    assert not pid_path.exists()
-
-
-def test_stop_metrics_daemon_already_stopped(tmp_path: Path) -> None:
-    pid_path = tmp_path / "tckestrel.prom.pid"
-    assert stop_metrics_daemon(pid_path) is None
-    write_metrics_pid(pid_path, 2_000_000_000)
-    assert stop_metrics_daemon(pid_path) is None
-    assert not pid_path.exists()

@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-import atexit
-import os
-import signal
-import sys
-import time
 from collections import Counter
-from collections.abc import Callable
 from pathlib import Path
 
+from tckestrel.config import Config
+from tckestrel.controller import CellAction, LoopState
 from tckestrel.scheduler import JobRecord, worker_node
 
 
@@ -193,132 +189,123 @@ def write_metrics_file(path: Path, body: str) -> None:
     tmp.replace(path)
 
 
-def metrics_log_path(dest: Path) -> Path:
-    return dest.with_name(dest.name + ".log")
+def loop_metrics_filename(campaign_id: str) -> str:
+    safe = campaign_id.replace("/", "_") or "campaign"
+    return f"tckestrel_loop_{safe}.prom"
 
 
-def metrics_pid_path(dest: Path) -> Path:
-    return dest.with_name(dest.name + ".pid")
+def loop_metrics_path(config: Config) -> Path:
+    """Decision series for this campaign, in ``submit.prom_path``."""
+    return (
+        Path(config.submit.prom_path).expanduser()
+        / loop_metrics_filename(config.campaign_id)
+    )
 
 
-def read_metrics_pid(pid_path: Path) -> int | None:
-    try:
-        text = pid_path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not text.isdigit():
-        return None
-    return int(text)
+def _loop_labels(**fields: str) -> str:
+    parts = [f'{key}="{_escape_label(value)}"' for key, value in fields.items()]
+    return "{" + ",".join(parts) + "}"
 
 
-def pid_is_running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def inspect_metrics_pid(pid_path: Path) -> tuple[str, int | None]:
-    """``running`` / ``stopped`` / ``stale`` and the pid if one was recorded."""
-    pid = read_metrics_pid(pid_path)
-    if pid is None:
-        if pid_path.exists():
-            return "stale", None
-        return "stopped", None
-    if pid_is_running(pid):
-        return "running", pid
-    return "stale", pid
-
-
-def write_metrics_pid(pid_path: Path, pid: int) -> None:
-    pid_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = pid_path.with_name(pid_path.name + ".tmp")
-    tmp.write_text(f"{pid}\n", encoding="utf-8")
-    tmp.replace(pid_path)
-
-
-def clear_metrics_pid(pid_path: Path, pid: int | None = None) -> None:
-    recorded = read_metrics_pid(pid_path)
-    if pid is not None and recorded is not None and recorded != pid:
-        return
-    try:
-        pid_path.unlink()
-    except FileNotFoundError:
-        return
-
-
-def stop_metrics_daemon(
-    pid_path: Path,
+def encode_loop_metrics(
+    actions: list[CellAction],
+    campaign_id: str,
     *,
-    timeout_s: float = 5.0,
-    kill: Callable[[int, int], None] = os.kill,
-    sleep: Callable[[float], None] = time.sleep,
-    alive: Callable[[int], bool] | None = None,
-    clock: Callable[[], float] = time.monotonic,
-) -> int | None:
-    """SIGTERM the daemon in ``pid_path``. Returns that pid, or None if already stopped."""
-    is_alive = alive if alive is not None else pid_is_running
-    pid = read_metrics_pid(pid_path)
-    if pid is None or not is_alive(pid):
-        pid_path.unlink(missing_ok=True)
-        return None
-    try:
-        kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pid_path.unlink(missing_ok=True)
-        return None
-    except PermissionError as exc:
-        raise MetricsError(f"cannot signal pid {pid}: {exc}") from exc
-    deadline = clock() + timeout_s
-    while is_alive(pid) and clock() < deadline:
-        sleep(0.1)
-    if is_alive(pid):
-        try:
-            kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    pid_path.unlink(missing_ok=True)
-    return pid
+    submits_last_minute: int,
+) -> str:
+    """Prometheus text for one control tick. One series per matrix cell."""
+    lines: list[str] = []
+
+    def cell_labels(action: CellAction) -> str:
+        return _loop_labels(
+            campaign_id=campaign_id,
+            source=action.source,
+            dest=action.dest,
+            run_id=action.run_id,
+        )
+
+    def emit(name: str, help_text: str, samples: list[str]) -> None:
+        lines.append(f"# HELP {name} {help_text}")
+        lines.append(f"# TYPE {name} gauge")
+        lines.extend(samples)
+
+    gauges = (
+        ("tckestrel_loop_n_target", "Planned N for the cell.", "n_target"),
+        ("tckestrel_loop_inflight", "Idle + Running + Transferring.", "n_inflight"),
+        ("tckestrel_loop_idle", "Idle jobs. Zero rate, still in-flight.", "n_idle"),
+        ("tckestrel_loop_running", "Running jobs.", "n_running"),
+        ("tckestrel_loop_held", "Held jobs.", "n_held"),
+        ("tckestrel_loop_target_gbps", "Requested cell rate.", "target_gbps"),
+        ("tckestrel_loop_achieved_gbps", "Fresh achieved rate.", "achieved_gbps"),
+        ("tckestrel_loop_credited_gbps", "Achieved plus in-flight jobs not yet reporting.", "credited_gbps"),
+        ("tckestrel_loop_submit", "Jobs this tick decided to submit.", "submit_n"),
+    )
+    for name, help_text, attr in gauges:
+        samples = []
+        for action in actions:
+            value = getattr(action, attr)
+            rendered = value if isinstance(value, int) else f"{float(value):.6g}"
+            samples.append(f"{name}{cell_labels(action)} {rendered}")
+        emit(name, help_text, samples)
+    emit(
+        "tckestrel_loop_remove",
+        "Jobs this tick decided to remove.",
+        [f"tckestrel_loop_remove{cell_labels(action)} {len(action.remove)}" for action in actions],
+    )
+    emit(
+        "tckestrel_loop_stopped",
+        "1 when the cell is stopped.",
+        [
+            f"tckestrel_loop_stopped{cell_labels(action)} {1 if action.stop_reason else 0}"
+            for action in actions
+        ],
+    )
+    emit(
+        "tckestrel_loop_reason",
+        "1 for the reason chosen on this tick.",
+        [
+            "tckestrel_loop_reason"
+            + _loop_labels(
+                campaign_id=campaign_id,
+                source=action.source,
+                dest=action.dest,
+                run_id=action.run_id,
+                reason=action.reason or "hold",
+            )
+            + " 1"
+            for action in actions
+        ],
+    )
+    emit(
+        "tckestrel_loop_submits_per_minute",
+        "Submits in the last 60s.",
+        [
+            f"tckestrel_loop_submits_per_minute{_loop_labels(campaign_id=campaign_id)} {submits_last_minute}"
+        ],
+    )
+    return "\n".join(lines) + "\n"
 
 
-def _exit_for_atexit(_signum: int, _frame: object | None) -> None:
-    sys.exit(0)
+def write_tick_metrics(
+    config: Config,
+    live_jobs: list[JobRecord],
+    actions: list[CellAction],
+    state: LoopState,
+    now: float,
+) -> tuple[Path, Path]:
+    """Write inventory and decision text into ``submit.prom_path``.
 
-
-def attach_daemon_stdio(log_path: Path) -> None:
-    """Point stdin at /dev/null and stdout/stderr at ``log_path`` (append).
-
-    ``os.dup2`` alone is not enough: CPython's ``sys.stdout`` can keep writing
-    to the inherited tty. Reopen the Python file objects too.
+    ``live_jobs`` is the queue from this tick. Schedd history is not included.
     """
-    sys.stdout.flush()
-    sys.stderr.flush()
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    stdin_f = open(os.devnull, "r")
-    log_f = open(log_path, "a", buffering=1, encoding="utf-8")
-    os.dup2(stdin_f.fileno(), 0)
-    os.dup2(log_f.fileno(), 1)
-    os.dup2(log_f.fileno(), 2)
-    sys.stdin = stdin_f
-    sys.stdout = log_f
-    sys.stderr = log_f
-
-
-def detach_metrics_process(
-    log_path: Path, pid_path: Path | None = None
-) -> int | None:
-    """Fork into a session leader. Parent gets the child pid; child gets None."""
-    pid = os.fork()
-    if pid > 0:
-        return pid
-    os.setsid()
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    attach_daemon_stdio(log_path)
-    if pid_path is not None:
-        atexit.register(clear_metrics_pid, pid_path, os.getpid())
-        signal.signal(signal.SIGTERM, _exit_for_atexit)
-    return None
+    directory = Path(config.submit.prom_path).expanduser()
+    inventory = directory / "tckestrel.prom"
+    decision = loop_metrics_path(config)
+    recent = sum(1 for stamp in state.submit_times if now - stamp < 60.0)
+    write_metrics_file(inventory, encode_metrics(live_jobs, config.campaign_id))
+    write_metrics_file(
+        decision,
+        encode_loop_metrics(
+            actions, config.campaign_id, submits_last_minute=recent
+        ),
+    )
+    return inventory, decision
