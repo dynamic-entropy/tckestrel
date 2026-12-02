@@ -60,8 +60,22 @@ def test_job_count_rejects_a_rate_that_is_not_a_multiple_of_100_mbps() -> None:
         job_count(0.15)
 
 
-def test_choose_disk_rse_prefers_site_disk() -> None:
-    assert choose_disk_rse("T2_CH_CERN", ["T2_CH_CERN", "T2_CH_CERN_Disk"]) == "T2_CH_CERN_Disk"
+def test_choose_disk_rse_uses_the_site_name_when_that_is_the_rse() -> None:
+    assert choose_disk_rse("T2_CH_CERN", ["T2_CH_CERN"]) == "T2_CH_CERN"
+
+
+def test_choose_disk_rse_uses_the_disk_suffix_when_that_is_the_rse() -> None:
+    assert choose_disk_rse("T1_US_FNAL", ["T1_US_FNAL_Disk"]) == "T1_US_FNAL_Disk"
+
+
+def test_choose_disk_rse_skips_test_temp_and_tape() -> None:
+    assert (
+        choose_disk_rse(
+            "T2_CH_CERN",
+            ["T2_CH_CERN", "T2_CH_CERN_Temp", "T2_CH_CERN_Test", "T2_CH_CERN_Tape"],
+        )
+        == "T2_CH_CERN"
+    )
 
 
 def test_choose_disk_rse_names_the_site_when_none_match() -> None:
@@ -174,48 +188,86 @@ def test_prepare_writes_nothing_when_a_cell_is_short(tmp_path: Path) -> None:
 
 
 class _Cursor:
-    def __init__(self, rows: list[tuple]) -> None:
-        self.rows = rows
+    def __init__(self, source: object, conn: "_Conn") -> None:
+        self.source = source
+        self.conn = conn
+        self.rows: list[tuple] = []
         self.sql = ""
         self.binds: dict | None = None
+        self.pending: list[tuple] = []
+        self.closed = False
 
     def execute(self, sql: str, binds: dict | None = None) -> None:
         self.sql = sql
         self.binds = binds
+        self.conn.sql.append(sql)
+        self.conn.binds.append(binds)
+        if callable(self.source):
+            self.rows = self.source(sql, binds)
+        else:
+            self.rows = list(self.source)  # type: ignore[arg-type]
+        self.pending = list(self.rows)
 
     def fetchall(self) -> list[tuple]:
         return self.rows
 
-    def __iter__(self):
-        return iter(self.rows)
+    def fetchmany(self, size: int = 1000) -> list[tuple]:
+        batch = self.pending[:size]
+        self.pending = self.pending[size:]
+        return batch
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class _Conn:
-    def __init__(self, rows: list[tuple]) -> None:
-        self.cursor_obj = _Cursor(rows)
+    def __init__(self, rows: object) -> None:
+        self.rows = rows
+        self.sql: list[str] = []
+        self.binds: list[dict | None] = []
+        self.cursor_obj = _Cursor(rows, self)
 
     def cursor(self) -> _Cursor:
+        self.cursor_obj = _Cursor(self.rows, self)
         return self.cursor_obj
 
 
 def test_oracle_catalog_queries_the_cms_schema_by_site() -> None:
-    conn = _Conn([("T2_CH_CERN_Disk",)])
+    conn = _Conn([("T2_CH_CERN_Disk", "DISK", "real")])
     catalog = OracleCatalog(conn)
     assert catalog.disk_rse("T2_CH_CERN") == "T2_CH_CERN_Disk"
     assert "cms_rucio_prod.rses" in conn.cursor_obj.sql
     assert conn.cursor_obj.binds == {"site": "T2_CH_CERN"}
 
 
-def test_oracle_catalog_yields_replica_rows() -> None:
-    conn = _Conn([("/store/mc/a.root", 10), ("/store/mc/a.root", 10), ("/store/mc/b.root", 4)])
+def test_oracle_catalog_skips_rses_marked_test_temp_or_tape() -> None:
+    conn = _Conn(
+        [
+            ("T2_CH_CERN", "DISK", "real"),
+            ("T2_CH_CERN_Temp", "DISK", "temp"),
+            ("T2_CH_CERN_Test", "DISK", "test"),
+            ("T2_CH_CERN_Tape", "TAPE", "real"),
+        ]
+    )
     catalog = OracleCatalog(conn)
-    rows = list(catalog.iter_files("T2_CH_CERN_Disk"))
-    assert [(row.lfn, row.size_bytes) for row in rows] == [
+    assert catalog.disk_rse("T2_CH_CERN") == "T2_CH_CERN"
+
+
+def test_oracle_catalog_reads_replicas_on_the_rse() -> None:
+    conn = _Conn(
+        [("/store/mc/a.root", 10), ("/store/mc/a.root", 10), ("/store/mc/b.root", 4)]
+    )
+    catalog = OracleCatalog(conn)
+    found = list(catalog.iter_files("T2_CH_CERN"))
+    assert [(row.lfn, row.size_bytes) for row in found] == [
         ("/store/mc/a.root", 10),
         ("/store/mc/b.root", 4),
     ]
-    assert "dataset_locks" in conn.cursor_obj.sql
-    assert conn.cursor_obj.binds == {"rse": "T2_CH_CERN_Disk"}
+    assert "replicas" in conn.sql[0]
+    assert "dataset_locks" not in conn.sql[0]
+    assert "contents" not in conn.sql[0]
+    assert conn.binds[0] == {"rse": "T2_CH_CERN"}
+    assert conn.cursor_obj.closed
 
 
 def test_db_credentials_name_every_missing_variable(monkeypatch: pytest.MonkeyPatch) -> None:

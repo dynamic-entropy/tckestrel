@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import json
 import os
+import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +29,12 @@ ENV_KEYS = (
 
 class PrepareError(ValueError):
     """File lists could not be prepared."""
+
+
+def log_step(message: str) -> None:
+    """Write one prepare step to stderr, flushed so a long query still shows it."""
+    stamp = time.strftime("%H:%M:%S")
+    print(f"{stamp}  {message}", file=sys.stderr, flush=True)
 
 
 @dataclass(frozen=True)
@@ -88,19 +96,39 @@ def job_count(rate_gbps: float) -> int:
     return int(rounded)
 
 
+_EXCLUDED_RSE_ROLES = frozenset({"test", "temp", "tape"})
+
+
+def excluded_rse(name: str, rse_type: str = "", info: str = "") -> bool:
+    """True when the name, ``rse_type``, or RSE info marks test, temp, or tape.
+
+    A name matches when ``test``, ``temp``, or ``tape`` is one of its ``_`` parts,
+    so ``T2_CH_CERN_Temp`` and ``T2_CH_CERN_Test`` are excluded. ``rse_type`` of
+    ``TAPE`` and an info value of ``test``, ``temp``, or ``tape`` are excluded too.
+    """
+    tokens = {part.lower() for part in name.replace("-", "_").split("_") if part}
+    if tokens & _EXCLUDED_RSE_ROLES:
+        return True
+    if rse_type.strip().lower() in _EXCLUDED_RSE_ROLES:
+        return True
+    if info.strip().lower() in _EXCLUDED_RSE_ROLES:
+        return True
+    return False
+
+
 def choose_disk_rse(site: str, rses: list[str]) -> str:
-    """Spark Job 0 rule: the site's read-available disk RSE, preferring ``_Disk``."""
-    if not rses:
+    """The site's one production disk RSE.
+
+    After test, temp, and tape are removed, one RSE remains. Its name is the
+    CMS site (``T2_CH_CERN``) or ``<site>_Disk`` (``T1_US_FNAL_Disk``). A site
+    does not have both.
+    """
+    usable = [rse for rse in rses if not excluded_rse(rse)]
+    if len(usable) == 1:
+        return usable[0]
+    if not usable:
         raise PrepareError(f"no read-available disk RSE for {site}")
-    exact = [rse for rse in rses if rse == f"{site}_Disk"]
-    if len(exact) == 1:
-        return exact[0]
-    suffixed = [rse for rse in rses if rse.endswith("_Disk")]
-    if len(suffixed) == 1:
-        return suffixed[0]
-    if len(rses) == 1:
-        return rses[0]
-    names = ", ".join(sorted(rses))
+    names = ", ".join(sorted(usable))
     raise PrepareError(f"multiple disk RSEs for {site}: {names}")
 
 
@@ -157,11 +185,32 @@ def assign_cells(
         raise PrepareError("bytes_per_job must be >= 1")
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
+    try:
+        assigned = _fill_cells(cells, catalog, streams, rses, bytes_per_job)
+    finally:
+        for stream in streams.values():
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+    return assigned
+
+
+def _fill_cells(
+    cells: list[tuple[str, str, float]],
+    catalog: object,
+    streams: dict[str, Iterator[FileRecord]],
+    rses: dict[str, str],
+    bytes_per_job: int,
+) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
     for source, dest, rate in cells:
         n_jobs = job_count(rate)
         if source not in rses:
             rses[source] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+            log_step(
+                f"{source} -> {dest}: {n_jobs} job(s), "
+                f"{n_jobs * bytes_per_job} bytes from {rses[source]}"
+            )
             streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
         rse = rses[source]
         stream = streams[source]
@@ -288,16 +337,23 @@ def prepare_campaign(
         raise PrepareError(str(exc)) from exc
     if not matrix:
         raise PrepareError("matrix has no links")
+    log_step(
+        f"loaded {config.campaign_id}: {len(matrix)} link(s), "
+        f"lists go to {config.filelists_dir}"
+    )
 
     own_connection = False
     if catalog is None:
         load_default_env(Path(config_path))
         from tckestrel.rucio_db import OracleCatalog, connect_rucio
 
+        log_step("connecting to the Rucio database")
         connection = connect_rucio()
-        catalog = OracleCatalog(connection)
+        log_step("connected")
+        catalog = OracleCatalog(connection, progress=log_step)
         own_connection = True
     try:
+        log_step(f"selecting files, {bytes_per_job} bytes per job")
         assigned = assign_cells(
             [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
             catalog,
@@ -305,10 +361,15 @@ def prepare_campaign(
         )
     finally:
         if own_connection:
+            log_step("closing the database connection")
             connection.close()  # type: ignore[union-attr]
     result = PrepareResult(assigned)
     if result.ok:
+        log_step(f"writing file lists under {config.filelists_dir}")
         write_prepare(config.filelists_dir, assigned, bytes_per_job)
+        log_step("wrote file lists")
+    else:
+        log_step("shortfall: not enough files, wrote nothing")
     return result
 
 
