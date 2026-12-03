@@ -130,3 +130,71 @@ def _binary(tmp_path: Path) -> Path:
     path.write_text("#!/bin/sh\n", encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+import pytest
+
+from tckestrel.config import load_config
+from tckestrel.controller import CellAction
+from tckestrel.log import configure
+from tckestrel.plan import build_plan
+from tckestrel.run import TickResult, _one_pass
+
+
+def test_one_pass_logs_each_cell_and_warns_on_metrics(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure("INFO")
+    action = CellAction(
+        source="T2_CH_CERN",
+        dest="T1_US_FNAL",
+        run_id="T2_CH_CERN__T1_US_FNAL",
+        target_gbps=0.1,
+        n_target=1,
+        n_idle=0,
+        n_running=0,
+        n_held=0,
+        n_inflight=0,
+        achieved_gbps=0.0,
+        credited_gbps=0.0,
+        submit_n=0,
+        job_indexes=(),
+        remove=(),
+        stop_reason="",
+        reason="at target",
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[action], live_jobs=[]),
+    )
+
+    def fail_metrics(*args: object, **kwargs: object) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr("tckestrel.run.write_tick_metrics", fail_metrics)
+    config = load_config(str(_writable_one_link(tmp_path, fixtures_dir)))
+    _one_pass(config, build_plan(config), _Backend(), validate=False, clock=lambda: 0.0)
+    err = capsys.readouterr().err
+    assert "INFO tckestrel.run: T2_CH_CERN  T1_US_FNAL  inflight=0" in err
+    assert err.count("INFO tckestrel.run:") == 1
+    assert "WARNING tckestrel.run: metrics: read-only" in err
+
+
+def test_one_pass_logs_metrics_paths(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure("INFO")
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "tckestrel.prom", tmp_path / "tckestrel_loop_camp.prom"),
+    )
+    config = load_config(str(_writable_one_link(tmp_path, fixtures_dir)))
+    _one_pass(config, build_plan(config), _Backend(), validate=False, clock=lambda: 0.0)
+    err = capsys.readouterr().err
+    assert f"INFO tckestrel.run: metrics {tmp_path / 'tckestrel.prom'}" in err
+    assert f"INFO tckestrel.run: metrics {tmp_path / 'tckestrel_loop_camp.prom'}" in err
+    assert "INFO tckestrel.run: no cells" in err

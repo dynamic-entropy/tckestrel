@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
 import signal
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +29,13 @@ from tckestrel.render import RenderError, link_id, workload_seed
 from tckestrel.resolve import ResolveError, cache_file, default_backend
 from tckestrel.scheduler import JobBackend, JobRecord, SchedulerError, open_backend
 from tckestrel.submit import SubmitError, format_submit, submit_cell, submit_plan
+
+log = logging.getLogger(__name__)
+
+
+def _log_tick(actions: list[CellAction]) -> None:
+    for line in format_tick(actions).splitlines():
+        log.info("%s", line)
 
 
 def loop_runtime_dir(config: Config) -> Path:
@@ -187,15 +194,15 @@ def _one_pass(
             config, tick.live_jobs, tick.actions, state, now
         )
     except OSError as exc:
-        print(f"tckestrel run: metrics: {exc}", flush=True)
+        log.warning("metrics: %s", exc)
     else:
-        print(f"metrics {inventory}", flush=True)
-        print(f"metrics {decision}", flush=True)
-    print(format_tick(tick.actions), flush=True)
+        log.info("metrics %s", inventory)
+        log.info("metrics %s", decision)
+    _log_tick(tick.actions)
 
 
 def _fail(exc: BaseException, code: int) -> int:
-    print(f"tckestrel run: {exc}", file=sys.stderr)
+    log.error("%s", exc)
     return code
 
 
@@ -217,13 +224,10 @@ def run_command(
     except (PlanError, MatrixError, CampaignError) as exc:
         return _fail(exc, 2)
     if not cells:
-        print("tckestrel run: plan has no cells", file=sys.stderr)
+        log.error("plan has no cells")
         return 2
     if has_missing(cells):
-        print(
-            "tckestrel run: one or more cells have no links.csv row or sidecar",
-            file=sys.stderr,
-        )
+        log.error("one or more cells have no links.csv row or sidecar")
         return 2
 
     if run_once:
@@ -281,7 +285,7 @@ def run_command(
                 CampaignError,
                 OSError,
             ) as exc:
-                print(f"tckestrel run: {exc}", file=sys.stderr)
+                log.error("%s", exc)
                 return 1
             finally:
                 in_pass = False
