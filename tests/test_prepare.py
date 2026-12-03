@@ -10,6 +10,7 @@ from helpers import dump_controller
 from tckestrel.campaign import load_links
 from tckestrel.cli import main
 from tckestrel.config import load_config
+from tckestrel.log import configure
 from tckestrel.plan import build_plan
 from tckestrel.prepare import (
     BYTES_PER_JOB,
@@ -18,6 +19,7 @@ from tckestrel.prepare import (
     assign_cells,
     job_count,
     load_env_file,
+    log_step,
     prepare_campaign,
 )
 from tckestrel.replicas import FileRecord, ReplicaError, choose_disk_rse
@@ -426,3 +428,18 @@ def test_prepare_requires_filelists_dir(tmp_path: Path) -> None:
     yaml_path = dump_controller(tmp_path / "controller.yaml", matrix=matrix)
     with pytest.raises(PrepareError, match="filelists_dir"):
         prepare_campaign(yaml_path, catalog=ListCatalog({}, {}), bytes_per_job=200)
+
+
+def test_log_step_is_info_without_a_hand_rolled_clock(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure("INFO")
+    log_step("connecting to the Rucio database")
+    err = capsys.readouterr().err.strip()
+    assert err.endswith("INFO tckestrel.prepare: connecting to the Rucio database")
+
+
+def test_log_step_is_hidden_at_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    configure("WARNING")
+    log_step("connecting to the Rucio database")
+    assert capsys.readouterr().err == ""

@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
-import sys
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +25,8 @@ from tckestrel.matrix import MatrixError, load_cells
 from tckestrel.plan import PlanError, jobs_for_rate
 from tckestrel.replicas import FileRecord, ReplicaError
 
+log = logging.getLogger(__name__)
+
 JOB_RATE_GBPS = DEFAULT_TARGET_RATE_GBPS
 BYTES_PER_JOB = SLICE_BYTES
 
@@ -35,9 +36,8 @@ class PrepareError(ValueError):
 
 
 def log_step(message: str) -> None:
-    """Write one prepare step to stderr, flushed so a long query still shows it."""
-    stamp = time.strftime("%H:%M:%S")
-    print(f"{stamp}  {message}", file=sys.stderr, flush=True)
+    """Log one prepare step so a long query still shows it."""
+    log.info("%s", message)
 
 
 @dataclass
