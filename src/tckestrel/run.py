@@ -226,8 +226,16 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     if config.filelists_dir is None:
         log.warning("prepare: filelists_dir is required")
     else:
-        from tckestrel.prepare import short_cells
+        from tckestrel.prepare import record_complete_links, short_cells
 
+        try:
+            record_complete_links(
+                config.filelists_dir,
+                rows,
+                target_rate_gbps=config.plan.target_rate_gbps,
+            )
+        except PrepareError as exc:
+            log.warning("prepare: %s", exc)
         try:
             pending = short_cells(
                 config.filelists_dir,
@@ -320,11 +328,12 @@ def run_command(
         config = load_config(config_path)
     except ConfigError as exc:
         return _fail(exc, 2)
-    try:
-        cells = build_plan(config)
-    except (PlanError, MatrixError, CampaignError) as exc:
-        return _fail(exc, 2)
+    cells: list[PlannedCell] = []
     if run_once or config.loop.desired_dir is None:
+        try:
+            cells = build_plan(config)
+        except (PlanError, MatrixError, CampaignError) as exc:
+            return _fail(exc, 2)
         if not cells:
             log.error("plan has no cells")
             return 2

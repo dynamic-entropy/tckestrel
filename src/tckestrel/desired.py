@@ -55,6 +55,8 @@ def load_desired(directory: str | Path, *, target_rate_gbps: float) -> DesiredSt
         cells = load_cells(matrix_path)
     except MatrixError as exc:
         raise DesiredError(str(exc)) from exc
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DesiredError(f"matrix.csv: {exc}") from exc
     if target_rate_gbps > 0:
         for cell in cells:
             try:
@@ -84,8 +86,7 @@ def publish_snapshot(
     """
     if not _STAMP.match(stamp):
         raise DesiredError("snapshot name must be YYYY-MM-DDTHHMMSSZ")
-    if state not in _STATES:
-        raise DesiredError("state must be running, paused, or stopped")
+    state = _require_state(state)
     if not str(reason).strip():
         raise DesiredError("reason is empty")
     root = Path(directory)
@@ -108,9 +109,19 @@ def publish_snapshot(
     return snapshot
 
 
+def _require_state(state: object) -> str:
+    if not isinstance(state, str) or state not in _STATES:
+        raise DesiredError("state must be running, paused, or stopped")
+    return state
+
+
 def _control(path: Path) -> tuple[str, str]:
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DesiredError(f"control.yaml: {exc}") from exc
+    try:
+        raw = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise DesiredError(f"control.yaml: {exc}") from exc
     if not isinstance(raw, dict):
@@ -119,10 +130,8 @@ def _control(path: Path) -> tuple[str, str]:
     missing = sorted(_CONTROL_KEYS - set(raw))
     if extra or missing:
         raise DesiredError("control.yaml keys must be state and reason")
-    state = raw.get("state")
+    state = _require_state(raw.get("state"))
     reason = raw.get("reason")
-    if state not in _STATES:
-        raise DesiredError("state must be running, paused, or stopped")
     if not isinstance(reason, str) or not reason.strip():
         raise DesiredError("reason is empty")
-    return str(state), reason.strip()
+    return state, reason.strip()

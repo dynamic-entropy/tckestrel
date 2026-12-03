@@ -426,8 +426,9 @@ def prepare_missing(
 ) -> None:
     """Write lists a cell is still short of. Existing ``job_N.csv`` files stay.
 
-    A cell that cannot be filled writes none of its new lists and raises
-    ``PrepareError`` after the other cells have been written.
+    Enough lists already on disk are recorded in ``links.csv``. A cell that
+    cannot be filled writes none of its new lists, returns those files to the
+    catalog, and raises ``PrepareError`` after the other cells have been written.
     """
     if bytes_per_job < 1:
         raise PrepareError("bytes_per_job must be >= 1")
@@ -456,9 +457,32 @@ def prepare_missing(
                 failures.append(str(exc))
     finally:
         for stream in streams.values():
-            close = getattr(stream, "close", None)
-            if close is not None:
-                close()
+            _close_stream(stream)
+    if failures:
+        raise PrepareError(failures[0])
+
+
+def record_complete_links(
+    filelists_dir: Path,
+    cells: list[tuple[str, str, float]],
+    *,
+    bytes_per_job: int = BYTES_PER_JOB,
+    target_rate_gbps: float = JOB_RATE_GBPS,
+) -> None:
+    """Write ``links.csv`` rows for cells whose lists are already complete."""
+    failures: list[str] = []
+    for source, dest, rate in cells:
+        try:
+            _record_complete(
+                filelists_dir,
+                source,
+                dest,
+                rate,
+                bytes_per_job,
+                target_rate_gbps,
+            )
+        except PrepareError as exc:
+            failures.append(str(exc))
     if failures:
         raise PrepareError(failures[0])
 
@@ -476,36 +500,46 @@ def _prepare_one(
     target_rate_gbps: float,
 ) -> None:
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
-    existing = _complete_lists(directory, bytes_per_job)
+    if _record_complete(
+        filelists_dir,
+        source,
+        dest,
+        rate,
+        bytes_per_job,
+        target_rate_gbps,
+    ):
+        return
     if target_rate_gbps == 0:
-        if existing:
-            return
         wanted = None
     else:
         wanted = job_count(rate, target_rate_gbps)
-        if existing >= wanted:
-            return
     if source not in rses:
         rses[source] = catalog.disk_rse(source)  # type: ignore[attr-defined]
         streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
     fresh: list[list[FileRecord]] = []
-    if wanted is None:
-        while True:
-            chosen, ended = _take_unused(streams[source], bytes_per_job, used)
-            if ended:
-                break
-            fresh.append(chosen)
-        if not fresh:
-            raise PrepareError(f"{source},{dest} prepared no 100 GB job lists")
-    else:
-        need = wanted - existing
-        for _ in range(need):
-            chosen, ended = _take_unused(streams[source], bytes_per_job, used)
-            if ended:
-                raise PrepareError(
-                    f"{source},{dest} needs {need} more job lists and the catalog ran out"
-                )
-            fresh.append(chosen)
+    try:
+        if wanted is None:
+            while True:
+                chosen, ended = _take_unused(streams[source], bytes_per_job, used)
+                if ended:
+                    break
+                fresh.append(chosen)
+            if not fresh:
+                raise PrepareError(f"{source},{dest} prepared no 100 GB job lists")
+        else:
+            existing = _complete_lists(directory, bytes_per_job)
+            need = wanted - existing
+            for _ in range(need):
+                chosen, ended = _take_unused(streams[source], bytes_per_job, used)
+                if ended:
+                    raise PrepareError(
+                        f"{source},{dest} needs {need} more job lists and the catalog ran out"
+                    )
+                fresh.append(chosen)
+    except PrepareError:
+        _release(fresh, used)
+        _reopen_stream(catalog, streams, rses, source)
+        raise
     start = _next_job_index(directory)
     for offset, files in enumerate(fresh):
         _write_job(directory / f"job_{start + offset}.csv", files)
@@ -517,6 +551,68 @@ def _prepare_one(
         rses[source],
         bytes_per_job,
     )
+
+
+def _record_complete(
+    filelists_dir: Path,
+    source: str,
+    dest: str,
+    rate: float,
+    bytes_per_job: int,
+    target_rate_gbps: float,
+) -> bool:
+    """Record a cell whose lists are already complete. Return whether it was."""
+    directory = filelists_dir / "filelists" / f"{source}__{dest}"
+    existing = _complete_lists(directory, bytes_per_job)
+    if target_rate_gbps == 0:
+        done = existing > 0
+    else:
+        done = existing >= job_count(rate, target_rate_gbps)
+    if not done:
+        return False
+    _upsert_link(
+        filelists_dir,
+        source,
+        dest,
+        rate,
+        _rse_on_disk(directory),
+        bytes_per_job,
+    )
+    return True
+
+
+def _rse_on_disk(directory: Path) -> str:
+    for path in _job_paths(directory):
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                rse = (row.get("rse") or "").strip()
+                if rse:
+                    return rse
+    raise PrepareError(f"{directory.name} has no rse")
+
+
+def _release(fresh: list[list[FileRecord]], used: set[str]) -> None:
+    for files in fresh:
+        for record in files:
+            used.discard(record.lfn)
+
+
+def _reopen_stream(
+    catalog: object,
+    streams: dict[str, Iterator[FileRecord]],
+    rses: dict[str, str],
+    source: str,
+) -> None:
+    if source not in streams:
+        return
+    _close_stream(streams[source])
+    streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
+
+
+def _close_stream(stream: Iterator[FileRecord]) -> None:
+    close = getattr(stream, "close", None)
+    if close is not None:
+        close()
 
 
 def _complete_lists(directory: Path, bytes_per_job: int) -> int:

@@ -448,6 +448,115 @@ def test_prepare_missing_keeps_existing_lists_and_skips_their_files(tmp_path: Pa
     assert "f0.root" in written
 
 
+def test_a_failed_cell_leaves_its_files_for_the_next_cell(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 1, 200)})
+    with pytest.raises(PrepareError, match="T2_CH_CERN,T1_US_FNAL"):
+        prepare_missing(
+            out,
+            [
+                ("T2_CH_CERN", "T1_US_FNAL", 0.2),
+                ("T2_CH_CERN", "T1_DE_KIT", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+    first = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    second = out / "filelists" / "T2_CH_CERN__T1_DE_KIT"
+    assert list(first.glob("job_*.csv")) == []
+    written = (second / "job_0.csv").read_text(encoding="utf-8")
+    assert "f0.root" in written
+    links = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T1_DE_KIT" in links
+    assert "T1_US_FNAL" not in links
+
+
+def test_prepare_missing_records_a_link_for_lists_already_complete(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    (cell / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/keep.root,200,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+        ListCatalog({}, {}),
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+    )
+    text = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T2_CH_CERN_Disk" in text
+    assert "T2_CH_CERN" in text
+
+
+def test_prepare_missing_records_a_link_when_the_rate_is_uncapped(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    (cell / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/keep.root,200,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+        ListCatalog({}, {}),
+        bytes_per_job=200,
+        target_rate_gbps=0,
+    )
+    text = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T2_CH_CERN_Disk" in text
+
+
+def test_complete_lists_without_a_link_row_stay_visible(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.desired import DesiredState
+    from tckestrel.matrix import Cell
+    from tckestrel.run import _running_cells
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    (cell / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/keep.root,100000000000,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    config = load_config(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=matrix,
+                filelists_dir=out,
+                plan={"target_rate_gbps": 0.1},
+            )
+        )
+    )
+    planned = _running_cells(
+        config,
+        DesiredState(
+            name="2026-12-03T120000Z",
+            state="running",
+            reason="repair",
+            cells=(Cell("T2_CH_CERN", "T1_US_FNAL", 0.1),),
+        ),
+    )
+    assert planned[0].file_slices == ((0,),)
+    assert "T2_CH_CERN_Disk" in (out / "links.csv").read_text(encoding="utf-8")
+
+
 def test_prepare_missing_writes_nothing_when_the_catalog_runs_out(tmp_path: Path) -> None:
     from tckestrel.prepare import prepare_missing
 

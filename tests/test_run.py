@@ -292,6 +292,72 @@ def test_run_once_ignores_a_broken_desired_dir(
     assert code == 0
 
 
+def test_a_paused_snapshot_applies_when_links_csv_is_missing(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.desired import publish_snapshot
+
+    desired = tmp_path / "desired"
+    publish_snapshot(
+        desired,
+        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
+        state="paused",
+        reason="hold",
+        stamp="2026-12-03T120000Z",
+    )
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    seen: list[str] = []
+
+    def one_pass(*args: object, **kwargs: object) -> None:
+        seen.append(kwargs["desired"].state)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: object())
+    monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
+    code = run_command(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=fixtures_dir / "one_link.csv",
+                filelists_dir=lists,
+                submit={"prom_path": str(tmp_path / "prom")},
+                loop={"desired_dir": str(desired)},
+            )
+        ),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+    )
+    assert code == 0
+    assert seen == ["paused"]
+
+
+def test_run_once_still_rejects_a_missing_links_file(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    code = run_command(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=fixtures_dir / "one_link.csv",
+                filelists_dir=lists,
+                submit={"prom_path": str(tmp_path / "prom")},
+                loop={"desired_dir": str(tmp_path / "desired")},
+            )
+        ),
+        run_once=True,
+        dry_run=True,
+        validate=False,
+        sleep=lambda seconds: None,
+    )
+    assert code == 2
+
+
 def test_first_desired_snapshot_failure_exits_2(
     tmp_path: Path,
     fixtures_dir: Path,
