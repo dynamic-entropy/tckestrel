@@ -117,6 +117,7 @@ class LoopConfig:
     submits_per_minute: int = 10
     min_job_lifetime_s: int = 120
     ramp_jobs_per_tick: int = 1
+    desired_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -388,6 +389,7 @@ LOOP_KEYS = frozenset(
         "submits_per_minute",
         "min_job_lifetime_s",
         "ramp_jobs_per_tick",
+        "desired_dir",
     }
 )
 REQUIREMENTS_KEYS = frozenset(
@@ -634,6 +636,7 @@ def load_config(path: str | Path) -> Config:
                 _opt(loop, "ramp_jobs_per_tick", 1),
                 minimum=1,
             ),
+            desired_dir=_optional_path(loop, "desired_dir", config_dir),
         ),
         source_path=config_path,
     )
