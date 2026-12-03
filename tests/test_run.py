@@ -11,6 +11,7 @@ from tckestrel.scheduler import JobRecord, SubmitResult
 class _Backend:
     def __init__(self) -> None:
         self.removed: list[str] = []
+        self.campaign_removes: list[tuple[str, str | None, str | None]] = []
         self.submitted: list[object] = []
 
     def query(self, campaign_id: str) -> list[JobRecord]:
@@ -22,6 +23,15 @@ class _Backend:
     def remove_jobs(self, ids: list[str]) -> int:
         self.removed.extend(ids)
         return len(ids)
+
+    def remove(
+        self,
+        campaign_id: str,
+        source: str | None = None,
+        dest: str | None = None,
+    ) -> int:
+        self.campaign_removes.append((campaign_id, source, dest))
+        return 1
 
     def submit(self, spec: object) -> SubmitResult:
         self.submitted.append(spec)
@@ -198,3 +208,213 @@ def test_one_pass_logs_metrics_paths(
     assert f"INFO tckestrel.run: metrics {tmp_path / 'tckestrel.prom'}" in err
     assert f"INFO tckestrel.run: metrics {tmp_path / 'tckestrel_loop_camp.prom'}" in err
     assert "INFO tckestrel.run: no cells" in err
+
+
+def test_period_sleeps_only_the_remainder(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    times = iter((0.0, 5.0))
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    monkeypatch.setattr("tckestrel.run._one_pass", lambda *args, **kwargs: None)
+    code = run_command(
+        str(_loop_yaml(tmp_path, fixtures_dir)),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=sleep,
+        clock=lambda: next(times),
+    )
+    assert code == 0
+    assert slept == [25.0]
+
+
+def test_period_does_not_replay_an_overrun(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    times = iter((0.0, 40.0, 40.0))
+    slept: list[float] = []
+    calls = {"n": 0}
+
+    def one_pass(*args: object, **kwargs: object) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
+    code = run_command(
+        str(_loop_yaml(tmp_path, fixtures_dir)),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=lambda seconds: slept.append(seconds),
+        clock=lambda: next(times),
+    )
+    assert code == 0
+    assert calls["n"] == 2
+    assert slept == []
+
+
+def test_run_once_ignores_a_broken_desired_dir(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "tckestrel.submit.ensure_payload",
+        lambda config, arch=None: Payload(
+            path=_binary(tmp_path), version="0.2.0", arch=arch, fetched=False
+        ),
+    )
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    set_x509_proxy(tmp_path, monkeypatch)
+    campaign = tmp_path / "campaign"
+    shutil.copytree(fixtures_dir / "campaign", campaign)
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="test-onelink",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=campaign,
+        plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
+        loop={"desired_dir": str(tmp_path / "missing-desired")},
+    )
+    code = run_command(
+        str(yaml_path),
+        run_once=True,
+        dry_run=False,
+        validate=False,
+        sleep=lambda seconds: None,
+    )
+    assert code == 0
+
+
+def test_first_desired_snapshot_failure_exits_2(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure("INFO")
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    code = run_command(
+        str(_loop_yaml(tmp_path, fixtures_dir, desired_dir=str(tmp_path / "desired"))),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=lambda seconds: None,
+        clock=lambda: 0.0,
+    )
+    assert code == 2
+    assert "ERROR tckestrel.run: desired state rejected:" in capsys.readouterr().err
+
+
+def test_paused_pass_does_not_submit_or_remove(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    from tckestrel.desired import DesiredState
+
+    backend = _Backend()
+    config = load_config(str(_loop_yaml(tmp_path, fixtures_dir)))
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 0.0,
+        desired=DesiredState(name="2026-12-03T120000Z", state="paused", reason="hold", cells=()),
+    )
+    assert backend.submitted == []
+    assert backend.removed == []
+    assert backend.campaign_removes == []
+
+
+def test_stopped_then_paused_does_not_remove_again(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.desired import publish_snapshot
+
+    desired = tmp_path / "desired"
+    matrix = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
+    publish_snapshot(
+        desired,
+        matrix_text=matrix,
+        state="stopped",
+        reason="drain",
+        stamp="2026-12-03T120000Z",
+    )
+    backend = _Backend()
+    switched = {"done": False}
+
+    def sleep(seconds: float) -> None:
+        if not switched["done"]:
+            publish_snapshot(
+                desired,
+                matrix_text=matrix,
+                state="paused",
+                reason="leave them",
+                stamp="2026-12-03T120100Z",
+            )
+            switched["done"] = True
+            return
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: backend)
+    code = run_command(
+        str(
+            _loop_yaml(
+                tmp_path,
+                fixtures_dir,
+                desired_dir=str(desired),
+                campaign_id="camp",
+            )
+        ),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=sleep,
+        clock=lambda: 0.0,
+    )
+    assert code == 0
+    assert backend.campaign_removes == [("camp", None, None)]
+    assert backend.submitted == []
+
+
+def test_stopped_pass_removes_the_campaign(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    from tckestrel.desired import DesiredState
+
+    backend = _Backend()
+    config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 0.0,
+        desired=DesiredState(name="2026-12-03T120000Z", state="stopped", reason="drain", cells=()),
+    )
+    assert backend.campaign_removes == [("camp", None, None)]
+    assert backend.submitted == []
+
+
+def _loop_yaml(
+    tmp_path: Path,
+    fixtures_dir: Path,
+    *,
+    desired_dir: str | None = None,
+    campaign_id: str = "test-onelink",
+) -> Path:
+    loop = {"desired_dir": desired_dir} if desired_dir else None
+    return dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id=campaign_id,
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        submit={"prom_path": str(tmp_path / "prom")},
+        loop=loop,
+    )

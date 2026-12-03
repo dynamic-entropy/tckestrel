@@ -196,7 +196,9 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
 
-`tckestrel run` sleeps `submit.snapshot_interval_s` and stores state in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
+`tckestrel run` records the start of each pass and sleeps until that start plus `submit.snapshot_interval_s`. A pass that runs longer than the period starts the next one immediately. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
+
+`loop.desired_dir` is the snapshot directory. Each pass follows `latest` to `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `running` refills a free index and prepares lists the adopted matrix is still short of. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2. Without `desired_dir`, the pass keeps the plan loaded at startup.
 
 Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A Running job at ~0 after `min_job_lifetime_s` is removed and not replaced on that tick. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after the same grace. A completed index is free on the next tick.
 
@@ -205,5 +207,6 @@ Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Compl
 | `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay piles up Idle jobs if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |
+| `desired_dir` | no | unset | Snapshot directory. `latest` points at `matrix.csv` and `control.yaml`. |
 
 These keys are rejected. The error says the key is deduced and names the replacement: `recycle_lfn_after_s` and `rate_deadband_frac` (refill stays inside `X`); `max_idle_jobs_per_cell` (`X - idle`); `max_idle_jobs_per_dest` and `max_jobs_per_dest` (the sum of `X` at that dest); `max_jobs_global` (the sum of `X` in the campaign).

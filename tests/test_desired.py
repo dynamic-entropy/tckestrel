@@ -1,0 +1,134 @@
+"""Desired-state snapshots and the run loop that adopts them."""
+
+from __future__ import annotations
+
+import signal
+from pathlib import Path
+
+import pytest
+
+from helpers import dump_controller
+from tckestrel.desired import DesiredError, load_desired, publish_snapshot
+from tckestrel.log import configure
+from tckestrel.run import run_command
+
+
+MATRIX = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
+
+
+def test_publish_and_load_round_trip(tmp_path: Path) -> None:
+    publish_snapshot(
+        tmp_path,
+        matrix_text=MATRIX,
+        state="running",
+        reason="afternoon",
+        stamp="2026-12-03T161200Z",
+    )
+    loaded = load_desired(tmp_path, target_rate_gbps=0.1)
+    assert loaded.name == "2026-12-03T161200Z"
+    assert loaded.state == "running"
+    assert loaded.reason == "afternoon"
+    assert [(cell.source, cell.dest, cell.rate_gbps) for cell in loaded.cells] == [
+        ("T2_CH_CERN", "T1_US_FNAL", 0.1)
+    ]
+
+
+def test_blank_reason_and_bad_state_are_rejected(tmp_path: Path) -> None:
+    with pytest.raises(DesiredError, match="reason is empty"):
+        publish_snapshot(
+            tmp_path,
+            matrix_text=MATRIX,
+            state="paused",
+            reason="  ",
+            stamp="2026-12-03T161200Z",
+        )
+    snapshot = tmp_path / "2026-12-03T161300Z"
+    snapshot.mkdir(parents=True)
+    (snapshot / "matrix.csv").write_text(MATRIX, encoding="utf-8")
+    (snapshot / "control.yaml").write_text(
+        "state: sideways\nreason: no\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "latest").symlink_to(snapshot.name)
+    with pytest.raises(DesiredError, match="state must be"):
+        load_desired(tmp_path, target_rate_gbps=0.1)
+
+
+def test_a_rate_that_is_not_a_multiple_is_rejected(tmp_path: Path) -> None:
+    publish_snapshot(
+        tmp_path,
+        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.15\n",
+        state="running",
+        reason="bad rate",
+        stamp="2026-12-03T161200Z",
+    )
+    with pytest.raises(DesiredError, match="0.15"):
+        load_desired(tmp_path, target_rate_gbps=0.1)
+    load_desired(tmp_path, target_rate_gbps=0)
+
+
+def test_next_pass_adopts_a_new_snapshot_and_keeps_a_bad_one(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    configure("INFO")
+    desired = tmp_path / "desired"
+    publish_snapshot(
+        desired,
+        matrix_text=MATRIX,
+        state="paused",
+        reason="first",
+        stamp="2026-12-03T120000Z",
+    )
+    seen: list[str] = []
+
+    def one_pass(*args: object, **kwargs: object) -> None:
+        seen.append(kwargs["desired"].name)
+
+    def sleep(seconds: float) -> None:
+        if len(seen) == 1:
+            publish_snapshot(
+                desired,
+                matrix_text=MATRIX,
+                state="paused",
+                reason="second",
+                stamp="2026-12-03T120100Z",
+            )
+            return
+        if len(seen) == 2:
+            bad = desired / "2026-12-03T120200Z"
+            bad.mkdir()
+            (bad / "matrix.csv").write_text("not,a,matrix\n", encoding="utf-8")
+            (bad / "control.yaml").write_text(
+                "state: paused\nreason: broken\n",
+                encoding="utf-8",
+            )
+            pending = desired / "latest.new"
+            pending.symlink_to(bad.name)
+            pending.replace(desired / "latest")
+            return
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: object())
+    monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "one_link.csv",
+        filelists_dir=fixtures_dir / "campaign",
+        submit={"prom_path": str(tmp_path / "prom")},
+        loop={"desired_dir": str(desired)},
+    )
+    code = run_command(
+        str(yaml_path),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=sleep,
+        clock=lambda: 0.0,
+    )
+    assert code == 0
+    assert seen == [
+        "2026-12-03T120000Z",
+        "2026-12-03T120100Z",
+        "2026-12-03T120100Z",
+    ]
+    assert "WARNING tckestrel.run: desired state rejected:" in capsys.readouterr().err

@@ -17,14 +17,17 @@ from tckestrel.controller import (
     CellAction,
     LoopError,
     LoopState,
+    absent_links,
     commit_state,
     format_tick,
     plan_tick,
 )
+from tckestrel.desired import DesiredError, DesiredState, load_desired
 from tckestrel.matrix import MatrixError
 from tckestrel.metrics import write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
-from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
+from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing, plan_for_cells
+from tckestrel.prepare import PrepareError, prepare_missing
 from tckestrel.render import RenderError, link_id, workload_seed
 from tckestrel.resolve import ResolveError, cache_file, default_backend
 from tckestrel.scheduler import JobBackend, JobRecord, SchedulerError, open_backend
@@ -95,9 +98,25 @@ def run_tick(
 ) -> TickResult:
     """Reconcile, decide, remove faults, submit the deficit."""
     live, jobs = _reconcile(condor, config.campaign_id)
-    actions = plan_tick(cells, jobs, config, state, now)
+    _remove_absent(condor, config.campaign_id, cells, jobs)
+    absent = set(absent_links(cells, jobs))
+    visible = [job for job in jobs if (job.source, job.dest) not in absent]
+    actions = plan_tick(cells, visible, config, state, now)
     _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
+
+
+def _remove_absent(
+    condor: object,
+    campaign_id: str,
+    cells: list[PlannedCell],
+    jobs: list[JobRecord],
+) -> None:
+    remover = getattr(condor, "remove", None)
+    for source, dest in absent_links(cells, jobs):
+        if remover is None:
+            raise LoopError("job backend cannot remove a link")
+        remover(campaign_id, source, dest)
 
 
 def _reconcile(
@@ -153,10 +172,20 @@ def _one_pass(
     *,
     validate: bool,
     clock: Callable[[], float],
+    desired: DesiredState | None = None,
 ) -> None:
     now = clock()
     path = state_path(config)
     state = load_state(path, now)
+    if desired is not None and desired.state == "paused":
+        _record(config, backend, state, now, [])
+        return
+    if desired is not None and desired.state == "stopped":
+        _stop_campaign(backend, config.campaign_id)
+        _record(config, backend, state, now, [])
+        return
+    if desired is not None:
+        cells = _running_cells(config, desired)
     binary: Payload | None = None
     catalog = None
     store = None
@@ -189,16 +218,88 @@ def _one_pass(
 
     tick = run_tick(config, cells, backend, state, now, submit_one)
     save_state(path, state)
+    _emit(config, tick.live_jobs, tick.actions, state, now)
+
+
+def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
+    rows = [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells]
+    if config.filelists_dir is None:
+        log.warning("prepare: filelists_dir is required")
+    else:
+        from tckestrel.prepare import short_cells
+
+        try:
+            pending = short_cells(
+                config.filelists_dir,
+                rows,
+                target_rate_gbps=config.plan.target_rate_gbps,
+            )
+        except PrepareError as exc:
+            log.warning("prepare: %s", exc)
+            pending = []
+        if pending:
+            try:
+                _prepare_short(config, pending)
+            except PrepareError as exc:
+                log.warning("prepare: %s", exc)
+    return plan_for_cells(config, list(desired.cells))
+
+
+def _prepare_short(config: Config, rows: list[tuple[str, str, float]]) -> None:
+    from tckestrel.prepare import load_default_env
+    from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
+
+    assert config.filelists_dir is not None
+    load_default_env(config.source_path or Path(config.matrix))
     try:
-        inventory, decision = write_tick_metrics(
-            config, tick.live_jobs, tick.actions, state, now
+        connection = connect_rucio()
+    except RucioDbError as exc:
+        raise PrepareError(str(exc)) from exc
+    try:
+        prepare_missing(
+            config.filelists_dir,
+            rows,
+            OracleCatalog(connection),
+            target_rate_gbps=config.plan.target_rate_gbps,
         )
+    finally:
+        connection.close()
+
+
+def _stop_campaign(backend: JobBackend, campaign_id: str) -> None:
+    remover = getattr(backend, "remove", None)
+    if remover is None:
+        raise LoopError("job backend cannot remove a campaign")
+    remover(campaign_id)
+
+
+def _record(
+    config: Config,
+    backend: JobBackend,
+    state: LoopState,
+    now: float,
+    actions: list[CellAction],
+) -> None:
+    live, _jobs = _reconcile(backend, config.campaign_id)
+    save_state(state_path(config), state)
+    _emit(config, live, actions, state, now)
+
+
+def _emit(
+    config: Config,
+    live: list[JobRecord],
+    actions: list[CellAction],
+    state: LoopState,
+    now: float,
+) -> None:
+    try:
+        inventory, decision = write_tick_metrics(config, live, actions, state, now)
     except OSError as exc:
         log.warning("metrics: %s", exc)
     else:
         log.info("metrics %s", inventory)
         log.info("metrics %s", decision)
-    _log_tick(tick.actions)
+    _log_tick(actions)
 
 
 def _fail(exc: BaseException, code: int) -> int:
@@ -223,12 +324,13 @@ def run_command(
         cells = build_plan(config)
     except (PlanError, MatrixError, CampaignError) as exc:
         return _fail(exc, 2)
-    if not cells:
-        log.error("plan has no cells")
-        return 2
-    if has_missing(cells):
-        log.error("one or more cells have no links.csv row or sidecar")
-        return 2
+    if run_once or config.loop.desired_dir is None:
+        if not cells:
+            log.error("plan has no cells")
+            return 2
+        if has_missing(cells):
+            log.error("one or more cells have no links.csv row or sidecar")
+            return 2
 
     if run_once:
         try:
@@ -269,10 +371,34 @@ def run_command(
             backend = open_backend(config)
         except _Stop:
             return 0
+        adopted: DesiredState | None = None
         while True:
+            start = clock()
+            if config.loop.desired_dir is not None:
+                try:
+                    loaded = load_desired(
+                        config.loop.desired_dir,
+                        target_rate_gbps=config.plan.target_rate_gbps,
+                    )
+                except DesiredError as exc:
+                    if adopted is None:
+                        log.error("desired state rejected: %s", exc)
+                        return 2
+                    log.warning("desired state rejected: %s", exc)
+                else:
+                    if adopted is None or loaded.name != adopted.name:
+                        adopted = loaded
+                        log.info("desired %s %s", adopted.name, adopted.state)
             in_pass = True
             try:
-                _one_pass(config, cells, backend, validate=validate, clock=clock)
+                _one_pass(
+                    config,
+                    cells,
+                    backend,
+                    validate=validate,
+                    clock=clock,
+                    desired=adopted,
+                )
             except _Stop:
                 return 0
             except (
@@ -291,8 +417,11 @@ def run_command(
                 in_pass = False
             if stop:
                 return 0
+            remain = float(config.submit.snapshot_interval_s) - (clock() - start)
+            if remain <= 0:
+                continue
             try:
-                sleep(float(config.submit.snapshot_interval_s))
+                sleep(remain)
             except _Stop:
                 return 0
     finally:
