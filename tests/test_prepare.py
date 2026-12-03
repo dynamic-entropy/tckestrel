@@ -82,6 +82,38 @@ def test_target_zero_keeps_only_complete_lists() -> None:
     assert cells[0].selected_bytes == 400
 
 
+def test_prepare_replaces_job_lists_from_an_earlier_run(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.3\n", encoding="utf-8")
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        plan={"target_rate_gbps": 0.1},
+    )
+    rse = "T2_CH_CERN_Disk"
+    first = prepare_campaign(
+        yaml_path,
+        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 6, 100)}),
+        bytes_per_job=200,
+    )
+    assert first.ok
+    assert (out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_2.csv").is_file()
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
+    second = prepare_campaign(
+        yaml_path,
+        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 4, 100)}),
+        bytes_per_job=200,
+    )
+    assert second.ok
+    assert second.cells[0].n_jobs == 2
+    assert not (out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_2.csv").exists()
+    planned = build_plan(load_config(yaml_path))
+    assert planned[0].n_jobs == 2
+    assert len(planned[0].file_slices) == 2
+
+
 def test_prepare_lists_feed_the_plan(tmp_path: Path) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")

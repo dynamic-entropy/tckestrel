@@ -252,13 +252,18 @@ def write_prepare(
     for cell in cells:
         directory = output / _cell_dir(cell.source, cell.dest)
         directory.mkdir(parents=True, exist_ok=True)
+        written: set[str] = set()
         for index, job in enumerate(cell.jobs):
             path = directory / f"job_{index}.csv"
+            written.add(path.name)
             with path.open("w", encoding="utf-8", newline="") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(("lfn", "bytes", "rse"))
                 for record in job.files:
                     writer.writerow((record.lfn, record.size_bytes, record.rse))
+        for stale in directory.glob("job_*.csv"):
+            if stale.name not in written:
+                stale.unlink()
 
     links = output / "links.csv"
     with links.open("w", encoding="utf-8", newline="") as handle:
