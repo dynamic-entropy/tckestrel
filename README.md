@@ -94,6 +94,18 @@ uv run tckestrel rm --config examples/controller.yaml
 
 `resolve` needs a CMS VOMS proxy (`source /cvmfs/cms.cern.ch/rucio/setup.sh`). Packaged client endpoints: `cms-rucio.cern.ch`, `x509_proxy`. `ca_cert` from `X509_CERT_DIR`, then CVMFS grid certs, then `/etc/grid-security/certificates`. Override with `RUCIO_CONFIG`.
 
+## Logging
+
+Progress and errors go to stderr. Command tables stay on stdout. `--log-level` (`DEBUG`, `INFO`, `WARNING`, `ERROR`) overrides `TCKESTREL_LOG_LEVEL`. The default is `INFO`.
+
+```sh
+tckestrel --log-level DEBUG run -c controller.yaml
+```
+
+```
+2026-12-03 15:05:01 INFO tckestrel.prepare: connecting to the Rucio database
+```
+
 ## systemd
 
 `deploy/tckestrel.service` ships with six placeholders: `__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, and `__TCKESTREL_PROXY__`. `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. `__TCKESTREL_PROXY__` is the `X509_USER_PROXY` file. Installing it is a copy, a replacement of those tokens, and `systemctl enable --now`. `prom_path` stays in the YAML.
@@ -108,6 +120,8 @@ ExecStart=/home/grid/rchauhan/.venv/bin/tckestrel run -c /home/grid/rchauhan/con
 StandardOutput=append:/home/grid/rchauhan/tckestrel.log
 StandardError=append:/home/grid/rchauhan/tckestrel.log
 ```
+
+Stderr lines in that file use the logging format above. The unit does not set a level. The default is `INFO`.
 
 ## payload
 

@@ -6,6 +6,10 @@ Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_d
 
 `plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional (defaults apply). The live file is `examples/controller.yaml` on the submit laptop. Do not copy it to cmscon or vocms059.
 
+## Logging
+
+The log level is not a YAML key. `tckestrel --log-level` overrides `TCKESTREL_LOG_LEVEL`. The default is `INFO`. `payload.xrd_loglevel` is still the job's `XRD_LOGLEVEL`.
+
 ```yaml
 campaign_id: premix-2026-08-29
 matrix: output/bidirectional.csv
