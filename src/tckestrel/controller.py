@@ -291,8 +291,9 @@ def _plan_cell(
             if job.status in _INFLIGHT or job.status == "Held"
         )
     else:
-        remove_jobs = mismatch + dark
-        remove = tuple(job.id for job in remove_jobs)
+        seen = {job.id for job in mismatch + dark}
+        extra = [job for job in _excess(jobs, n_target) if job.id not in seen]
+        remove = tuple(job.id for job in mismatch + dark + extra)
 
     remove_ids = set(remove)
     kept = [
@@ -313,7 +314,7 @@ def _plan_cell(
     errors = rate.errors if rate is not None else state.last_errors.get(run_id, 0)
     errors_rising = rate is not None and errors > state.last_errors.get(run_id, 0)
 
-    free = _free_indexes(jobs, n_target, remove_ids)
+    free = _free_indexes(jobs, _submit_limit(cell, n_target), remove_ids)
     reason = "hold"
     submit_n = 0
     indexes: tuple[int, ...] = ()
@@ -361,6 +362,47 @@ def _plan_cell(
 
 
 _OCCUPIED = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
+
+
+def absent_links(
+    cells: list[PlannedCell], jobs: list[JobRecord]
+) -> list[tuple[str, str]]:
+    """Links that still have a live job and are not in the adopted matrix."""
+    wanted = {(cell.source, cell.dest) for cell in cells}
+    found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for job in jobs:
+        key = (job.source, job.dest)
+        if not job.source or not job.dest or key in wanted or key in seen:
+            continue
+        if job.status in _INFLIGHT or job.status == "Held":
+            seen.add(key)
+            found.append(key)
+    return found
+
+
+def _submit_limit(cell: PlannedCell, n_target: int) -> int:
+    """Indexes the tick may submit.
+
+    A plan built without reading lists leaves ``file_slices`` empty and still
+    submits. An adopted snapshot sets ``lists_known``, and then an index is
+    submitted only when its list is on disk.
+    """
+    if cell.lists_known:
+        return min(n_target, len(cell.file_slices))
+    return n_target
+
+
+def _excess(jobs: list[JobRecord], n_target: int) -> list[JobRecord]:
+    """Live jobs whose index is past the desired ``X``."""
+    excess: list[JobRecord] = []
+    for job in jobs:
+        index = parse_job_index(job)
+        if index is None or index < n_target:
+            continue
+        if job.status in _INFLIGHT or job.status == "Held":
+            excess.append(job)
+    return excess
 
 
 def _free_indexes(

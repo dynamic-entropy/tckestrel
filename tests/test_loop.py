@@ -516,3 +516,45 @@ def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
     assert action.submit_n == 1
 
 
+def test_index_at_or_above_x_is_removed_and_a_live_job_is_not_replaced(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.1, plan={"target_rate_gbps": 0.1})
+    rate = _gbps_bps(0.1)
+    jobs = [
+        _job(0, status="Running", chirp_achieved_rate=rate, chirp_wall_s=400.0),
+        _job(1, status="Running", chirp_achieved_rate=rate, chirp_wall_s=400.0),
+    ]
+    action = _tick(config, jobs, LoopState(started_at=NOW))[0]
+    assert action.remove == ("2.0",)
+    assert action.submit_n == 0
+    assert action.job_indexes == ()
+
+
+def test_a_link_missing_from_the_matrix_is_removed(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.1, plan={"target_rate_gbps": 0.1})
+    condor = RecordingCondor()
+    condor.jobs = [
+        _job(
+            0,
+            status="Running",
+            source="T1_US_FNAL",
+            dest="T2_CH_CERN",
+            run_id="T1_US_FNAL__T2_CH_CERN",
+            job_id="T1_US_FNAL__T2_CH_CERN__0",
+            campaign_id=config.campaign_id,
+        )
+    ]
+    run_tick(
+        config,
+        build_plan(config),
+        condor,
+        LoopState(started_at=NOW),
+        NOW,
+        lambda source, dest, index: None,
+    )
+    assert condor.removed
+    assert "T1_US_FNAL" in condor.removed[0]
+    assert "T2_CH_CERN" in condor.removed[0]
+
+

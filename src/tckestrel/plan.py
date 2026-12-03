@@ -13,7 +13,7 @@ from tckestrel.campaign import (
     sidecar_exists,
 )
 from tckestrel.config import SLICE_BYTES, Config
-from tckestrel.matrix import load_cells
+from tckestrel.matrix import Cell, load_cells
 
 
 class PlanError(ValueError):
@@ -32,6 +32,7 @@ class PlannedCell:
     shortfall: bool | None
     missing: bool = False
     file_slices: tuple[tuple[int, ...], ...] = ()
+    lists_known: bool = False
 
     @property
     def n(self) -> int:
@@ -180,6 +181,51 @@ def _from_cell(cell_rate: float, source: str, dest: str, config: Config, link: L
         missing=False,
         file_slices=slices,
     )
+
+
+def plan_for_cells(config: Config, cells: list[Cell]) -> list[PlannedCell]:
+    """Plan adopted matrix cells from the lists already on disk.
+
+    ``n_jobs`` is the desired ``X``. ``file_slices`` is only the lists that
+    exist, so a short cell is not asked to submit an index it cannot fill.
+    ``lists_known`` tells the tick that an empty slice list is real.
+    """
+    links: dict[tuple[str, str], Link] = {}
+    if (
+        config.filelists_dir is not None
+        and (config.filelists_dir / "links.csv").is_file()
+    ):
+        try:
+            links = load_links(config.filelists_dir)
+        except CampaignError as exc:
+            raise PlanError(str(exc)) from exc
+    planned: list[PlannedCell] = []
+    target = config.plan.target_rate_gbps
+    for cell in cells:
+        link = links.get((cell.source, cell.dest))
+        slices: tuple[tuple[int, ...], ...] = ()
+        if link is not None and link.sidecar.is_dir():
+            slices = _prepared_slices(link) or ()
+        if target > 0:
+            n_jobs = jobs_for_rate(cell.rate_gbps, target)
+        else:
+            n_jobs = len(slices)
+        planned.append(
+            PlannedCell(
+                source=cell.source,
+                dest=cell.dest,
+                rate_gbps=cell.rate_gbps,
+                n_jobs=n_jobs,
+                job_rate_gbps=target,
+                rse=None if link is None else link.rse,
+                n_files=None if link is None else link.n_files,
+                shortfall=None if link is None else link.shortfall,
+                missing=False,
+                file_slices=slices,
+                lists_known=True,
+            )
+        )
+    return planned
 
 
 def build_plan(config: Config) -> list[PlannedCell]:
