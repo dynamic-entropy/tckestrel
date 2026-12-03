@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections import Counter
 from collections.abc import Sequence
 
+from tckestrel.log import LogConfigError, configure, resolve_level
 from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.backends.condor import CondorError, campaign_constraint
@@ -72,6 +74,10 @@ def _cell_fields(row: PlannedCell, *, uncapped: bool = False) -> list[str]:
     ]
 
 
+def _log_error(command: str, exc: BaseException) -> None:
+    logging.getLogger(f"tckestrel.{command}").error("%s", exc)
+
+
 def format_table(rows: list[PlannedCell], *, uncapped: bool = False) -> str:
     body = [_cell_fields(row, uncapped=uncapped) for row in rows]
     widths = [len(h) for h in HEADERS]
@@ -106,7 +112,7 @@ def _cmd_resolve(config_path: str) -> int:
             cache=PrefixCache(cache_file(config)),
         )
     except (ConfigError, MatrixError, CampaignError, PlanError, ResolveError) as exc:
-        print(f"tckestrel resolve: {exc}", file=sys.stderr)
+        _log_error("resolve", exc)
         return 1
     print("\n\n".join(format_resolve(result) for result in results))
     return 0
@@ -128,7 +134,7 @@ def _cmd_payload(config_path: str) -> int:
         config = load_config(config_path)
         result = ensure_payload(config)
     except (ConfigError, PayloadError) as exc:
-        print(f"tckestrel payload: {exc}", file=sys.stderr)
+        _log_error("payload", exc)
         return 1
     print(format_payload(result))
     return 0
@@ -195,7 +201,7 @@ def _cmd_render(config_path: str, validate: bool) -> int:
         RenderError,
         PayloadError,
     ) as exc:
-        print(f"tckestrel render: {exc}", file=sys.stderr)
+        _log_error("render", exc)
         return 1
     print("\n\n".join(format_render(result) for result in results))
     return 0
@@ -288,7 +294,7 @@ def _cmd_jobs(config_path: str) -> int:
         config = load_config(config_path)
         rows = open_backend(config).query(config.campaign_id)
     except (ConfigError, CondorError) as exc:
-        print(f"tckestrel jobs: {exc}", file=sys.stderr)
+        _log_error("jobs", exc)
         return 1
     print(format_jobs(rows))
     print(format_workers(rows))
@@ -300,7 +306,7 @@ def _cmd_rm(config_path: str) -> int:
         config = load_config(config_path)
         removed = open_backend(config).remove(config.campaign_id)
     except (ConfigError, CondorError) as exc:
-        print(f"tckestrel rm: {exc}", file=sys.stderr)
+        _log_error("rm", exc)
         return 1
     print(f"removed {removed}  {campaign_constraint(config.campaign_id)}")
     return 0
@@ -310,13 +316,12 @@ def _cmd_prepare(config_path: str) -> int:
     try:
         result = prepare_campaign(config_path)
     except PrepareError as exc:
-        print(f"tckestrel prepare: {exc}", file=sys.stderr)
+        _log_error("prepare", exc)
         return 1
     print(format_prepare(result))
     if not result.ok:
-        print(
-            "tckestrel prepare: one or more cells do not have enough source files",
-            file=sys.stderr,
+        logging.getLogger("tckestrel.prepare").error(
+            "one or more cells do not have enough source files"
         )
         return 1
     return 0
@@ -327,13 +332,12 @@ def _cmd_plan(config_path: str) -> int:
         config = load_config(config_path)
         rows = build_plan(config)
     except (ConfigError, MatrixError, CampaignError, PlanError) as exc:
-        print(f"tckestrel plan: {exc}", file=sys.stderr)
+        _log_error("plan", exc)
         return 1
     print(format_table(rows, uncapped=config.plan.uncapped))
     if has_missing(rows):
-        print(
-            "tckestrel plan: one or more cells have no links.csv row or sidecar",
-            file=sys.stderr,
+        logging.getLogger("tckestrel.plan").error(
+            "one or more cells have no links.csv row or sidecar"
         )
         return 1
     return 0
@@ -350,6 +354,12 @@ def build_parser() -> argparse.ArgumentParser:
             "run keeps X in flight per cell until SIGTERM. The matrix selects cells. "
             "YAML holds pool/schedd/site_map."
         ),
+    )
+    parser.add_argument(
+        "--log-level",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
+        default=None,
+        help="stderr log level (default INFO, or TCKESTREL_LOG_LEVEL)",
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
@@ -429,6 +439,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        level = resolve_level(args.log_level)
+    except LogConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    configure(level)
     if args.command == "run" and args.dry_run and not args.run_once:
         parser.error("--dry-run requires --run-once")
     if args.command == "prepare":

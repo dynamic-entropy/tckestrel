@@ -584,3 +584,69 @@ def test_cli_rejects_cell_flag(fixtures_dir: Path) -> None:
             ]
         )
     assert exc.value.code == 2
+
+
+def test_bad_log_level_env_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("TCKESTREL_LOG_LEVEL", "verbose")
+    code = main(["plan", "--config", "missing.yaml"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.err.strip() == (
+        "tckestrel: TCKESTREL_LOG_LEVEL must be DEBUG, INFO, WARNING, or ERROR"
+    )
+    assert captured.out == ""
+
+
+def test_unknown_log_level_flag_exits_2() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--log-level", "verbose", "plan", "-c", "controller.yaml"])
+    assert exc.value.code == 2
+
+
+def test_log_level_flag_overrides_env(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fixtures_dir: Path,
+) -> None:
+    monkeypatch.setenv("TCKESTREL_LOG_LEVEL", "ERROR")
+    code = main(
+        [
+            "--log-level",
+            "INFO",
+            "plan",
+            "--config",
+            str(fixtures_dir / "controller.yaml"),
+        ]
+    )
+    assert code == 0
+    import logging
+
+    logging.getLogger("tckestrel.plan").info("visible")
+    err = capsys.readouterr().err
+    assert "INFO tckestrel.plan: visible" in err
+
+
+def test_plan_missing_sidecar_logs_without_prefix(
+    tmp_path: Path, fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+    (campaign / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="missing",
+        matrix=fixtures_dir / "matrix.csv",
+        filelists_dir=campaign,
+        plan={"read_size_bytes": 1},
+    )
+    code = main(["plan", "--config", str(yaml_path)])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "MISSING" in captured.out
+    assert "ERROR tckestrel.plan: one or more cells have no links.csv row or sidecar" in captured.err
+    assert "tckestrel plan:" not in captured.err
