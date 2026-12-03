@@ -395,6 +395,280 @@ def prepare_campaign(
     return result
 
 
+def short_cells(
+    filelists_dir: Path,
+    cells: list[tuple[str, str, float]],
+    *,
+    bytes_per_job: int = BYTES_PER_JOB,
+    target_rate_gbps: float = JOB_RATE_GBPS,
+) -> list[tuple[str, str, float]]:
+    """Cells whose complete lists are still below ``X``."""
+    short: list[tuple[str, str, float]] = []
+    for source, dest, rate in cells:
+        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        have = _complete_lists(directory, bytes_per_job)
+        if target_rate_gbps == 0:
+            if have == 0:
+                short.append((source, dest, rate))
+            continue
+        if have < job_count(rate, target_rate_gbps):
+            short.append((source, dest, rate))
+    return short
+
+
+def prepare_missing(
+    filelists_dir: Path,
+    cells: list[tuple[str, str, float]],
+    catalog: object,
+    *,
+    bytes_per_job: int = BYTES_PER_JOB,
+    target_rate_gbps: float = JOB_RATE_GBPS,
+) -> None:
+    """Write lists a cell is still short of. Existing ``job_N.csv`` files stay.
+
+    A cell that cannot be filled writes none of its new lists and raises
+    ``PrepareError`` after the other cells have been written.
+    """
+    if bytes_per_job < 1:
+        raise PrepareError("bytes_per_job must be >= 1")
+    if target_rate_gbps < 0:
+        raise PrepareError("plan.target_rate_gbps must be >= 0")
+    used = _used_lfns(filelists_dir)
+    streams: dict[str, Iterator[FileRecord]] = {}
+    rses: dict[str, str] = {}
+    failures: list[str] = []
+    try:
+        for source, dest, rate in cells:
+            try:
+                _prepare_one(
+                    filelists_dir,
+                    source,
+                    dest,
+                    rate,
+                    catalog,
+                    streams,
+                    rses,
+                    used,
+                    bytes_per_job,
+                    target_rate_gbps,
+                )
+            except PrepareError as exc:
+                failures.append(str(exc))
+    finally:
+        for stream in streams.values():
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+    if failures:
+        raise PrepareError(failures[0])
+
+
+def _prepare_one(
+    filelists_dir: Path,
+    source: str,
+    dest: str,
+    rate: float,
+    catalog: object,
+    streams: dict[str, Iterator[FileRecord]],
+    rses: dict[str, str],
+    used: set[str],
+    bytes_per_job: int,
+    target_rate_gbps: float,
+) -> None:
+    directory = filelists_dir / "filelists" / f"{source}__{dest}"
+    existing = _complete_lists(directory, bytes_per_job)
+    if target_rate_gbps == 0:
+        if existing:
+            return
+        wanted = None
+    else:
+        wanted = job_count(rate, target_rate_gbps)
+        if existing >= wanted:
+            return
+    if source not in rses:
+        rses[source] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+        streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
+    fresh: list[list[FileRecord]] = []
+    if wanted is None:
+        while True:
+            chosen, ended = _take_unused(streams[source], bytes_per_job, used)
+            if ended:
+                break
+            fresh.append(chosen)
+        if not fresh:
+            raise PrepareError(f"{source},{dest} prepared no 100 GB job lists")
+    else:
+        need = wanted - existing
+        for _ in range(need):
+            chosen, ended = _take_unused(streams[source], bytes_per_job, used)
+            if ended:
+                raise PrepareError(
+                    f"{source},{dest} needs {need} more job lists and the catalog ran out"
+                )
+            fresh.append(chosen)
+    start = _next_job_index(directory)
+    for offset, files in enumerate(fresh):
+        _write_job(directory / f"job_{start + offset}.csv", files)
+    _upsert_link(
+        filelists_dir,
+        source,
+        dest,
+        rate,
+        rses[source],
+        bytes_per_job,
+    )
+
+
+def _complete_lists(directory: Path, bytes_per_job: int) -> int:
+    count = 0
+    for path in _job_paths(directory):
+        if _list_bytes(path) >= bytes_per_job:
+            count += 1
+    return count
+
+
+def _next_job_index(directory: Path) -> int:
+    indexes = [index for index, _ in _numbered_jobs(directory)]
+    if not indexes:
+        return 0
+    return max(indexes) + 1
+
+
+def _job_paths(directory: Path) -> list[Path]:
+    return [path for _, path in _numbered_jobs(directory)]
+
+
+def _numbered_jobs(directory: Path) -> list[tuple[int, Path]]:
+    if not directory.is_dir():
+        return []
+    numbered: list[tuple[int, Path]] = []
+    for path in directory.glob("job_*.csv"):
+        suffix = path.stem.removeprefix("job_")
+        if suffix.isdigit():
+            numbered.append((int(suffix), path))
+    return sorted(numbered)
+
+
+def _list_bytes(path: Path) -> int:
+    total = 0
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            raw = (row.get("bytes") or "").strip()
+            if raw:
+                total += int(raw)
+    return total
+
+
+def _used_lfns(filelists_dir: Path) -> set[str]:
+    used: set[str] = set()
+    root = filelists_dir / "filelists"
+    if not root.is_dir():
+        return used
+    for path in root.glob("*/job_*.csv"):
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            for row in reader:
+                lfn = (row.get("lfn") or "").strip()
+                if lfn:
+                    used.add(lfn)
+    return used
+
+
+def _take_unused(
+    stream: Iterator[FileRecord], bytes_per_job: int, used: set[str]
+) -> tuple[list[FileRecord], bool]:
+    chosen: list[FileRecord] = []
+    total = 0
+    while total < bytes_per_job:
+        try:
+            record = next(stream)
+        except StopIteration:
+            return chosen, True
+        if record.lfn in used:
+            continue
+        chosen.append(record)
+        total += record.size_bytes
+    for record in chosen:
+        used.add(record.lfn)
+    return chosen, False
+
+
+def _write_job(path: Path, files: list[FileRecord]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".csv.tmp")
+    with temporary.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(("lfn", "bytes", "rse"))
+        for record in files:
+            writer.writerow((record.lfn, record.size_bytes, record.rse))
+    temporary.replace(path)
+
+
+def _upsert_link(
+    filelists_dir: Path,
+    source: str,
+    dest: str,
+    rate: float,
+    rse: str,
+    bytes_per_job: int,
+) -> None:
+    directory = filelists_dir / "filelists" / f"{source}__{dest}"
+    jobs = _job_paths(directory)
+    n_files = 0
+    selected = 0
+    for path in jobs:
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            for row in reader:
+                n_files += 1
+                raw = (row.get("bytes") or "").strip()
+                if raw:
+                    selected += int(raw)
+    row = {
+        "source": source,
+        "dest": dest,
+        "rate_gbps": format(rate, ".12g"),
+        "rse": rse,
+        "n_jobs": str(len(jobs)),
+        "bytes_per_job": str(bytes_per_job),
+        "selected_bytes": str(selected),
+        "target_bytes": str(len(jobs) * bytes_per_job),
+        "shortfall": "false",
+        "n_files": str(n_files),
+        "file_list": f"filelists/{source}__{dest}",
+    }
+    links_path = filelists_dir / "links.csv"
+    fields = (
+        "source",
+        "dest",
+        "rate_gbps",
+        "rse",
+        "n_jobs",
+        "bytes_per_job",
+        "selected_bytes",
+        "target_bytes",
+        "shortfall",
+        "n_files",
+        "file_list",
+    )
+    rows: list[dict[str, str]] = []
+    if links_path.is_file():
+        with links_path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            for existing in reader:
+                if existing.get("source") == source and existing.get("dest") == dest:
+                    continue
+                rows.append({key: existing.get(key, "") or "" for key in fields})
+    rows.append(row)
+    temporary = links_path.with_suffix(".csv.tmp")
+    with temporary.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    temporary.replace(links_path)
+
+
 def format_prepare(result: PrepareResult, *, bytes_per_job: int = BYTES_PER_JOB) -> str:
     headers = (
         "source",

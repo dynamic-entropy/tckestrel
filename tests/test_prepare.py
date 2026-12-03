@@ -422,7 +422,52 @@ def test_prepare_cli_requires_filelists_dir(tmp_path: Path, capsys: pytest.Captu
     assert "filelists_dir" in capsys.readouterr().err
 
 
-def test_prepare_requires_filelists_dir(tmp_path: Path) -> None:
+def test_prepare_missing_keeps_existing_lists_and_skips_their_files(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: [FileRecord("/store/mc/keep.root", 200, rse), *_files(rse, 2, 200)]},
+    )
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.2)],
+        catalog,
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+    )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    written = (cell / "job_1.csv").read_text(encoding="utf-8")
+    assert "/store/mc/keep.root" not in written
+    assert "f0.root" in written
+
+
+def test_prepare_missing_writes_nothing_when_the_catalog_runs_out(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 1, 50)})
+    with pytest.raises(PrepareError, match="ran out"):
+        prepare_missing(
+            out,
+            [("T2_CH_CERN", "T1_US_FNAL", 0.2)],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert not (cell / "job_1.csv").exists()
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
     yaml_path = dump_controller(tmp_path / "controller.yaml", matrix=matrix)
