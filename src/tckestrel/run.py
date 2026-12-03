@@ -177,6 +177,7 @@ def _one_pass(
             validate=validate,
             cell=cell,
             seed=workload_seed(index),
+            index=index,
         )
 
     tick = run_tick(config, cells, backend, state, now, submit_one)

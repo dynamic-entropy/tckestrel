@@ -49,14 +49,16 @@ loop:
 |---|---|---|---|
 | `campaign_id` | yes | | Name stamped on every Condor job (`TckestrelCampaign`) and used by `jobs` / `rm`. |
 | `matrix` | yes | | Path to the source×dest rate CSV (Gbps). Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. |
-| `filelists_dir` | no | | Spark campaign directory (`links.csv` + `filelists/`). Required before resolve / render / submit. |
-| `site_map` | no | `filelists_dir/site_map.csv` if that file exists | CMS site → Rucio RSE when the sidecar has no `rse` column. |
+| `filelists_dir` | no | | Directory `tckestrel prepare` writes (`links.csv` + `filelists/<source>__<dest>/job_N.csv`). Required before resolve / render / run. |
+| `site_map` | no | `filelists_dir/site_map.csv` if that file exists | CMS site → Rucio RSE when a job list has no `rse` column. |
 
-Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. Changing dests requires a Spark rerun.
+Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel prepare` reads those sources from the Rucio database and writes one LFN list per job. Resolve stamps those LFNs with pinned `root://` PFNs. Render and run hand each job its own list.
 
 ## `plan`
 
-Used by `tckestrel plan` (and by submit, which walks the plan). The matrix cell rate `R` (Gbps) is the only link-size input. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
+Used by `tckestrel plan` and by `tckestrel run`, which walks the plan. The matrix cell rate `R` (Gbps) is the link size. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
+
+`tckestrel prepare` queries the Rucio database and writes `filelists/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. Plan reads those files. It does not slice a separate sidecar.
 
 Paced (`target_rate_gbps` > 0):
 
@@ -64,32 +66,48 @@ Paced (`target_rate_gbps` > 0):
 X = R / target_rate_gbps
 ```
 
-`R` must be a positive integer multiple of `target_rate_gbps` (tolerance `1e-6`). Each job’s token bucket is exactly `target_rate_gbps`. `X` jobs sum to `R`. CERN→FNAL at 100 Gbps and 0.1 Gbps is 1000 jobs. `job.json` `target_rate` is that rate as an SI bit string (`0.1` → `"100Mbps"`).
+`R` must be a positive integer multiple of `target_rate_gbps` (tolerance `1e-6`). Each job’s token bucket is exactly `target_rate_gbps`. `X` jobs sum to `R`. CERN→FNAL at 100 Gbps and 0.1 Gbps is 1000 jobs. `job.json` `target_rate` is that rate as an SI bit string (`0.1` → `"100Mbps"`). Prepare must have written at least `X` job lists for that cell.
 
 Uncapped (`target_rate_gbps: 0`):
 
 ```text
 target_rate = "0"
-X = number of disjoint 100 GB slices in the cell sidecar
+X = number of complete 100 GB job lists prepare wrote for that cell
 ```
 
-A cell with no sidecar cannot be planned. There is no jobs knob.
+Prepare keeps pulling files for a source, in matrix order, until a list cannot reach 100 GB. That partial tail is unused. A cell with no complete list cannot be planned. There is no jobs knob. Cells that share a source take the remaining lists in matrix order.
 
-Each job receives its own files, about `100_000_000_000` bytes, in sidecar order. No other job receives those files. A trailing group that does not fill another slice stays unused. A slice that cannot be filled makes that `X` impossible (`PlanError`).
+Each job receives its own files, `100_000_000_000` bytes (`SLICE_BYTES`), and no other job receives those files.
 
-Wall seconds are `100e9 * 8 / (target_rate_gbps * 1e9)` when the rate is positive (8000 s at 0.1 Gbps). Uncapped uses 8000 s. Condor `MaxWallTimeMins` is `ceil(wall / 60)`.
+### Derived values
+
+These are not YAML keys. The loader rejects the old keys and names the value that replaces each one.
+
+```text
+bytes_per_job = 100_000_000_000
+X = R / target_rate_gbps                         # target_rate_gbps > 0
+X = count of complete 100 GB job lists           # target_rate_gbps = 0
+job_rate_gbps = target_rate_gbps                 # 0 when uncapped
+cell_hold_gbps = X * job_rate_gbps               # equals R when paced
+wall_s = round(bytes_per_job * 8 / (target_rate_gbps * 1e9))
+wall_s = 8000                                    # target_rate_gbps = 0
+MaxWallTimeMins = max(1, ceil(wall_s / 60))
+cell_room = X - idle
+dest_ceiling = sum of X at that dest
+campaign_ceiling = sum of X in the campaign
+```
 
 `X` is the number of Condor jobs for that cell. It is not xrdhover `max_inflight` (how many of those opens run at once; the JSON writes 16).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps. `0` writes `target_rate: "0"` and takes `X` from the sidecar. Must be ≥ 0. |
+| `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps. `0` writes `target_rate: "0"` and takes `X` from the prepared 100 GB lists. Must be ≥ 0. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
 | `max_session_bytes` | no | same as `read_size_bytes` | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are rejected. |
 
-These keys are rejected. The error says the key is deduced and names the replacement: `min_jobs_per_cell`, `max_job_rate_gbps`, `overshoot_percent`, `uncapped`, and `target_rate_sum_gbps` (`target_rate_gbps`, or `0` for uncapped); `job_duration_s` (the 100 GB slice and `target_rate_gbps`); `max_bytes_per_file` and `max_bytes_per_session` (`max_session_bytes`).
+These keys are rejected. The error says the key is deduced and names the replacement: `min_jobs_per_cell` (`X`); `max_job_rate_gbps`, `overshoot_percent`, and `target_rate_sum_gbps` (`target_rate_gbps`); `uncapped` (`target_rate_gbps: 0`); `job_duration_s` (`wall_s`); `max_bytes_per_file` and `max_bytes_per_session` (`max_session_bytes`).
 
-Changing `target_rate_gbps` changes `X` and the wall. The sidecar must still hold `X` slices of 100 GB. Changing which sites or rates are in the matrix requires a Spark rerun when the new `R` needs more slices.
+Changing `target_rate_gbps` changes `X` and `wall_s`. Run `tckestrel prepare` again when the new `X` needs more files than the lists already on disk.
 
 ## `payload`
 
@@ -145,7 +163,7 @@ Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for th
 
 `JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy, `queue_count`). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, event log) is on that spec. Only the HTCondor adapter reads it.
 
-`JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
+`JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Suspended, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
 The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-remote` / `-name`.
 
@@ -156,7 +174,7 @@ Two independent credentials. Do not mix them.
 - **Condor client** (schedd / collector): process environment only (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, IDTOKEN files). Not a YAML key.
 - **xrdhover / storage**: `X509_USER_PROXY` must be a file at `tckestrel run` (including `--run-once`). That path is always written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
 
-Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
+Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses IDTOKENS. The systemd unit sets it with `Environment=X509_USER_PROXY=` before start. `auth.proxy` does not turn that transfer on or off.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -168,7 +186,7 @@ Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses 
 
 ## `loop`
 
-`tckestrel run` actuates these. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, and Held occupy an index. A refill submits the lowest free indexes, at most `ramp_jobs_per_tick`, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
+`tckestrel run` actuates these. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits the lowest free indexes, at most `ramp_jobs_per_tick`, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
 

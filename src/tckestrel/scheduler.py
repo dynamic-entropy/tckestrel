@@ -51,6 +51,7 @@ class JobSpec:
     xrd_loglevel: str | None = None
     queue_count: int = 1
     max_wall_time_mins: int | None = None
+    proc_index: int = 0
 
 
 @dataclass(frozen=True)

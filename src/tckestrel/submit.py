@@ -93,6 +93,7 @@ def make_spec(
     payload: Path,
     *,
     queue_count: int = 1,
+    proc_index: int = 0,
 ) -> JobSpec:
     return JobSpec(
         executable=executable.resolve(),
@@ -121,6 +122,7 @@ def make_spec(
         xrd_loglevel=config.payload.xrd_loglevel,
         queue_count=queue_count,
         max_wall_time_mins=wall_time_mins(config.plan.wall_s),
+        proc_index=proc_index,
     )
 
 
@@ -141,6 +143,7 @@ def submit_cell(
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
     seed: int = 1,
+    index: int = 0,
 ) -> SubmittedJob:
     _xrdhover_proxy()
     try:
@@ -159,10 +162,11 @@ def submit_cell(
             cell=cell,
             resolved=resolved,
             seed=seed,
+            only_index=index,
         )
         wrapper = install_wrapper(rendered.job_json.parent)
         install_stamp(rendered.job_json.parent)
-        spec = make_spec(config, rendered, wrapper, binary.path)
+        spec = make_spec(config, rendered, wrapper, binary.path, proc_index=index)
         (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
         if spec.event_log is not None:
             spec.event_log.parent.mkdir(parents=True, exist_ok=True)

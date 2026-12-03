@@ -182,12 +182,26 @@ def write_index_filelists(
     dest_dir: Path,
     paths: list[str],
     slices: tuple[tuple[int, ...], ...],
+    *,
+    only_index: int | None = None,
 ) -> tuple[Path, ...]:
-    """One path list per job index. Two jobs never share a path."""
+    """One path list per job index. Two jobs never share a path.
+
+    ``only_index`` writes that slice as ``files_<index>.txt`` and skips the rest.
+    """
     if not slices:
         raise RenderError("cell has no 100 GB slices to write")
+    if only_index is not None and (only_index < 0 or only_index >= len(slices)):
+        raise RenderError(
+            f"job index {only_index} is outside the {len(slices)} slices"
+        )
+    selected = (
+        ((only_index, slices[only_index]),)
+        if only_index is not None
+        else tuple(enumerate(slices))
+    )
     written: list[Path] = []
-    for index, members in enumerate(slices):
+    for index, members in selected:
         chosen: list[str] = []
         for member in members:
             if member < 0 or member >= len(paths):
@@ -231,6 +245,7 @@ def render_cell(
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
     seed: int = 1,
+    only_index: int | None = None,
 ) -> RenderedJob:
     planned = cell if cell is not None else find_planned_cell(config, source, dest)
     store = cache if cache is not None else PrefixCache(cache_file(config))
@@ -251,6 +266,7 @@ def render_cell(
         dest_dir,
         [pfn.path for pfn in stamped.pfns],
         planned.file_slices,
+        only_index=only_index,
     )
     job_json.write_text(json.dumps(workload, indent=2) + "\n", encoding="utf-8")
     if validate is not None:

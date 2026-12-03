@@ -231,7 +231,7 @@ def encode_loop_metrics(
 
     gauges = (
         ("tckestrel_loop_n_target", "Planned N for the cell.", "n_target"),
-        ("tckestrel_loop_inflight", "Idle + Running + Transferring.", "n_inflight"),
+        ("tckestrel_loop_inflight", "Idle + Running + Transferring + Suspended.", "n_inflight"),
         ("tckestrel_loop_idle", "Idle jobs. Zero rate, still in-flight.", "n_idle"),
         ("tckestrel_loop_running", "Running jobs.", "n_running"),
         ("tckestrel_loop_held", "Held jobs.", "n_held"),

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tckestrel.campaign import CampaignError, Link, load_links, load_sidecar_rows, sidecar_exists
+from tckestrel.campaign import (
+    CampaignError,
+    Link,
+    job_list_paths,
+    load_links,
+    load_sidecar_rows,
+    sidecar_exists,
+)
 from tckestrel.config import SLICE_BYTES, Config
 from tckestrel.matrix import load_cells
 
@@ -75,6 +82,21 @@ def slice_indexes(sizes: list[int], slice_bytes: int = SLICE_BYTES) -> list[list
     return groups
 
 
+def _prepared_slices(link: Link) -> tuple[tuple[int, ...], ...] | None:
+    """One index group per ``job_N.csv``. ``None`` when the list is a single file."""
+    if not link.sidecar.is_dir():
+        return None
+    groups: list[tuple[int, ...]] = []
+    cursor = 0
+    for job in job_list_paths(link.sidecar):
+        count = len(load_sidecar_rows(job))
+        if count < 1:
+            raise PlanError(f"prepared job list is empty: {job}")
+        groups.append(tuple(range(cursor, cursor + count)))
+        cursor += count
+    return tuple(groups)
+
+
 def _sizes(link: Link) -> list[int]:
     try:
         rows = load_sidecar_rows(link.sidecar)
@@ -90,6 +112,21 @@ def _sizes(link: Link) -> list[int]:
 
 def _assign(cell_rate: float, config: Config, link: Link | None, *, missing: bool) -> tuple[int, float, tuple[tuple[int, ...], ...]]:
     target = config.plan.target_rate_gbps
+    prepared = None if link is None else _prepared_slices(link)
+    if prepared is not None:
+        if target == 0:
+            if not prepared:
+                raise PlanError(
+                    f"{link.source},{link.dest} prepared no 100 GB job lists"
+                )
+            return len(prepared), 0.0, prepared
+        n_jobs = jobs_for_rate(cell_rate, target)
+        if len(prepared) < n_jobs:
+            raise PlanError(
+                f"{link.source},{link.dest} prepared {len(prepared)} job lists; "
+                f"X is {n_jobs}"
+            )
+        return n_jobs, target, prepared[:n_jobs]
     if target == 0:
         if missing or link is None:
             raise PlanError(

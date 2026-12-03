@@ -14,6 +14,7 @@ from tckestrel.render import (
     render_cell,
     validate_workload,
     workload_seed,
+    write_index_filelists,
 )
 from tckestrel.rucio_backend import MappingBackend
 
@@ -66,6 +67,19 @@ def test_format_size() -> None:
     assert format_size(32_000_000) == "32MB"
     assert format_size(8_000_000) == "8MB"
     assert format_size(7) == "7"
+
+
+def test_write_index_filelists_can_write_one_slice(tmp_path: Path) -> None:
+    written = write_index_filelists(
+        tmp_path,
+        ["a", "b", "c"],
+        ((0,), (1,), (2,)),
+        only_index=1,
+    )
+    assert [path.name for path in written] == ["files_1.txt"]
+    assert (tmp_path / "files_1.txt").read_text(encoding="utf-8") == "b\n"
+    assert not (tmp_path / "files_0.txt").exists()
+    assert not (tmp_path / "files_2.txt").exists()
 
 
 def test_workload_seed_is_one_based() -> None:

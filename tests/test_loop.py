@@ -252,6 +252,27 @@ def test_completed_index_is_submitted_again(tmp_path: Path) -> None:
     assert action.remove == ()
 
 
+def test_suspended_job_keeps_its_index(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.1})
+    slice_bps = _gbps_bps(0.1)
+    action = _tick(
+        config,
+        [
+            _job(0, status="Suspended"),
+            _job(
+                1,
+                status="Running",
+                chirp_achieved_rate=slice_bps,
+                chirp_sessions_ok=2,
+            ),
+        ],
+        LoopState(started_at=NOW),
+    )[0]
+    assert action.submit_n == 0
+    assert action.job_indexes == ()
+    assert action.n_inflight == 2
+
+
 def test_finished_job_is_replenished(tmp_path: Path) -> None:
     config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)

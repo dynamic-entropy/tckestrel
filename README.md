@@ -34,13 +34,9 @@ matrix: output/bidirectional.csv
 filelists_dir: output/2026-08-29/tckestrel_premix
 
 plan:
-  max_job_rate_gbps: 0.2
-  min_jobs_per_cell: 1
+  target_rate_gbps: 0.1
   read_size_bytes: 8000000
-  max_bytes_per_session: 32000000
-  job_duration_s: 1800
-  target_rate_sum_gbps: 0.4
-  overshoot_percent: 10
+  max_session_bytes: 8000000
 
 payload:
   xrdhover_version: "0.3.0"
@@ -66,7 +62,7 @@ tckestrel COMMAND -c/--config YAML
 
 | Command | What it does |
 |---|---|
-| `plan` | Print cells, `N`, job rate, sidecar counts |
+| `plan` | Print cells, `X`, job rate, and prepared file-list counts |
 | `payload` | Fetch xrdhover into `$HOME/vendor/xrdhover/<version>/linux-amd64/` |
 | `resolve` | Stamp planned LFNs with pinned `root://` PFNs (rejects AAA) |
 | `render` | Write `job.json` + `files.txt` for every planned cell |
@@ -100,13 +96,14 @@ uv run tckestrel rm --config examples/controller.yaml
 
 ## systemd
 
-`deploy/tckestrel.service` ships with five placeholders: `__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, and `__TCKESTREL_LOG__`. `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. Installing it is a copy, a replacement of those tokens, and `systemctl enable --now`. `prom_path` stays in the YAML.
+`deploy/tckestrel.service` ships with six placeholders: `__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, and `__TCKESTREL_PROXY__`. `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. `__TCKESTREL_PROXY__` is the `X509_USER_PROXY` file. Installing it is a copy, a replacement of those tokens, and `systemctl enable --now`. `prom_path` stays in the YAML.
 
 Example for user `rchauhan`, working directory `/home/grid/rchauhan`, log file `/home/grid/rchauhan/tckestrel.log`:
 
 ```ini
 User=rchauhan
 WorkingDirectory=/home/grid/rchauhan
+Environment=X509_USER_PROXY=/home/grid/rchauhan/x509up
 ExecStart=/home/grid/rchauhan/.venv/bin/tckestrel run -c /home/grid/rchauhan/controller.yaml
 StandardOutput=append:/home/grid/rchauhan/tckestrel.log
 StandardError=append:/home/grid/rchauhan/tckestrel.log

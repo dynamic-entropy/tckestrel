@@ -7,6 +7,7 @@ TOKENS = (
     "__TCKESTREL_BIN__",
     "__TCKESTREL_CONFIG__",
     "__TCKESTREL_LOG__",
+    "__TCKESTREL_PROXY__",
 )
 
 
@@ -22,6 +23,7 @@ def test_unit_file_has_placeholders_and_no_host() -> None:
     assert "KillSignal=SIGTERM" in text
     assert "TimeoutStopSec=120" in text
     assert "RestartPreventExitStatus=2" in text
+    assert "Environment=X509_USER_PROXY=__TCKESTREL_PROXY__" in text
     assert "ExecStart=__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__" in text
     assert "StandardOutput=append:__TCKESTREL_LOG__" in text
     assert "StandardError=append:__TCKESTREL_LOG__" in text

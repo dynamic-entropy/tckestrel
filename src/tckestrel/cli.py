@@ -24,10 +24,8 @@ from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
 from tckestrel.render import (
     RenderError,
     RenderedJob,
-    link_id,
     render_cell,
     validate_workload,
-    workload_seed,
 )
 from tckestrel.resolve import (
     ResolveError,
@@ -175,27 +173,19 @@ def _cmd_render(config_path: str, validate: bool) -> int:
                 backend=default_backend(),
                 cache=store,
             )
-            for index in range(row.n_jobs):
-                issued = (
-                    None
-                    if row.n_jobs == 1
-                    else f"{link_id(row.source, row.dest)}__{index}"
+            results.append(
+                render_cell(
+                    config,
+                    row.source,
+                    row.dest,
+                    backend=default_backend(),
+                    cache=store,
+                    validate=validator,
+                    xrdhover=xrdhover,
+                    cell=row,
+                    resolved=stamped,
                 )
-                results.append(
-                    render_cell(
-                        config,
-                        row.source,
-                        row.dest,
-                        job_id=issued,
-                        backend=default_backend(),
-                        cache=store,
-                        validate=validator,
-                        xrdhover=xrdhover,
-                        cell=row,
-                        resolved=stamped,
-                        seed=workload_seed(index),
-                    )
-                )
+            )
     except (
         ConfigError,
         MatrixError,

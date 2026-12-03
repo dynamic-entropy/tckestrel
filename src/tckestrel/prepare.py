@@ -1,7 +1,8 @@
 """Build per-job LFN lists for a campaign matrix.
 
-The matrix rate is the only throughput control. Each job holds 100 Mbps and
-receives its own files, enough to read for a little over two hours.
+``plan.target_rate_gbps`` sizes the jobs. ``X = R / target_rate_gbps`` when
+that rate is positive. ``0`` writes one list per full 100 GB and does not
+set a per-job rate. Plan and resolve read these lists.
 """
 
 from __future__ import annotations
@@ -15,18 +16,18 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from tckestrel.config import ConfigError, load_config
-from tckestrel.matrix import MatrixError, load_cells
-from tckestrel.replicas import (
-    ENV_KEYS,
-    FileRecord,
-    ReplicaError,
-    choose_disk_rse,
-    excluded_rse,
+from tckestrel.config import (
+    DEFAULT_TARGET_RATE_GBPS,
+    SLICE_BYTES,
+    ConfigError,
+    load_config,
 )
+from tckestrel.matrix import MatrixError, load_cells
+from tckestrel.plan import PlanError, jobs_for_rate
+from tckestrel.replicas import FileRecord, ReplicaError
 
-JOB_RATE_GBPS = 0.1
-BYTES_PER_JOB = 100_000_000_000
+JOB_RATE_GBPS = DEFAULT_TARGET_RATE_GBPS
+BYTES_PER_JOB = SLICE_BYTES
 
 
 class PrepareError(ValueError):
@@ -78,17 +79,12 @@ class PrepareResult:
         return bool(self.cells) and not any(cell.shortfall for cell in self.cells)
 
 
-def job_count(rate_gbps: float) -> int:
-    """Jobs for one link: ``100 Mbps * X = R``."""
-    if rate_gbps <= 0:
-        raise PrepareError(f"matrix rate must be > 0, got {rate_gbps}")
-    count = rate_gbps / JOB_RATE_GBPS
-    rounded = round(count)
-    if rounded < 1 or abs(count - rounded) > 1e-6:
-        raise PrepareError(
-            f"matrix rate {rate_gbps} Gbps is not a multiple of {JOB_RATE_GBPS} Gbps"
-        )
-    return int(rounded)
+def job_count(rate_gbps: float, target_rate_gbps: float = JOB_RATE_GBPS) -> int:
+    """``X = R / plan.target_rate_gbps``. ``R`` must be a positive integer multiple."""
+    try:
+        return jobs_for_rate(rate_gbps, target_rate_gbps)
+    except PlanError as exc:
+        raise PrepareError(str(exc)) from exc
 
 
 def load_env_file(path: Path) -> None:
@@ -138,14 +134,29 @@ def assign_cells(
     catalog: object,
     *,
     bytes_per_job: int = BYTES_PER_JOB,
+    target_rate_gbps: float = JOB_RATE_GBPS,
 ) -> list[AssignedCell]:
-    """Give every job on a source a disjoint list of at least ``bytes_per_job``."""
+    """Give every job on a source a disjoint list of at least ``bytes_per_job``.
+
+    A positive ``target_rate_gbps`` sets ``X = R / target_rate_gbps``. ``0``
+    keeps filling 100 GB lists from the shared source stream until one cannot
+    be filled. Cells that share a source take those lists in matrix order.
+    """
     if bytes_per_job < 1:
         raise PrepareError("bytes_per_job must be >= 1")
+    if target_rate_gbps < 0:
+        raise PrepareError("plan.target_rate_gbps must be >= 0")
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
     try:
-        assigned = _fill_cells(cells, catalog, streams, rses, bytes_per_job)
+        assigned = _fill_cells(
+            cells,
+            catalog,
+            streams,
+            rses,
+            bytes_per_job,
+            target_rate_gbps,
+        )
     finally:
         for stream in streams.values():
             close = getattr(stream, "close", None)
@@ -154,39 +165,64 @@ def assign_cells(
     return assigned
 
 
+def _take_job(
+    stream: Iterator[FileRecord], bytes_per_job: int
+) -> tuple[list[FileRecord], bool]:
+    chosen: list[FileRecord] = []
+    total = 0
+    while total < bytes_per_job:
+        try:
+            record = next(stream)
+        except StopIteration:
+            return chosen, True
+        chosen.append(record)
+        total += record.size_bytes
+    return chosen, False
+
+
 def _fill_cells(
     cells: list[tuple[str, str, float]],
     catalog: object,
     streams: dict[str, Iterator[FileRecord]],
     rses: dict[str, str],
     bytes_per_job: int,
+    target_rate_gbps: float,
 ) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
     for source, dest, rate in cells:
-        n_jobs = job_count(rate)
+        n_jobs = None if target_rate_gbps == 0 else job_count(rate, target_rate_gbps)
         if source not in rses:
             rses[source] = catalog.disk_rse(source)  # type: ignore[attr-defined]
-            log_step(
-                f"{source} -> {dest}: {n_jobs} job(s), "
-                f"{n_jobs * bytes_per_job} bytes from {rses[source]}"
-            )
+            if n_jobs is None:
+                log_step(
+                    f"{source} -> {dest}: 100 GB lists from {rses[source]} "
+                    "until one cannot be filled"
+                )
+            else:
+                log_step(
+                    f"{source} -> {dest}: {n_jobs} job(s), "
+                    f"{n_jobs * bytes_per_job} bytes from {rses[source]}"
+                )
             streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
         rse = rses[source]
         stream = streams[source]
         jobs: list[JobList] = []
         shortfall = False
-        for _ in range(n_jobs):
-            chosen: list[FileRecord] = []
-            total = 0
-            while total < bytes_per_job:
-                try:
-                    record = next(stream)
-                except StopIteration:
-                    shortfall = True
+        if n_jobs is None:
+            while True:
+                chosen, ended = _take_job(stream, bytes_per_job)
+                if ended:
+                    shortfall = not jobs
                     break
-                chosen.append(record)
-                total += record.size_bytes
-            jobs.append(JobList(chosen))
+                jobs.append(JobList(chosen))
+        else:
+            for _ in range(n_jobs):
+                chosen, ended = _take_job(stream, bytes_per_job)
+                if ended:
+                    shortfall = True
+                jobs.append(JobList(chosen))
+                if ended:
+                    break
         assigned.append(
             AssignedCell(
                 source=source,
@@ -204,7 +240,13 @@ def _cell_dir(source: str, dest: str) -> str:
     return f"filelists/{source}__{dest}"
 
 
-def write_prepare(output: Path, cells: list[AssignedCell], bytes_per_job: int) -> None:
+def write_prepare(
+    output: Path,
+    cells: list[AssignedCell],
+    bytes_per_job: int,
+    *,
+    target_rate_gbps: float = JOB_RATE_GBPS,
+) -> None:
     """Write ``links.csv``, per-job lists, and ``prepare_summary.json``."""
     output.mkdir(parents=True, exist_ok=True)
     for cell in cells:
@@ -232,6 +274,7 @@ def write_prepare(output: Path, cells: list[AssignedCell], bytes_per_job: int) -
                 "selected_bytes",
                 "target_bytes",
                 "shortfall",
+                "n_files",
                 "file_list",
             )
         )
@@ -247,12 +290,13 @@ def write_prepare(output: Path, cells: list[AssignedCell], bytes_per_job: int) -
                     cell.selected_bytes,
                     cell.target_bytes(bytes_per_job),
                     "true" if cell.shortfall else "false",
+                    sum(len(job.files) for job in cell.jobs),
                     _cell_dir(cell.source, cell.dest),
                 )
             )
 
     summary = {
-        "job_rate_gbps": JOB_RATE_GBPS,
+        "job_rate_gbps": target_rate_gbps,
         "bytes_per_job": bytes_per_job,
         "cells": [
             {
@@ -284,6 +328,8 @@ def prepare_campaign(
     bytes_per_job: int = BYTES_PER_JOB,
 ) -> PrepareResult:
     """Load the campaign and write lists when every cell can be filled."""
+    from tckestrel.rucio_db import RucioDbError
+
     try:
         config = load_config(config_path)
     except ConfigError as exc:
@@ -304,7 +350,7 @@ def prepare_campaign(
     own_connection = False
     if catalog is None:
         load_default_env(Path(config_path))
-        from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
+        from tckestrel.rucio_db import OracleCatalog, connect_rucio
 
         log_step("connecting to the Rucio database")
         try:
@@ -321,6 +367,7 @@ def prepare_campaign(
                 [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
                 catalog,
                 bytes_per_job=bytes_per_job,
+                target_rate_gbps=config.plan.target_rate_gbps,
             )
         except (ReplicaError, RucioDbError) as exc:
             raise PrepareError(str(exc)) from exc
@@ -331,7 +378,12 @@ def prepare_campaign(
     result = PrepareResult(assigned)
     if result.ok:
         log_step(f"writing file lists under {config.filelists_dir}")
-        write_prepare(config.filelists_dir, assigned, bytes_per_job)
+        write_prepare(
+            config.filelists_dir,
+            assigned,
+            bytes_per_job,
+            target_rate_gbps=config.plan.target_rate_gbps,
+        )
         log_step("wrote file lists")
     else:
         log_step("shortfall: not enough files, wrote nothing")

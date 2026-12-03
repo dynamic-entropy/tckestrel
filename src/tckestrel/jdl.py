@@ -30,7 +30,11 @@ def ad_string(value: str) -> str:
 
 
 def _transfer_inputs(spec: JobSpec) -> str:
-    lists = ", ".join(f"files_{index}.txt" for index in range(spec.queue_count))
+    if spec.queue_count > 1:
+        indexes = range(spec.queue_count)
+    else:
+        indexes = (spec.proc_index,)
+    lists = ", ".join(f"files_{index}.txt" for index in indexes)
     names = f"job.json, {lists}, stamp_proc.py"
     if spec.payload is not None:
         return f"{names}, {spec.payload}"
@@ -71,7 +75,7 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
         "+TckestrelJobId": (
             ad_string(spec.run_id)[:-1] + '__$(Process)"'
             if spec.queue_count > 1
-            else ad_string(f"{spec.run_id}__0")
+            else ad_string(f"{spec.run_id}__{spec.proc_index}")
         ),
         "+DESIRED_Sites": ad_string(spec.dest),
         "want_io_proxy": "true",
@@ -90,7 +94,7 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
     if spec.queue_count > 1:
         env.append("TCKESTREL_INDEX=$(Process)")
     else:
-        env.append("TCKESTREL_INDEX=0")
+        env.append(f"TCKESTREL_INDEX={spec.proc_index}")
     if spec.xrd_loglevel:
         env.append(f"XRD_LOGLEVEL={spec.xrd_loglevel}")
     if env:

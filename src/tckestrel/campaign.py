@@ -1,4 +1,4 @@
-"""Load Spark campaign links.csv and verify LFN sidecars."""
+"""Load prepare's links.csv and the per-job LFN lists those rows point at."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ SIDECAR_COLUMNS = ("lfn", "bytes", "rse")
 
 
 class CampaignError(ValueError):
-    """Invalid Spark campaign directory."""
+    """Invalid prepared campaign directory."""
 
 
 @dataclass(frozen=True)
@@ -47,6 +47,16 @@ class Link:
 
 def _as_bool(raw: str) -> bool:
     return raw.strip().lower() in {"1", "true", "yes"}
+
+
+def job_list_paths(directory: Path) -> list[Path]:
+    """``job_0.csv``, ``job_1.csv``, ... in index order."""
+    numbered: list[tuple[int, Path]] = []
+    for path in directory.glob("job_*.csv"):
+        suffix = path.stem.removeprefix("job_")
+        if suffix.isdigit():
+            numbered.append((int(suffix), path))
+    return [path for _, path in sorted(numbered)]
 
 
 def _sidecar_ok(path: Path) -> bool:
@@ -98,13 +108,31 @@ def load_links(filelists_dir: str | Path) -> dict[tuple[str, str], Link]:
 
 
 def sidecar_exists(link: Link) -> bool:
-    return _sidecar_ok(link.sidecar)
+    path = link.sidecar
+    if path.is_dir():
+        jobs = job_list_paths(path)
+        return bool(jobs) and all(_sidecar_ok(job) for job in jobs)
+    return _sidecar_ok(path)
 
 
 def load_sidecar_rows(path: str | Path) -> list[SidecarRow]:
     sidecar = Path(path)
+    if sidecar.is_dir():
+        jobs = job_list_paths(sidecar)
+        if not jobs:
+            raise CampaignError(f"prepared file list has no job_N.csv: {sidecar}")
+        rows: list[SidecarRow] = []
+        for job in jobs:
+            rows.extend(_read_sidecar_file(job))
+        if not rows:
+            raise CampaignError(f"prepared file list has no files: {sidecar}")
+        return rows
+    return _read_sidecar_file(sidecar)
+
+
+def _read_sidecar_file(sidecar: Path) -> list[SidecarRow]:
     if not sidecar.is_file():
-        raise CampaignError(f"sidecar not found: {sidecar}")
+        raise CampaignError(f"file list not found: {sidecar}")
     with sidecar.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         names = [name.strip() for name in (reader.fieldnames or [])]

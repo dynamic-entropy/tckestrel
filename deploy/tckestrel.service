@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=__TCKESTREL_USER__
 WorkingDirectory=__TCKESTREL_WORKDIR__
+Environment=X509_USER_PROXY=__TCKESTREL_PROXY__
 ExecStart=__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__
 StandardOutput=append:__TCKESTREL_LOG__
 StandardError=append:__TCKESTREL_LOG__

@@ -122,6 +122,61 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["environment"] == '"TCKESTREL_INDEX=0"'
     assert text.endswith("queue\n")
     assert "transfer_executable" in text and "= true" in text
+
+
+def test_submit_text_single_job_uses_proc_index(tmp_path: Path) -> None:
+    spec = replace(
+        _spec(tmp_path),
+        proc_index=4,
+        job_id="test-6cell/T2_CH_CERN__T1_US_FNAL__4",
+    )
+    items = submit_items(spec)
+    assert items["transfer_input_files"] == (
+        f"job.json, files_4.txt, stamp_proc.py, {tmp_path / 'xrdhover'}"
+    )
+    assert items["+TckestrelJobId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL__4"'
+    assert items["environment"] == '"TCKESTREL_INDEX=4"'
+
+
+def test_submit_cell_records_the_requested_index(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    set_x509_proxy(tmp_path, monkeypatch)
+    campaign = write_link_campaign(tmp_path, n_files=2, rate_gbps=0.2)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=campaign,
+        plan={"target_rate_gbps": 0.1, "read_size_bytes": 1},
+    )
+    config = load_config(yaml_path)
+    backend = MappingBackend(
+        lambda rse, lfns: {
+            lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
+        }
+    )
+    out = tmp_path / "job"
+    result = submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="T2_CH_CERN__T1_US_FNAL__1",
+        out_dir=out,
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        payload=_payload(tmp_path),
+        submit=False,
+        index=1,
+    )
+    text = result.submit_file.read_text(encoding="utf-8")
+    assert "TCKESTREL_INDEX=1" in text
+    assert "files_1.txt" in text
+    assert "files_0.txt" not in text
+    assert '"T2_CH_CERN__T1_US_FNAL__1"' in text
+    assert (out / "files_1.txt").is_file()
+    assert not (out / "files_0.txt").exists()
     assert "arguments" in text and f"-C {DEFAULT_CMSSW}" in text
     assert "run job.json" in text
 
@@ -383,6 +438,25 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
 
 def test_job_from_q_fields_short_line() -> None:
     assert job_from_q_fields(["100", "0"]) is None
+
+
+def test_job_status_seven_is_suspended() -> None:
+    job = job_from_q_fields(
+        [
+            "10",
+            "0",
+            "7",
+            "T1_US_FNAL",
+            "T2_CH_CERN",
+            "c",
+            "T1_US_FNAL",
+            "T2_CH_CERN__T1_US_FNAL",
+            "T2_CH_CERN__T1_US_FNAL__3",
+        ]
+    )
+    assert job is not None
+    assert job.status == "Suspended"
+    assert job.job_id == "T2_CH_CERN__T1_US_FNAL__3"
 
 
 def test_submit_cell_dry_run_writes_sub(

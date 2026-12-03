@@ -18,7 +18,7 @@ from tckestrel.scheduler import JobRecord
 _BPS_PER_GBPS = 1e9 / 8.0
 _NEAR_ZERO = 0.05
 _SETUP_EXIT = frozenset({2, 127})
-_INFLIGHT = frozenset({"Idle", "Running", "Transferring"})
+_INFLIGHT = frozenset({"Idle", "Running", "Transferring", "Suspended"})
 _SETUP_WALL_S = 90.0
 _SETUP_TOKENS = ("libXrdCl", "GLIBC_", "GLIBCXX_", "libssl")
 
@@ -266,7 +266,8 @@ def _plan_cell(
     n_running = sum(1 for job in jobs if job.status == "Running")
     n_held = sum(1 for job in jobs if job.status == "Held")
     n_transfer = sum(1 for job in jobs if job.status == "Transferring")
-    n_inflight = n_idle + n_running + n_transfer
+    n_suspended = sum(1 for job in jobs if job.status == "Suspended")
+    n_inflight = n_idle + n_running + n_transfer + n_suspended
 
     setup = [job for job in jobs if _is_setup(job)]
     stop_reason = state.stopped.get(key, "")
@@ -359,7 +360,7 @@ def _plan_cell(
     )
 
 
-_OCCUPIED = frozenset({"Idle", "Running", "Transferring", "Held"})
+_OCCUPIED = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
 
 
 def _free_indexes(

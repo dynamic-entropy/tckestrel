@@ -19,6 +19,7 @@ JOB_STATUS = {
     4: "Completed",
     5: "Held",
     6: "Transferring",
+    7: "Suspended",
 }
 
 

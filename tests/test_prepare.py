@@ -7,7 +7,10 @@ from pathlib import Path
 import pytest
 
 from helpers import dump_controller
+from tckestrel.campaign import load_links
 from tckestrel.cli import main
+from tckestrel.config import load_config
+from tckestrel.plan import build_plan
 from tckestrel.prepare import (
     BYTES_PER_JOB,
     JOB_RATE_GBPS,
@@ -17,7 +20,7 @@ from tckestrel.prepare import (
     load_env_file,
     prepare_campaign,
 )
-from tckestrel.replicas import FileRecord, choose_disk_rse
+from tckestrel.replicas import FileRecord, ReplicaError, choose_disk_rse
 from tckestrel.rucio_db import OracleCatalog
 
 
@@ -57,6 +60,70 @@ def test_job_count_is_rate_divided_by_100_mbps() -> None:
 def test_job_count_rejects_a_rate_that_is_not_a_multiple_of_100_mbps() -> None:
     with pytest.raises(PrepareError, match="0.15"):
         job_count(0.15)
+
+
+def test_job_count_follows_the_configured_target_rate() -> None:
+    assert job_count(0.15, 0.05) == 3
+    with pytest.raises(PrepareError, match="must be > 0"):
+        job_count(0.2, 0)
+
+
+def test_target_zero_keeps_only_complete_lists() -> None:
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 5, 100)})
+    cells = assign_cells(
+        [("T2_CH_CERN", "T1_US_FNAL", 0.4)],
+        catalog,
+        bytes_per_job=200,
+        target_rate_gbps=0,
+    )
+    assert cells[0].shortfall is False
+    assert cells[0].n_jobs == 2
+    assert cells[0].selected_bytes == 400
+
+
+def test_prepare_lists_feed_the_plan(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        plan={"target_rate_gbps": 0.1},
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 4, 100)})
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    link = load_links(out)[("T2_CH_CERN", "T1_US_FNAL")]
+    assert link.n_files == 4
+    assert link.sidecar.is_dir()
+    planned = build_plan(load_config(yaml_path))
+    assert planned[0].n_jobs == 2
+    assert planned[0].job_rate_gbps == 0.1
+    assert planned[0].missing is False
+    assert len(planned[0].file_slices) == 2
+
+
+def test_target_zero_plan_counts_the_prepared_lists(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.4\n", encoding="utf-8")
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        plan={"target_rate_gbps": 0},
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 5, 100)})
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    assert result.cells[0].n_jobs == 2
+    planned = build_plan(load_config(yaml_path))
+    assert planned[0].n_jobs == 2
+    assert planned[0].job_rate_gbps == 0.0
 
 
 def test_choose_disk_rse_uses_the_site_name_when_that_is_the_rse() -> None:
@@ -146,12 +213,31 @@ def test_load_env_file_does_not_override_the_process_environment(
         encoding="utf-8",
     )
     monkeypatch.setenv("TCKESTREL_RUCIO_DB_USER", "already")
+    monkeypatch.setenv("TCKESTREL_RUCIO_DB_PASSWORD", "")
     monkeypatch.delenv("TCKESTREL_RUCIO_DB_PASSWORD", raising=False)
+    monkeypatch.setenv("TCKESTREL_RUCIO_DB_DSN", "")
     monkeypatch.delenv("TCKESTREL_RUCIO_DB_DSN", raising=False)
     load_env_file(env)
     assert __import__("os").environ["TCKESTREL_RUCIO_DB_USER"] == "already"
     assert __import__("os").environ["TCKESTREL_RUCIO_DB_PASSWORD"] == "secret"
     assert __import__("os").environ["TCKESTREL_RUCIO_DB_DSN"] == "host:1521/service"
+
+
+def test_injected_catalog_replica_error_is_prepare_error(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=tmp_path / "out",
+    )
+
+    class Boom:
+        def disk_rse(self, site: str) -> str:
+            raise ReplicaError(f"no disk rse for {site}")
+
+    with pytest.raises(PrepareError, match="no disk rse for T2_CH_CERN"):
+        prepare_campaign(yaml_path, catalog=Boom())
 
 
 def test_prepare_writes_per_job_lists_when_the_pool_covers_the_cell(tmp_path: Path) -> None:
