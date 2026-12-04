@@ -102,20 +102,87 @@ tckestrel --log-level DEBUG run -c controller.yaml
 
 ## systemd
 
-`deploy/tckestrel.service` ships with six placeholders: `__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, and `__TCKESTREL_PROXY__`. `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. `__TCKESTREL_PROXY__` is the `X509_USER_PROXY` file. Installing it is a copy, a replacement of those tokens, and `systemctl enable --now`. `prom_path` stays in the YAML.
+The service runs the venv binary. It does not use uv, and it does not use AFS. `deploy/tckestrel.service` ships with seven placeholders: `__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, `__TCKESTREL_PROXY__`, and `__TCKESTREL_ENV__`. `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. Installing it is a copy, a replacement of those tokens, and `systemctl enable --now`. `prom_path` stays in the YAML.
 
-Example for user `rchauhan`, working directory `/home/grid/rchauhan`, log file `/home/grid/rchauhan/tckestrel.log`:
+This example is vocms059, user `rchauhan`. Another host uses the same steps with its own paths.
 
-```ini
-User=rchauhan
-WorkingDirectory=/home/grid/rchauhan
-Environment=X509_USER_PROXY=/home/grid/rchauhan/x509up
-ExecStart=/home/grid/rchauhan/.venv/bin/tckestrel run -c /home/grid/rchauhan/controller.yaml
-StandardOutput=append:/home/grid/rchauhan/tckestrel.log
-StandardError=append:/home/grid/rchauhan/tckestrel.log
+```sh
+ssh vocms059.cern.ch
+cd /home/grid/rchauhan
+git clone --branch master https://github.com/dynamic-entropy/tckestrel.git
+cd tckestrel
+curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/home/grid/rchauhan/.local sh
+export PATH="/home/grid/rchauhan/.local/bin:$PATH"
+uv sync --no-dev --python 3.12
 ```
 
-Stderr lines in that file use the logging format above. The unit does not set a level. The default is `INFO`.
+`uv sync` without `--no-dev` installs the `dev` group, including `htcondor`, which has no wheel for Python 3.15. The checkout is pinned to 3.12.
+
+Copy `deploy/tckestrel.env.example` to `/home/grid/rchauhan/tckestrel.env`, fill the three database variables, and restrict it:
+
+```sh
+cp deploy/tckestrel.env.example /home/grid/rchauhan/tckestrel.env
+chmod 600 /home/grid/rchauhan/tckestrel.env
+```
+
+Create the storage proxy. The service cannot renew it, because `voms-proxy-init` asks for a password. Renew it before the remaining time falls under 25200 seconds:
+
+```sh
+voms-proxy-init -voms cms -rfc -valid 24:00 -out /home/grid/rchauhan/x509up
+voms-proxy-info -timeleft
+```
+
+Install the unit. This needs sudo once. The binary is the venv, the config is the campaign YAML, and the env file is the one created above.
+
+```sh
+sudo cp deploy/tckestrel.service /etc/systemd/system/tckestrel.service
+sudo sed -i \
+  -e 's|__TCKESTREL_USER__|rchauhan|' \
+  -e 's|__TCKESTREL_WORKDIR__|/home/grid/rchauhan/tckestrel|' \
+  -e 's|__TCKESTREL_BIN__|/home/grid/rchauhan/tckestrel/.venv/bin/tckestrel|' \
+  -e 's|__TCKESTREL_CONFIG__|/home/grid/rchauhan/tckestrel/examples/controller.yaml|' \
+  -e 's|__TCKESTREL_LOG__|/home/grid/rchauhan/tckestrel.log|' \
+  -e 's|__TCKESTREL_PROXY__|/home/grid/rchauhan/x509up|' \
+  -e 's|__TCKESTREL_ENV__|/home/grid/rchauhan/tckestrel.env|' \
+  /etc/systemd/system/tckestrel.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now tckestrel
+sudo systemctl status tckestrel
+```
+
+The service runs this checkout. Do not clone a second copy. To bring in a new version, from a push on this branch or from another machine:
+
+```sh
+cd /home/grid/rchauhan/tckestrel
+git pull
+uv sync --no-dev --python 3.12
+sudo systemctl restart tckestrel
+```
+
+`git pull` follows the branch that is checked out. It does not change `examples/controller.yaml`, the matrix, the file lists, or `tckestrel.env`. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` and `systemctl restart` lines. A YAML change is the same restart. The campaign files (`examples/controller.yaml`, `examples/cern_fnal.csv`, and `output/2026-08-29/tckestrel_premix/`) are not in git. Copy them into the checkout before the first start.
+
+Watch the queue from a second shell with the same `PATH`:
+
+```sh
+cd /home/grid/rchauhan/tckestrel
+export PATH="/home/grid/rchauhan/.local/bin:$PATH"
+uv run --no-dev tckestrel jobs -c examples/controller.yaml
+```
+
+A job that is holding the link is `Running`, `MachineAttrGLIDEIN_CMSSite0` is the destination in the matrix, and the byte count increases across two queries. `JobStatus` 5 is Condor Held, which means the job is stuck.
+
+```sh
+sudo systemctl stop tckestrel
+```
+
+Stopping the service leaves the jobs in the queue.
+
+```sh
+export PATH="/home/grid/rchauhan/.local/bin:$PATH"
+uv run --no-dev tckestrel rm -c examples/controller.yaml
+```
+
+Stderr lines in the log use the logging format above. The unit does not set a level. The default is `INFO`.
 
 ## payload
 

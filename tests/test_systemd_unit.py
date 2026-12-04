@@ -64,3 +64,21 @@ def test_readme_names_run_and_drops_old_commands() -> None:
     assert "DIRAC" not in config
     assert "loop.submits_per_minute" in config
     assert "loop_state.json" in config
+
+
+def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
+    readme = Path("README.md").read_text(encoding="utf-8")
+    assert "The service runs this checkout." in readme
+    assert "git pull" in readme
+    assert "uv sync --no-dev --python 3.12" in readme
+    assert "UV_INSTALL_DIR=/home/grid/rchauhan/.local" in readme
+    assert "chmod 600 /home/grid/rchauhan/tckestrel.env" in readme
+    assert "systemctl daemon-reload" in readme
+    assert "systemctl restart tckestrel" in readme
+    assert "systemctl stop tckestrel" in readme
+    assert "__TCKESTREL_ENV__|/home/grid/rchauhan/tckestrel.env" in readme
+    assert "Stopping the service leaves the jobs in the queue." in readme
+    assert "tckestrel rm -c examples/controller.yaml" in readme
+    assert "voms-proxy-info -timeleft" in readme
+    assert "rucio/setup.sh" not in readme
+    assert "/afs/cern.ch" not in readme
