@@ -29,6 +29,20 @@ def test_unit_file_has_placeholders_and_no_host() -> None:
     assert "StandardError=append:__TCKESTREL_LOG__" in text
 
 
+def test_unit_reads_an_env_file_and_the_example_has_no_secret() -> None:
+    text = UNIT.read_text(encoding="utf-8")
+    assert "EnvironmentFile=__TCKESTREL_ENV__" in text
+    example = Path("deploy/tckestrel.env.example").read_text(encoding="utf-8")
+    for key in (
+        "TCKESTREL_RUCIO_DB_USER=",
+        "TCKESTREL_RUCIO_DB_PASSWORD=",
+        "TCKESTREL_RUCIO_DB_DSN=",
+    ):
+        assert key in example
+    assert "vocms059" not in example
+    assert "/home/grid" not in example
+
+
 def test_python_is_pinned_below_3_15() -> None:
     project = Path("pyproject.toml").read_text(encoding="utf-8")
     assert 'requires-python = ">=3.11,<3.15"' in project
