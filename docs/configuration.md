@@ -70,7 +70,7 @@ Paced (`target_rate_gbps` > 0):
 X = R / target_rate_gbps
 ```
 
-`R` must be a positive integer multiple of `target_rate_gbps` (tolerance `1e-6`). Each job’s token bucket refills at exactly `target_rate_gbps`. `X` jobs sum to `R`. CERN→FNAL at 100 Gbps and 0.1 Gbps is 1000 jobs. `job.json` `target_rate` is that rate as an SI bit string (`0.1` → `"100Mbps"`). Prepare must have written at least `X` job lists for that cell.
+`R` must be a positive integer multiple of `target_rate_gbps` (tolerance `1e-6`). Each job’s token bucket refills at exactly `target_rate_gbps`. `X` jobs sum to `R`. CERN→FNAL at 10 Gbps and 0.1 Gbps is 100 jobs. `job.json` `target_rate` is that rate as an SI bit string (`0.1` → `"100Mbps"`). Prepare must have written at least `X` job lists for that cell.
 
 The bucket starts with one `read_size` of credit and can bank twenty seconds (`20 × target_rate_gbps × 1e9 / 8` bytes). At 0.1 Gbps and a 16 MiB read that is 12,500,000 bytes/s, a 16,777,216 byte start, and a 250,000,000 byte cap. The first read goes immediately. The steady pace is one read every 1.34 s. A stall shorter than twenty seconds is spent later as a spike. A read larger than the cap cannot be acquired.
 
