@@ -18,7 +18,7 @@ Runtime dependency: PyYAML.
 
 Development extras: pytest and `htcondor` (`htcondor2` bindings).
 
-On the schedd host, use [## systemd](#systemd) for the production install. A bare `uv sync` in this section is for development on your laptop.
+On the schedd host, follow [## systemd](#systemd). Puppet installs the unit later. Until then, run the checkout as the login user. A bare `uv sync` in this section is for development on your laptop.
 
 A production install (`uv sync`) uses the site HTCondor binaries. File lists and the `root://` path come from the Rucio database through `oracledb`. The database credentials are `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD`, and `TCKESTREL_RUCIO_DB_DSN`. HTCondor is imported when `run`, `jobs`, or `rm` talks to a local schedd.
 
@@ -88,7 +88,7 @@ uv run tckestrel rm --config examples/controller.yaml
 
 `tckestrel run` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 
-`tckestrel run` needs `X509_USER_PROXY` to be a file (xrdhover storage reads). Condor IDTOKENS are a separate process env (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`) and do not replace that proxy. `export X509_USER_PROXY=$(voms-proxy-info --path)` before `tckestrel run`. Stamping a cell reads the RSE's root protocol from the database and applies `cmstfc` locally.
+`tckestrel run` reads `secrets/tckestrel.env` from this checkout and uses `secrets/x509up` as the storage proxy when `X509_USER_PROXY` is unset. Condor IDTOKENS are separate: the token files live in `secrets/tokens`, and `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` does not replace the proxy. Stamping a cell reads the RSE's root protocol from the database and applies `cmstfc` locally.
 
 ## Logging
 
@@ -104,9 +104,9 @@ tckestrel --log-level DEBUG run -c controller.yaml
 
 ## systemd
 
-The service runs the venv binary. It does not use uv, and it does not use AFS. `deploy/tckestrel.service` ships with seven placeholders: `__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, `__TCKESTREL_PROXY__`, and `__TCKESTREL_ENV__`. `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. Installing it is a copy, a replacement of those tokens, and `systemctl enable --now`. `prom_path` stays in the YAML.
+Puppet installs the unit. The operator does not install it, and does not run `sudo`. `deploy/tckestrel.service` stays in the repo with its placeholders (`__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, `__TCKESTREL_PROXY__`, `__TCKESTREL_ENV__`). `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. `prom_path` stays in the YAML. The service runs this checkout. It runs the venv binary. It does not use uv, and it does not use AFS.
 
-This example is vocms059, user `rchauhan`. Another host uses the same steps with its own paths.
+Until that unit exists, run the same binary as user `rchauhan`. This example is vocms059. Another host uses the same steps with its own paths.
 
 ```sh
 ssh vocms059.cern.ch
@@ -114,86 +114,65 @@ cd /home/grid/rchauhan
 git clone --branch master https://github.com/dynamic-entropy/tckestrel.git
 cd tckestrel
 curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/home/grid/rchauhan/.local sh
-export PATH="/home/grid/rchauhan/.local/bin:$PATH"
-export UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python
-uv sync --no-dev --python 3.12
+UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
+  /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 readlink -f .venv/bin/python
 ```
 
-The `readlink` target must be under `/home/grid/rchauhan`. If it points at `/afs`, remove `.venv` and run `uv sync --no-dev --python 3.12` again with `UV_PYTHON_INSTALL_DIR` set as above.
+That block is once, when the checkout is first created. Opening a new shell does not repeat this. The service and `.venv/bin/tckestrel` use the interpreter the venv already points at. `uv sync` does not move an existing `.venv`. The `readlink` target must be under `/home/grid/rchauhan`. If it points at `/afs`, remove `.venv` and run the `uv sync --no-dev --python 3.12` line again.
 
 `uv sync` without `--no-dev` installs the `dev` group, including `htcondor`, which has no wheel for Python 3.15. The checkout is pinned to 3.12.
 
-Copy `deploy/tckestrel.env.example` to `/home/grid/rchauhan/tckestrel.env`, fill the three database variables, and restrict it:
+`secrets/tckestrel.env` is in git with empty values. Fill in the three database variables and restrict the file. Do not commit the filled values.
 
 ```sh
-cp deploy/tckestrel.env.example /home/grid/rchauhan/tckestrel.env
-chmod 600 /home/grid/rchauhan/tckestrel.env
+chmod 600 /home/grid/rchauhan/tckestrel/secrets/tckestrel.env
 ```
 
-Create the storage proxy. The service cannot renew it, because `voms-proxy-init` asks for a password. Renew it before the remaining time falls under 25200 seconds:
+Create the storage proxy in this checkout. `voms-proxy-init` asks for a password, so renew it in a shell before the remaining time falls under 25200 seconds. The proxy file is not committed.
 
 ```sh
-voms-proxy-init -voms cms -rfc -valid 24:00 -out /home/grid/rchauhan/x509up
-voms-proxy-info -timeleft
+cd /home/grid/rchauhan/tckestrel
+voms-proxy-init -voms cms -rfc -valid 24:00 -out secrets/x509up
+voms-proxy-info -file secrets/x509up -timeleft
 ```
 
-Install the unit. This needs sudo once. The binary is the venv, the config is the campaign YAML, and the env file is the one created above.
+Condor token files, when this schedd requires them, go in `secrets/tokens`. The process picks that directory up when `_condor_SEC_TOKEN_DIRECTORY` is unset.
+
+Start the controller from this checkout. One process only. Do not clone a second copy. No environment variables need to be exported.
 
 ```sh
-sudo cp deploy/tckestrel.service /etc/systemd/system/tckestrel.service
-sudo sed -i \
-  -e 's|__TCKESTREL_USER__|rchauhan|' \
-  -e 's|__TCKESTREL_WORKDIR__|/home/grid/rchauhan/tckestrel|' \
-  -e 's|__TCKESTREL_BIN__|/home/grid/rchauhan/tckestrel/.venv/bin/tckestrel|' \
-  -e 's|__TCKESTREL_CONFIG__|/home/grid/rchauhan/tckestrel/examples/controller.yaml|' \
-  -e 's|__TCKESTREL_LOG__|/home/grid/rchauhan/tckestrel.log|' \
-  -e 's|__TCKESTREL_PROXY__|/home/grid/rchauhan/x509up|' \
-  -e 's|__TCKESTREL_ENV__|/home/grid/rchauhan/tckestrel.env|' \
-  /etc/systemd/system/tckestrel.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now tckestrel
-sudo systemctl status tckestrel
+cd /home/grid/rchauhan/tckestrel
+.venv/bin/tckestrel run -c examples/controller.yaml
 ```
 
-The service runs this checkout. Do not clone a second copy. To bring in a new version, from a push on this branch or from another machine:
+Ctrl-C stops that process. Stopping the process leaves the jobs in the queue. After Puppet installs the unit, `systemctl stop` does the same thing. Stopping the service leaves the jobs in the queue.
+
+To bring in a new version, from a push on this branch or from another machine, stop the running controller first:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
 git pull
-export PATH="/home/grid/rchauhan/.local/bin:$PATH"
-export UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python
-uv sync --no-dev --python 3.12
-readlink -f .venv/bin/python
-sudo systemctl restart tckestrel
+UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
+  /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 ```
 
-If `deploy/tckestrel.service` changed in the pull, copy the unit again with the same `sudo cp` and `sed` as the first install, then `sudo systemctl daemon-reload`, before `sudo systemctl restart tckestrel`. `git pull` does not update the unit systemd already loaded.
+Then start the run command again. `git pull` follows the branch that is checked out. It does not change `examples/controller.yaml`, the matrix, or the file lists. `secrets/tckestrel.env` is tracked with empty values, so a pull that changes that template can conflict with the values you filled in; keep your values and do not commit them. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. A YAML change is the same: stop, then start the run command again. The campaign files (`examples/controller.yaml`, `examples/cern_fnal.csv`, and `output/2026-08-29/tckestrel_premix/`) are not in git. Copy them into the checkout before the first start.
 
-`git pull` follows the branch that is checked out. It does not change `examples/controller.yaml`, the matrix, the file lists, or `tckestrel.env`. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` and `systemctl restart` lines. A YAML change is the same restart. The campaign files (`examples/controller.yaml`, `examples/cern_fnal.csv`, and `output/2026-08-29/tckestrel_premix/`) are not in git. Copy them into the checkout before the first start.
-
-Watch the queue from a second shell with the same `PATH`:
+Watch the queue from a second shell. No `PATH` and no `uv`:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
-export PATH="/home/grid/rchauhan/.local/bin:$PATH"
-uv run --no-dev tckestrel jobs -c examples/controller.yaml
+.venv/bin/tckestrel jobs -c examples/controller.yaml
 ```
 
 A job that is holding the link is `Running`, `MachineAttrGLIDEIN_CMSSite0` is the destination in the matrix, and the byte count increases across two queries. `JobStatus` 5 is Condor Held, which means the job is stuck.
-
-```sh
-sudo systemctl stop tckestrel
-```
-
-Stopping the service leaves the jobs in the queue.
 
 To remove the queued campaign jobs from the schedd, from this checkout:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
-export PATH="/home/grid/rchauhan/.local/bin:$PATH"
-uv run --no-dev tckestrel rm -c examples/controller.yaml
+.venv/bin/tckestrel rm -c examples/controller.yaml
 ```
 
 Stderr lines in the log use the logging format above. The unit does not set a level. The default is `INFO`.

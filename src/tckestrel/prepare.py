@@ -123,7 +123,48 @@ def find_env_file(start: Path) -> Path | None:
     return None
 
 
+def find_project_root(start: Path) -> Path | None:
+    """Nearest directory at or above ``start`` that contains ``pyproject.toml``."""
+    current = start.resolve()
+    if current.is_file():
+        current = current.parent
+    for directory in (current, *current.parents):
+        if (directory / "pyproject.toml").is_file():
+            return directory
+    return None
+
+
+def load_secrets_dir(directory: Path) -> None:
+    """Load ``tckestrel.env`` and the proxy in ``directory``.
+
+    A variable that is already set is left alone. ``secrets/x509up`` fills
+    ``X509_USER_PROXY`` when that variable is unset and the file exists.
+    ``secrets/tokens`` fills ``_condor_SEC_TOKEN_DIRECTORY`` the same way.
+    """
+    env_file = directory / "tckestrel.env"
+    if env_file.is_file():
+        load_env_file(env_file)
+    proxy = directory / "x509up"
+    if not os.environ.get("X509_USER_PROXY") and proxy.is_file():
+        os.environ["X509_USER_PROXY"] = str(proxy)
+    tokens = directory / "tokens"
+    if not os.environ.get("_condor_SEC_TOKEN_DIRECTORY") and tokens.is_dir():
+        os.environ["_condor_SEC_TOKEN_DIRECTORY"] = str(tokens)
+
+
+def load_project_secrets(start: Path) -> None:
+    """Load ``secrets/`` from the project that contains ``start``."""
+    root = find_project_root(start)
+    if root is None:
+        return
+    directory = root / "secrets"
+    if directory.is_dir():
+        load_secrets_dir(directory)
+
+
 def load_default_env(config_path: Path) -> None:
+    load_project_secrets(Path.cwd())
+    load_project_secrets(config_path)
     found = find_env_file(Path.cwd()) or find_env_file(config_path)
     if found is not None:
         load_env_file(found)

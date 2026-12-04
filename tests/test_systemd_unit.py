@@ -76,13 +76,17 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
         "UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python" in readme
     )
     assert "readlink -f .venv/bin/python" in readme
-    assert "chmod 600 /home/grid/rchauhan/tckestrel.env" in readme
-    assert "systemctl daemon-reload" in readme
-    assert "systemctl restart tckestrel" in readme
-    assert "systemctl stop tckestrel" in readme
-    assert "__TCKESTREL_ENV__|/home/grid/rchauhan/tckestrel.env" in readme
+    assert "Opening a new shell does not repeat this." in readme
+    assert ".venv/bin/tckestrel jobs -c examples/controller.yaml" in readme
+    assert ".venv/bin/tckestrel rm -c examples/controller.yaml" in readme
+    assert "chmod 600 /home/grid/rchauhan/tckestrel/secrets/tckestrel.env" in readme
+    assert "secrets/x509up" in readme
+    assert "Puppet installs the unit." in readme
+    assert "The operator does not install it" in readme
+    assert ".venv/bin/tckestrel run -c examples/controller.yaml" in readme
+    assert "Stopping the process leaves the jobs in the queue." in readme
     assert "Stopping the service leaves the jobs in the queue." in readme
     assert "tckestrel rm -c examples/controller.yaml" in readme
-    assert "voms-proxy-info -timeleft" in readme
+    assert "voms-proxy-info -file secrets/x509up -timeleft" in readme
     assert "rucio/setup.sh" not in readme
     assert "/afs/cern.ch" not in readme

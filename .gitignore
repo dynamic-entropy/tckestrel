@@ -157,6 +157,10 @@ ENV/
 env.bak/
 venv.bak/
 
+# Operator-filled credentials. secrets/tckestrel.env is committed with empty values.
+/secrets/x509up
+/secrets/tokens/
+
 # Spyder project settings
 .spyderproject
 .spyproject

@@ -177,10 +177,11 @@ The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` a
 
 Two independent credentials. Do not mix them.
 
-- **Condor client** (schedd / collector): process environment only (`_condor_SEC_CLIENT_AUTHENTICATION_METHODS`, IDTOKEN files). Not a YAML key.
-- **xrdhover / storage**: `X509_USER_PROXY` must be a file at `tckestrel run` (including `--run-once`). That path is always written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
+- **Condor client** (schedd / collector): `secrets/tokens`, or `_condor_SEC_TOKEN_DIRECTORY` when that directory is not the one to use. `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` is the method name. Not a YAML key. The token files are not committed.
+- **xrdhover / storage**: `secrets/x509up` when `X509_USER_PROXY` is unset. That path is written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
+- **Rucio database**: `secrets/tckestrel.env`. The copy in git has empty values. The operator fills them in and does not commit the result. A variable already in the environment wins.
 
-Submit fails if `X509_USER_PROXY` is unset or not a file, even when Condor uses IDTOKENS. The systemd unit sets it with `Environment=X509_USER_PROXY=` before start. `auth.proxy` does not turn that transfer on or off.
+Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|

@@ -7,6 +7,7 @@ import logging
 import sys
 from collections import Counter
 from collections.abc import Sequence
+from pathlib import Path
 
 from tckestrel.log import LogConfigError, configure, resolve_level
 from tckestrel.cache import PrefixCache
@@ -372,9 +373,10 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Query cms_rucio_prod once and write filelists/<source>__<dest>/job_<k>.csv. "
             "Each job is 100 Mbps and gets its own 100 GB list. "
-            "Credentials are read from .env: TCKESTREL_RUCIO_DB_USER, "
-            "TCKESTREL_RUCIO_DB_PASSWORD, TCKESTREL_RUCIO_DB_DSN "
-            "(host:port/service_name). A variable already in the environment wins."
+            "Credentials are read from secrets/tckestrel.env: "
+            "TCKESTREL_RUCIO_DB_USER, TCKESTREL_RUCIO_DB_PASSWORD, "
+            "TCKESTREL_RUCIO_DB_DSN (host:port/service_name). "
+            "A variable already in the environment wins."
         ),
     )
     sub.add_parser(
@@ -444,6 +446,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     configure(level)
+    from tckestrel import prepare as prepare_mod
+
+    prepare_mod.load_project_secrets(Path.cwd())
+    config_path = getattr(args, "config", None)
+    if config_path:
+        prepare_mod.load_project_secrets(Path(config_path))
     if args.command == "run" and args.dry_run and not args.run_once:
         parser.error("--dry-run requires --run-once")
     if args.command == "prepare":
