@@ -134,16 +134,16 @@ def format_tick(actions: list[CellAction]) -> str:
                 [
                     action.source,
                     action.dest,
-                    f"inflight={action.n_inflight}",
-                    f"idle={action.n_idle}",
-                    f"running={action.n_running}",
-                    f"held={action.n_held}",
-                    f"target={action.target_gbps:.6g}",
-                    f"achieved={action.achieved_gbps:.6g}",
-                    f"credited={action.credited_gbps:.6g}",
-                    f"submit={action.submit_n}",
-                    f"remove={len(action.remove)}",
-                    action.reason,
+                    f"inflight={action.n_inflight} jobs",
+                    f"idle={action.n_idle} jobs",
+                    f"running={action.n_running} jobs",
+                    f"held={action.n_held} jobs",
+                    f"target={action.target_gbps:.6g} Gbps",
+                    f"achieved={action.achieved_gbps:.6g} Gbps",
+                    f"credited={action.credited_gbps:.6g} Gbps",
+                    f"submit={action.submit_n} jobs",
+                    f"remove={len(action.remove)} jobs",
+                    f"reason={action.reason}",
                 ]
             )
         )

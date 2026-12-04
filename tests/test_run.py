@@ -199,7 +199,12 @@ def test_one_pass_logs_each_cell_and_warns_on_metrics(
     config = load_config(str(_writable_one_link(tmp_path, fixtures_dir)))
     _one_pass(config, build_plan(config), _Backend(), validate=False, clock=lambda: 0.0)
     err = capsys.readouterr().err
-    assert "INFO tckestrel.run: T2_CH_CERN  T1_US_FNAL  inflight=0" in err
+    assert (
+        "INFO tckestrel.run: T2_CH_CERN  T1_US_FNAL  inflight=0 jobs  "
+        "idle=0 jobs  running=0 jobs  held=0 jobs  target=0.1 Gbps  "
+        "achieved=0 Gbps  credited=0 Gbps  submit=0 jobs  remove=0 jobs  "
+        "reason=at target"
+    ) in err
     assert err.count("INFO tckestrel.run:") == 1
     assert "WARNING tckestrel.run: metrics: read-only" in err
 
