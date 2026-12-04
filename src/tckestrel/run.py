@@ -96,11 +96,11 @@ def run_tick(
     now: float,
     submit_one: Callable[[str, str, int], None],
 ) -> TickResult:
-    """Reconcile, decide, remove faults, submit the deficit."""
-    live, jobs = _reconcile(condor, config.campaign_id)
-    _remove_absent(condor, config.campaign_id, cells, jobs)
-    absent = set(absent_links(cells, jobs))
-    visible = [job for job in jobs if (job.source, job.dest) not in absent]
+    """Reconcile the live queue, decide, remove faults, submit the deficit."""
+    live = _reconcile(condor, config.campaign_id)
+    _remove_absent(condor, config.campaign_id, cells, live)
+    absent = set(absent_links(cells, live))
+    visible = [job for job in live if (job.source, job.dest) not in absent]
     actions = plan_tick(cells, visible, config, state, now)
     _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
@@ -119,28 +119,12 @@ def _remove_absent(
         remover(campaign_id, source, dest)
 
 
-def _reconcile(
-    condor: object, campaign_id: str
-) -> tuple[list[JobRecord], list[JobRecord]]:
-    """Return ``(live queue, live queue plus schedd history)``."""
+def _reconcile(condor: object, campaign_id: str) -> list[JobRecord]:
+    """Return the live queue. A job that has left ``condor_q`` is not a slot."""
     query = getattr(condor, "query", None)
     if query is None:
         raise LoopError("job backend has no query")
-    live = list(query(campaign_id))
-    history = getattr(condor, "history", None)
-    if history is None:
-        return live, list(live)
-    try:
-        extra = list(history(campaign_id))
-    except SchedulerError:
-        return live, list(live)
-    merged = list(live)
-    seen = {job.id for job in merged}
-    for job in extra:
-        if job.id not in seen:
-            merged.append(job)
-            seen.add(job.id)
-    return live, merged
+    return list(query(campaign_id))
 
 
 def _apply(
@@ -370,7 +354,7 @@ def _record(
     now: float,
     actions: list[CellAction],
 ) -> None:
-    live, _jobs = _reconcile(backend, config.campaign_id)
+    live = _reconcile(backend, config.campaign_id)
     save_state(state_path(config), state)
     _emit(config, live, actions, state, now)
 

@@ -109,6 +109,50 @@ def test_tick_metrics_use_the_live_queue_only(tmp_path: Path) -> None:
     assert decision.is_file()
 
 
+def test_saved_stop_clears_when_the_queue_is_empty(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
+    state = LoopState(started_at=NOW)
+    state.stopped[cell_key(SOURCE, DEST)] = "setup exit 2"
+    action = _tick(config, [], state)[0]
+    assert action.reason == "replenish"
+    assert action.submit_n == 1
+    assert action.job_indexes == (0,)
+    assert action.stop_reason == ""
+    commit_state(state, [action], NOW)
+    assert cell_key(SOURCE, DEST) not in state.stopped
+
+
+def test_history_setup_does_not_block_the_target(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
+    done = _job(0, status="Completed", exit_code=2, remote_wall_s=8.0)
+
+    class SplitCondor:
+        def query(self, campaign_id: str, source: str | None = None, dest: str | None = None):
+            return []
+
+        def history(
+            self,
+            campaign_id: str,
+            source: str | None = None,
+            dest: str | None = None,
+            limit: int = 200,
+        ):
+            return [done]
+
+    action = run_tick(
+        config,
+        build_plan(config),
+        SplitCondor(),
+        LoopState(started_at=NOW),
+        NOW,
+        lambda *_args: None,
+    ).actions[0]
+    assert action.reason == "replenish"
+    assert action.submit_n == 1
+    assert action.job_indexes == (0,)
+    assert action.stop_reason == ""
+
+
 def test_encode_loop_metrics_one_cell() -> None:
     action = CellAction(
         source=SOURCE,

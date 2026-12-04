@@ -238,6 +238,8 @@ def commit_state(state: LoopState, actions: list[CellAction], now: float) -> Non
             state.submit_times.extend([now] * len(action.job_indexes))
         if action.stop_reason:
             state.stopped[key] = action.stop_reason
+        else:
+            state.stopped.pop(key, None)
         state.last_errors[action.run_id] = action.errors
 
 
@@ -270,9 +272,10 @@ def _plan_cell(
     n_inflight = n_idle + n_running + n_transfer + n_suspended
 
     setup = [job for job in jobs if _is_setup(job)]
-    stop_reason = state.stopped.get(key, "")
-    if setup and not stop_reason:
-        stop_reason = _setup_reason(setup[0])
+    if setup:
+        stop_reason = state.stopped.get(key) or _setup_reason(setup[0])
+    else:
+        stop_reason = ""
 
     mismatch = [
         job
