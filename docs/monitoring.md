@@ -42,8 +42,9 @@ Prometheus.
 
 `submit.prom_path` in the campaign YAML is the textfile directory. It is
 required. That string is copied into each job as `metrics.prom_path`.
-xrdhover strips a trailing slash and writes `xrdhover_{run_id}_{job_id}.prom`
-there. The schedd shadow creates the file as the job owner.
+xrdhover strips a trailing slash and writes `xrdhover_{job_id}.prom`
+there. `job_id` is already `{run_id}__{index}`, so the link appears once.
+The schedd shadow creates the file as the job owner.
 
 `tckestrel run` writes `tckestrel.prom` and
 `tckestrel_loop_<campaign_id>.prom` in the same directory, from the machine
@@ -58,17 +59,17 @@ with N = 200 looks like this:
 
 ```text
 <textfile directory>/                         <owner>:zh  0755
-├── xrdhover_T1_US_FNAL__T2_CH_CERN_T1_US_FNAL__T2_CH_CERN__0.prom
-├── xrdhover_T1_US_FNAL__T2_CH_CERN_T1_US_FNAL__T2_CH_CERN__1.prom
+├── xrdhover_T1_US_FNAL__T2_CH_CERN__0.prom
+├── xrdhover_T1_US_FNAL__T2_CH_CERN__1.prom
 ├── ...
-├── xrdhover_T1_US_FNAL__T2_CH_CERN_T1_US_FNAL__T2_CH_CERN__199.prom
+├── xrdhover_T1_US_FNAL__T2_CH_CERN__199.prom
 ├── tckestrel.prom
 └── tckestrel_loop_<campaign_id>.prom
 ```
 
 | File | Who writes it | Scraped |
 | --- | --- | --- |
-| `xrdhover_{run_id}_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. |
+| `xrdhover_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. `job_id` is `{run_id}__{index}`. |
 | `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, dest mismatch, slot CPU, memory, disk. |
 | `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. `/` in the campaign id becomes `_`. |
 | `*.prom.tmp`, `*.pid`, `*.log` | Local writers beside the prom file | No. The collector only reads names ending in `.prom`. |

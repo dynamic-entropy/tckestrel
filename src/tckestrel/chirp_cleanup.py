@@ -1,6 +1,6 @@
 """Clean up stale .prom files from the node_exporter textfile collector directory.
 
-condor_chirp put writes xrdhover_{run_id}_{job_id}.prom files to the AP
+condor_chirp put writes xrdhover_{job_id}.prom files to the AP
 filesystem. When jobs complete, are removed, or get evicted, these files
 must be deleted so Prometheus does not keep scraping stale metrics.
 """
@@ -30,7 +30,7 @@ def cleanup_prom_files(
 ) -> list[Path]:
     """Delete .prom files whose stem is not in *live_keys*.
 
-    *live_keys* should contain ``f"{run_id}_{job_id}"`` for every job
+    *live_keys* should contain ``job_id`` (``{run_id}__{index}``) for every job
     still in the schedd queue. Returns the list of deleted files.
     """
     deleted: list[Path] = []
