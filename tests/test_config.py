@@ -418,14 +418,14 @@ def test_rejects_read_size_over_8mb(tmp_path: Path, fixtures_dir: Path) -> None:
         load_config(path)
 
 
-def test_max_session_defaults_to_read_size(tmp_path: Path, fixtures_dir: Path) -> None:
+def test_max_session_defaults_to_512_mb(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
         plan={"read_size_bytes": 4_000_000},
     )
     config = load_config(path)
-    assert config.plan.max_session_bytes == 4_000_000
+    assert config.plan.max_session_bytes == 512_000_000
 
 
 def test_rejects_old_max_bytes_per_file_key(tmp_path: Path, fixtures_dir: Path) -> None:

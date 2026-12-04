@@ -18,7 +18,7 @@ filelists_dir: filelists/cern-fnal
 plan:
   target_rate_gbps: 0.1
   read_size_bytes: 8000000
-  max_session_bytes: 8000000
+  max_session_bytes: 512000000
 
 payload:
   xrdhover_version: "0.3.0"
@@ -109,7 +109,7 @@ campaign_ceiling = sum of X in the campaign
 |---|---|---|---|
 | `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps. `0` writes `target_rate: "0"` and takes `X` from the prepared 100 GB lists. Must be ≥ 0. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
-| `max_session_bytes` | no | same as `read_size_bytes` | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are rejected. |
+| `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are rejected. |
 
 These keys are rejected. The error says the key is deduced and names the replacement: `min_jobs_per_cell` (`X`); `max_job_rate_gbps`, `overshoot_percent`, and `target_rate_sum_gbps` (`target_rate_gbps`); `uncapped` (`target_rate_gbps: 0`); `job_duration_s` (`wall_s`); `max_bytes_per_file` and `max_bytes_per_session` (`max_session_bytes`).
 

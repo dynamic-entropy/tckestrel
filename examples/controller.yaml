@@ -1,7 +1,7 @@
 # CERN to FNAL. Jobs run at T1_US_FNAL and read the CERN disk RSE.
 # Each job holds 100 Mbps. The CSV cell is that source RSE's rate in Gbps.
 # T2_CH_CERN,10 is X = 10 / 0.1 = 100 lists, 100 GB each.
-# max_session_bytes is one Open..Close (32 GiB). read_size_bytes is 16 MiB.
+# max_session_bytes is one Open..Close (512 MB). read_size_bytes is 16 MiB.
 # Wall is 8000 s at 0.1 Gbps. auth.proxy.min_ttl_s must be at least wall + 300.
 # Submit: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
 
@@ -14,7 +14,7 @@ filelists_dir: ../filelists/cern-fnal
 plan:
   target_rate_gbps: 0.1
   read_size_bytes: 16777216
-  max_session_bytes: 34359738368
+  max_session_bytes: 512000000
 
 payload:
   xrdhover_version: "0.6.1"

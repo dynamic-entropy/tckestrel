@@ -13,6 +13,7 @@ DEFAULT_CMSSW = "CMSSW_20_1_0_pre2"
 DEFAULT_KEEP_CLAIM_IDLE_S = 600
 DEFAULT_SNAPSHOT_INTERVAL_S = 30
 DEFAULT_READ_SIZE_BYTES = 8_000_000
+DEFAULT_MAX_SESSION_BYTES = 512_000_000
 MAX_READ_SIZE_BYTES = 16 * 1024 * 1024
 SLICE_BYTES = 100_000_000_000
 DEFAULT_TARGET_RATE_GBPS = 0.1
@@ -52,7 +53,7 @@ def wall_seconds(target_rate_gbps: float) -> int:
 class PlanConfig:
     target_rate_gbps: float = DEFAULT_TARGET_RATE_GBPS
     read_size_bytes: int = DEFAULT_READ_SIZE_BYTES
-    max_session_bytes: int = DEFAULT_READ_SIZE_BYTES
+    max_session_bytes: int = DEFAULT_MAX_SESSION_BYTES
 
     @property
     def uncapped(self) -> bool:
@@ -574,7 +575,7 @@ def load_config(path: str | Path) -> Config:
             minimum=1,
         )
     else:
-        max_session_bytes = read_size_bytes
+        max_session_bytes = DEFAULT_MAX_SESSION_BYTES
     plan_config = PlanConfig(
         target_rate_gbps=_require_non_negative_float(
             "plan.target_rate_gbps",

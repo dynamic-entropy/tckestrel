@@ -32,7 +32,7 @@ filelists_dir: filelists/cern-fnal
 plan:
   target_rate_gbps: 0.1
   read_size_bytes: 8000000
-  max_session_bytes: 8000000
+  max_session_bytes: 512000000
 
 payload:
   xrdhover_version: "0.3.0"
