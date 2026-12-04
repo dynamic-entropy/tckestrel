@@ -231,6 +231,9 @@ __marimo__/
 # Editor
 .cursor/
 
+# Local worktrees
+.worktrees/
+
 # PFN cache
 .tckestrel/
 
