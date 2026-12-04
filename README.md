@@ -18,6 +18,8 @@ Runtime dependency: PyYAML.
 
 Development extras: pytest and `htcondor` (`htcondor2` bindings).
 
+On the schedd host, use [## systemd](#systemd) for the production install. A bare `uv sync` in this section is for development on your laptop.
+
 A production install (`uv sync`) uses the site HTCondor binaries. File lists and the `root://` path come from the Rucio database through `oracledb`. The database credentials are `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD`, and `TCKESTREL_RUCIO_DB_DSN`. HTCondor is imported when `run`, `jobs`, or `rm` talks to a local schedd.
 
 YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to the config file, then the current working directory. `$HOME` and `~` are expanded.
@@ -113,8 +115,12 @@ git clone --branch master https://github.com/dynamic-entropy/tckestrel.git
 cd tckestrel
 curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/home/grid/rchauhan/.local sh
 export PATH="/home/grid/rchauhan/.local/bin:$PATH"
+export UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python
 uv sync --no-dev --python 3.12
+readlink -f .venv/bin/python
 ```
+
+The `readlink` target must be under `/home/grid/rchauhan`. If it points at `/afs`, remove `.venv` and run `uv sync --no-dev --python 3.12` again with `UV_PYTHON_INSTALL_DIR` set as above.
 
 `uv sync` without `--no-dev` installs the `dev` group, including `htcondor`, which has no wheel for Python 3.15. The checkout is pinned to 3.12.
 
@@ -155,9 +161,14 @@ The service runs this checkout. Do not clone a second copy. To bring in a new ve
 ```sh
 cd /home/grid/rchauhan/tckestrel
 git pull
+export PATH="/home/grid/rchauhan/.local/bin:$PATH"
+export UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python
 uv sync --no-dev --python 3.12
+readlink -f .venv/bin/python
 sudo systemctl restart tckestrel
 ```
+
+If `deploy/tckestrel.service` changed in the pull, copy the unit again with the same `sudo cp` and `sed` as the first install, then `sudo systemctl daemon-reload`, before `sudo systemctl restart tckestrel`. `git pull` does not update the unit systemd already loaded.
 
 `git pull` follows the branch that is checked out. It does not change `examples/controller.yaml`, the matrix, the file lists, or `tckestrel.env`. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` and `systemctl restart` lines. A YAML change is the same restart. The campaign files (`examples/controller.yaml`, `examples/cern_fnal.csv`, and `output/2026-08-29/tckestrel_premix/`) are not in git. Copy them into the checkout before the first start.
 
@@ -177,7 +188,10 @@ sudo systemctl stop tckestrel
 
 Stopping the service leaves the jobs in the queue.
 
+To remove the queued campaign jobs from the schedd, from this checkout:
+
 ```sh
+cd /home/grid/rchauhan/tckestrel
 export PATH="/home/grid/rchauhan/.local/bin:$PATH"
 uv run --no-dev tckestrel rm -c examples/controller.yaml
 ```

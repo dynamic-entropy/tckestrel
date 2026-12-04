@@ -72,6 +72,10 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
     assert "git pull" in readme
     assert "uv sync --no-dev --python 3.12" in readme
     assert "UV_INSTALL_DIR=/home/grid/rchauhan/.local" in readme
+    assert (
+        "UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python" in readme
+    )
+    assert "readlink -f .venv/bin/python" in readme
     assert "chmod 600 /home/grid/rchauhan/tckestrel.env" in readme
     assert "systemctl daemon-reload" in readme
     assert "systemctl restart tckestrel" in readme
