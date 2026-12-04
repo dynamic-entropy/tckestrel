@@ -294,20 +294,22 @@ def _sidecar_ready(links: dict, source: str, dest: str) -> bool:
 
 
 def _prepare_short(config: Config, rows: list[tuple[str, str, float]]) -> None:
-    from tckestrel.prepare import load_default_env
+    from tckestrel.prepare import load_default_env, log_step
     from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
 
     assert config.filelists_dir is not None
     load_default_env(config.source_path or Path(config.matrix))
+    log_step("connecting to the Rucio database")
     try:
         connection = connect_rucio()
     except RucioDbError as exc:
         raise PrepareError(str(exc)) from exc
+    log_step("connected")
     try:
         prepare_missing(
             config.filelists_dir,
             rows,
-            OracleCatalog(connection),
+            OracleCatalog(connection, progress=log_step),
             target_rate_gbps=config.plan.target_rate_gbps,
         )
     finally:

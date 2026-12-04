@@ -499,8 +499,9 @@ def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatc
     )
 
     class Catalog:
-        def __init__(self, connection: object) -> None:
+        def __init__(self, connection: object, progress: object = None) -> None:
             self.connection = connection
+            self.progress = progress
 
         def disk_rse(self, site: str) -> str:
             return "T2_CH_CERN_Disk"
