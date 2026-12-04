@@ -25,9 +25,9 @@ A production install (`uv sync`) uses the site HTCondor binaries. File lists and
 YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to the config file, then the current working directory. `$HOME` and `~` are expanded.
 
 ```yaml
-campaign_id: premix-2026-08-29
-matrix: output/bidirectional.csv
-filelists_dir: output/2026-08-29/tckestrel_premix
+campaign_id: cern-fnal-uncapped
+matrix: cern_fnal.csv
+filelists_dir: filelists/cern-fnal-uncapped
 
 plan:
   target_rate_gbps: 0.1
