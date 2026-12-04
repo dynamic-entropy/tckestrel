@@ -4,6 +4,7 @@ from pathlib import Path
 
 from helpers import dump_controller, set_x509_proxy
 from tckestrel.payload import Payload
+from tckestrel.rucio_backend import MappingBackend
 from tckestrel.run import run_command
 from tckestrel.scheduler import JobRecord, SubmitResult
 
@@ -51,10 +52,19 @@ def _writable_one_link(tmp_path: Path, fixtures_dir: Path) -> Path:
     )
 
 
+def _pfn_backend() -> MappingBackend:
+    return MappingBackend(
+        lambda rse, lfns: {
+            lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
+        }
+    )
+
+
 def test_run_once_submits_and_does_not_sleep(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: object
 ) -> None:
     slept: list[float] = []
+    monkeypatch.setattr("tckestrel.resolve.default_backend", _pfn_backend)
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
         lambda config, arch=None: Payload(
@@ -77,6 +87,7 @@ def test_run_once_submits_and_does_not_sleep(
 def test_dry_run_does_not_open_the_schedd(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: object
 ) -> None:
+    monkeypatch.setattr("tckestrel.resolve.default_backend", _pfn_backend)
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
         lambda config, arch=None: Payload(
@@ -270,6 +281,7 @@ def test_run_once_ignores_a_broken_desired_dir(
             path=_binary(tmp_path), version="0.2.0", arch=arch, fetched=False
         ),
     )
+    monkeypatch.setattr("tckestrel.resolve.default_backend", _pfn_backend)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
     set_x509_proxy(tmp_path, monkeypatch)
     campaign = tmp_path / "campaign"

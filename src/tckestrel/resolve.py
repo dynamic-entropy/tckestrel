@@ -13,9 +13,10 @@ from tckestrel.campaign import (
     load_sidecar_rows,
 )
 from tckestrel.config import Config
-from tckestrel.pfn import ParsedPfn, PfnError, apply_prefix, parse_root_pfn
+from tckestrel.lfn2pfn import TfcBackend
+from tckestrel.pfn import ParsedPfn, PfnError, parse_root_pfn
 from tckestrel.plan import PlannedCell, build_plan
-from tckestrel.rucio_backend import LiveRucio, RucioBackend
+from tckestrel.rucio_backend import RucioBackend
 from tckestrel.site_map import SiteMapError, load_default_rse
 
 
@@ -34,7 +35,9 @@ class ResolvedSlice:
 
 
 def default_backend() -> RucioBackend:
-    return LiveRucio()
+    from tckestrel.rucio_db import OracleCatalog, connect_rucio
+
+    return TfcBackend(OracleCatalog(connect_rucio()))
 
 
 def cache_file(config: Config) -> Path:
@@ -80,34 +83,14 @@ def pick_rse(
 
 
 def _stamp(rse: str, lfns: list[str], backend: RucioBackend, cache: PrefixCache) -> tuple[list[ParsedPfn], bool]:
-    template = cache.get(rse)
-    if template is not None:
-        return (
-            [
-                ParsedPfn(
-                    host=template.host,
-                    port=template.port,
-                    path=apply_prefix(template.prefix, lfn),
-                )
-                for lfn in lfns
-            ],
-            True,
-        )
-
-    first = backend.lfns2pfns(rse, [lfns[0]])
-    pfn = first.get(lfns[0])
-    if not pfn:
-        raise ResolveError(f"Rucio returned no PFN for {lfns[0]}")
-    parse_root_pfn(pfn)
-    template = cache.learn(rse, lfns[0], pfn)
-    stamped = [
-        ParsedPfn(
-            host=template.host,
-            port=template.port,
-            path=apply_prefix(template.prefix, lfn),
-        )
-        for lfn in lfns
-    ]
+    del cache
+    mapping = backend.lfns2pfns(rse, lfns)
+    stamped: list[ParsedPfn] = []
+    for lfn in lfns:
+        pfn = mapping.get(lfn)
+        if not pfn:
+            raise ResolveError(f"no PFN for {lfn}")
+        stamped.append(parse_root_pfn(pfn))
     hosts = {(item.host, item.port) for item in stamped}
     if len(hosts) != 1:
         raise ResolveError("slice PFNs do not share one (host, port)")
@@ -166,8 +149,8 @@ def resolve_cell(
     )
 
     store = cache if cache is not None else PrefixCache(cache_file(config))
-    client = backend if backend is not None else default_backend()
     try:
+        client = backend if backend is not None else default_backend()
         pfns, cache_hit = _stamp(rse, lfns, client, store)
     except ResolveError:
         raise

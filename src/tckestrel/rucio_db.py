@@ -1,10 +1,12 @@
-"""Read CMS Rucio file lists with python-oracledb.
+"""Read CMS Rucio file lists and root protocols with python-oracledb.
 
-One connection per prepare. Submit and the loop do not import this module.
+One connection per prepare. Submit opens its own connection for the
+protocol row when a cell is stamped.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 
@@ -31,6 +33,19 @@ WHERE (r.deleted = 0 OR r.deleted = '0')
   AND (a.value = :site OR r.rse = :site OR r.rse = :site || '_Disk')
   AND NOT REGEXP_LIKE(r.rse, '(^|_)(test|temp|tape)(_|$)', 'i')
   AND (c.value IS NULL OR LOWER(c.value) NOT IN ('test', 'temp', 'tape'))
+"""
+
+# Preferred root WAN read protocol, plus the LFN-to-PFN algorithm.
+# read_wan is the priority; a smaller positive value is preferred.
+ROOT_PROTOCOL_SQL = f"""
+SELECT p.hostname, p.port, p.prefix, p.extended_attributes, a.value, p.read_wan
+FROM {SCHEMA}.rse_protocols p
+JOIN {SCHEMA}.rses r ON r.id = p.rse_id
+LEFT JOIN {SCHEMA}.rse_attr_map a
+  ON a.rse_id = r.id AND a.key = 'lfn2pfn_algorithm'
+WHERE r.rse = :rse
+  AND p.scheme = 'root'
+  AND p.read_wan > 0
 """
 
 # Available files on one RSE. No dataset join and no sort: the caller stops
@@ -61,7 +76,7 @@ def connect_rucio() -> object:
         import oracledb
     except ImportError as exc:
         raise RucioDbError(
-            "oracledb is not installed; install the prepare extra (uv sync --group prepare)"
+            "oracledb is not installed"
         ) from exc
     try:
         return oracledb.connect(user=user, password=password, dsn=dsn)
@@ -97,6 +112,38 @@ class OracleCatalog:
         chosen = choose_disk_rse(cms_site, names)
         self._note(f"disk RSE for {cms_site} is {chosen}")
         return chosen
+
+    def root_protocol(self, rse: str) -> dict[str, object]:
+        """Preferred ``root`` WAN-read protocol. The algorithm must be ``cmstfc``."""
+        self._note(f"looking up the root protocol for {rse}")
+        cursor = self.connection.cursor()  # type: ignore[attr-defined]
+        try:
+            cursor.execute(ROOT_PROTOCOL_SQL, {"rse": rse})
+            rows = list(cursor.fetchall())
+        finally:
+            close = getattr(cursor, "close", None)
+            if close is not None:
+                close()
+        if not rows:
+            raise RucioDbError(f"no root WAN protocol for {rse}")
+        chosen = min(rows, key=lambda row: int(row[5]))
+        hostname, port, prefix, extended, algorithm, _priority = chosen
+        name = "" if algorithm is None else str(algorithm)
+        if name != "cmstfc":
+            shown = name or "unset"
+            raise RucioDbError(
+                f"{rse} lfn2pfn_algorithm is {shown}; tckestrel supports cmstfc"
+            )
+        parsed: object = extended
+        if isinstance(extended, str) and extended.strip():
+            parsed = json.loads(extended)
+        return {
+            "scheme": "root",
+            "hostname": str(hostname),
+            "port": int(port),
+            "prefix": "" if prefix is None else str(prefix),
+            "extended_attributes": parsed,
+        }
 
     def iter_files(self, rse: str) -> Iterator[FileRecord]:
         self._note(f"sending the replica query for {rse}")

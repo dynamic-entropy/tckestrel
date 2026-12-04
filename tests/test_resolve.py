@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import pytest
@@ -13,13 +12,7 @@ from tckestrel.resolve import (
     resolve_cell,
     resolve_plan,
 )
-from tckestrel.rucio_backend import (
-    MappingBackend,
-    ensure_rucio_config,
-    packaged_rucio_config,
-    pfns_from_replica_records,
-    resolve_ca_cert_dir,
-)
+from tckestrel.rucio_backend import MappingBackend
 from tckestrel.site_map import load_default_rse
 
 
@@ -108,16 +101,15 @@ def test_aaa_host_fails(fixtures_dir: Path, tmp_path: Path) -> None:
     assert not (tmp_path / "cache.json").exists()
 
 
-def test_cache_hit_skips_api(fixtures_dir: Path, tmp_path: Path) -> None:
+def test_each_resolve_translates_every_lfn(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
-    cache_path = tmp_path / "cache.json"
     backend = MappingBackend(_cern_map)
     first = resolve_cell(
         config,
         "T2_CH_CERN",
         "T1_US_FNAL",
         backend=backend,
-        cache=PrefixCache(cache_path),
+        cache=PrefixCache(tmp_path / "cache.json"),
     )
     assert backend.calls == 1
     assert first.cache_hit is False
@@ -127,10 +119,10 @@ def test_cache_hit_skips_api(fixtures_dir: Path, tmp_path: Path) -> None:
         "T2_CH_CERN",
         "T1_US_FNAL",
         backend=backend,
-        cache=PrefixCache(cache_path),
+        cache=PrefixCache(tmp_path / "cache.json"),
     )
-    assert backend.calls == 1
-    assert second.cache_hit is True
+    assert backend.calls == 2
+    assert second.cache_hit is False
     assert second.pfns[0].path == first.pfns[0].path
 
 
@@ -205,51 +197,6 @@ def test_old_premix_uses_site_map(tmp_path: Path) -> None:
     assert result.rse == "T2_CH_CERN_Disk"
     assert result.pfns[0].path == "/eos/cms/store/mc/PREMIX/old.root"
     assert load_default_rse(site_map, "T2_CH_CERN") == "T2_CH_CERN_Disk"
-
-
-def test_packaged_rucio_config(monkeypatch: object, tmp_path: Path) -> None:
-    monkeypatch.delenv("RUCIO_CONFIG", raising=False)
-    certs = tmp_path / "grid-security" / "certificates"
-    certs.mkdir(parents=True)
-    monkeypatch.setenv("X509_CERT_DIR", str(certs))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
-    path = ensure_rucio_config()
-    assert path != packaged_rucio_config()
-    text = path.read_text(encoding="utf-8")
-    assert "http://cms-rucio.cern.ch" in text
-    assert "https://cms-rucio-auth.cern.ch" in text
-    assert "auth_type = x509_proxy" in text
-    assert f"ca_cert = {certs.as_posix()}" in text
-    assert path.as_posix() == os.environ["RUCIO_CONFIG"]
-    assert resolve_ca_cert_dir() == certs
-    template = packaged_rucio_config().read_text(encoding="utf-8")
-    assert "/cvmfs/cms.cern.ch/grid/etc/grid-security/certificates" in template
-
-
-def test_ca_cert_falls_back_to_etc_grid_security(monkeypatch: object, tmp_path: Path) -> None:
-    monkeypatch.delenv("X509_CERT_DIR", raising=False)
-    local = tmp_path / "etc" / "grid-security" / "certificates"
-    local.mkdir(parents=True)
-    monkeypatch.setattr(
-        "tckestrel.rucio_backend.CA_CERT_CANDIDATES",
-        ("/no/cvmfs/certificates", str(local), str(local.parent)),
-    )
-    assert resolve_ca_cert_dir() == local
-
-
-def test_replica_records_fallback() -> None:
-    lfn = "/store/mc/PREMIX/x.root"
-    mapping = pfns_from_replica_records(
-        "T2_CH_CERN",
-        [lfn],
-        [
-            {
-                "name": lfn,
-                "rses": {"T2_CH_CERN": [CERN_PFN.replace("cern-fnal", "x")]},
-            }
-        ],
-    )
-    assert mapping[lfn].startswith("root://eoscms.cern.ch:1094/")
 
 
 def _link_config(

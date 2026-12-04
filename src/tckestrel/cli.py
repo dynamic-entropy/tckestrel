@@ -108,7 +108,6 @@ def _cmd_resolve(config_path: str) -> int:
         config = load_config(config_path)
         results = resolve_plan(
             config,
-            backend=default_backend(),
             cache=PrefixCache(cache_file(config)),
         )
     except (ConfigError, MatrixError, CampaignError, PlanError, ResolveError) as exc:

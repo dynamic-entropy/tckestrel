@@ -98,7 +98,7 @@ def test_resolve_cli_uses_mock_backend(
             )
         }
     )
-    monkeypatch.setattr("tckestrel.cli.default_backend", lambda: backend)
+    monkeypatch.setattr("tckestrel.resolve.default_backend", lambda: backend)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
@@ -531,10 +531,16 @@ def test_payload_cli_uses_cache(
     assert "fetched   false" in captured.out
 
 
-def test_resolve_cli_bad_rucio_config(
+def test_resolve_cli_needs_database_credentials(
     fixtures_dir: Path, tmp_path: Path, capsys: object, monkeypatch: object
 ) -> None:
-    monkeypatch.setenv("RUCIO_CONFIG", str(tmp_path / "missing.cfg"))
+    for name in (
+        "TCKESTREL_RUCIO_DB_USER",
+        "TCKESTREL_RUCIO_DB_PASSWORD",
+        "TCKESTREL_RUCIO_DB_DSN",
+        "RUCIO_CONFIG",
+    ):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
@@ -548,7 +554,7 @@ def test_resolve_cli_bad_rucio_config(
     captured = capsys.readouterr()
     assert code == 1
     assert "Traceback" not in captured.err
-    assert "Rucio" in captured.err
+    assert "database credentials" in captured.err
 
 
 def test_run_parser_rejects_dry_run_without_run_once(capsys: object) -> None:

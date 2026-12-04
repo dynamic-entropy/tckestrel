@@ -11,20 +11,19 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
     "pyyaml",
+    "oracledb>=2",
 ]
 
 [project.scripts]
 tckestrel = "tckestrel.cli:main"
 
 [dependency-groups]
-dev = ["pytest", "rucio-clients>=41.2.0", "htcondor>=24"]
-prepare = ["oracledb>=2"]
+dev = ["pytest", "htcondor>=24"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tckestrel"]
 
 [tool.hatch.build.targets.wheel.force-include]
-"src/tckestrel/rucio.cfg" = "tckestrel/rucio.cfg"
 "src/tckestrel/run_xrdhover.sh" = "tckestrel/run_xrdhover.sh"
 
 [tool.uv]
