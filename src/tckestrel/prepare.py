@@ -447,7 +447,11 @@ def short_cells(
     short: list[tuple[str, str, float]] = []
     for source, dest, rate in cells:
         directory = filelists_dir / "filelists" / f"{source}__{dest}"
-        have = _complete_lists(directory, bytes_per_job)
+        have = _complete_lists(
+            directory,
+            bytes_per_job,
+            limit=1 if target_rate_gbps == 0 else None,
+        )
         if target_rate_gbps == 0:
             if have == 0:
                 short.append((source, dest, rate))
@@ -604,7 +608,11 @@ def _record_complete(
 ) -> bool:
     """Record a cell whose lists are already complete. Return whether it was."""
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
-    existing = _complete_lists(directory, bytes_per_job)
+    existing = _complete_lists(
+        directory,
+        bytes_per_job,
+        limit=1 if target_rate_gbps == 0 else None,
+    )
     if target_rate_gbps == 0:
         done = existing > 0
     else:
@@ -656,11 +664,15 @@ def _close_stream(stream: Iterator[FileRecord]) -> None:
         close()
 
 
-def _complete_lists(directory: Path, bytes_per_job: int) -> int:
+def _complete_lists(
+    directory: Path, bytes_per_job: int, *, limit: int | None = None
+) -> int:
     count = 0
     for path in _job_paths(directory):
         if _list_bytes(path) >= bytes_per_job:
             count += 1
+            if limit is not None and count >= limit:
+                return count
     return count
 
 

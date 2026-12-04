@@ -263,12 +263,13 @@ def _ensure_file_lists(config: Config) -> None:
         return
     from tckestrel.campaign import load_links
     from tckestrel.matrix import load_cells
-    from tckestrel.prepare import short_cells
+    from tckestrel.prepare import log_step, record_complete_links, short_cells
 
     rows = [
         (cell.source, cell.dest, cell.rate_gbps) for cell in load_cells(config.matrix)
     ]
     config.filelists_dir.mkdir(parents=True, exist_ok=True)
+    log_step(f"checking existing lists in {config.filelists_dir}")
     try:
         links = load_links(config.filelists_dir)
     except CampaignError:
@@ -282,6 +283,19 @@ def _ensure_file_lists(config: Config) -> None:
         )
         if not _sidecar_ready(links, row[0], row[1])
     ]
+    short = {(source, dest) for source, dest, _rate in pending}
+    unrecorded = [
+        row
+        for row in rows
+        if (row[0], row[1]) not in short and not _sidecar_ready(links, row[0], row[1])
+    ]
+    if unrecorded:
+        log_step("recording links.csv from lists already on disk")
+        record_complete_links(
+            config.filelists_dir,
+            unrecorded,
+            target_rate_gbps=config.plan.target_rate_gbps,
+        )
     if pending:
         _prepare_short(config, pending)
 

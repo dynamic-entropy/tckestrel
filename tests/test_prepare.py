@@ -21,6 +21,7 @@ from tckestrel.prepare import (
     load_env_file,
     log_step,
     prepare_campaign,
+    short_cells,
 )
 from tckestrel.replicas import FileRecord, ReplicaError, choose_disk_rse
 from tckestrel.rucio_db import OracleCatalog
@@ -82,6 +83,35 @@ def test_target_zero_keeps_only_complete_lists() -> None:
     assert cells[0].shortfall is False
     assert cells[0].n_jobs == 2
     assert cells[0].selected_bytes == 400
+
+
+def test_rate_zero_stops_after_the_first_complete_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    directory.mkdir(parents=True)
+    for name in ("job_0.csv", "job_1.csv"):
+        (directory / name).write_text(
+            "lfn,bytes,rse\n/store/a.root,10,R\n", encoding="utf-8"
+        )
+    calls: list[str] = []
+    import tckestrel.prepare as prepare_mod
+
+    real = prepare_mod._list_bytes
+
+    def wrapped(path: Path) -> int:
+        calls.append(path.name)
+        return real(path)
+
+    monkeypatch.setattr(prepare_mod, "_list_bytes", wrapped)
+    short = short_cells(
+        tmp_path,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+        bytes_per_job=10,
+        target_rate_gbps=0,
+    )
+    assert short == []
+    assert calls == ["job_0.csv"]
 
 
 def test_prepare_replaces_job_lists_from_an_earlier_run(tmp_path: Path) -> None:

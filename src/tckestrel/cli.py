@@ -343,6 +343,26 @@ def _cmd_plan(config_path: str) -> int:
     return 0
 
 
+def _log_level_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    _add_log_level(parser)
+    return parser
+
+
+def _add_log_level(parser: argparse.ArgumentParser) -> None:
+    """Accept ``--log-level`` before the command and after it.
+
+    ``default=SUPPRESS`` keeps a flag parsed by one parser from being
+    cleared by the other parser's default.
+    """
+    parser.add_argument(
+        "--log-level",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
+        default=argparse.SUPPRESS,
+        help="stderr log level (default INFO, or TCKESTREL_LOG_LEVEL)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tckestrel",
@@ -355,12 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
             "YAML holds pool/schedd/site_map."
         ),
     )
-    parser.add_argument(
-        "--log-level",
-        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
-        default=None,
-        help="stderr log level (default INFO, or TCKESTREL_LOG_LEVEL)",
-    )
+    _add_log_level(parser)
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     config = argparse.ArgumentParser(add_help=False)
@@ -368,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser(
         "prepare",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="query Rucio and write a disjoint file list per job",
         description=(
             "Query cms_rucio_prod once and write filelists/<source>__<dest>/job_<k>.csv. "
@@ -381,22 +396,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser(
         "plan",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="print cells, N, job rate, and file counts",
     )
     sub.add_parser(
         "resolve",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="stamp planned LFNs with root:// PFNs",
     )
     sub.add_parser(
         "payload",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="fetch the xrdhover release binary if missing",
     )
     render = sub.add_parser(
         "render",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="write job.json and files.txt for every planned cell",
     )
     render.add_argument(
@@ -406,7 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run = sub.add_parser(
         "run",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="hold each cell at X until SIGTERM",
     )
     run.add_argument(
@@ -426,12 +441,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser(
         "jobs",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="query campaign jobs on the schedd",
     )
     sub.add_parser(
         "rm",
-        parents=[config],
+        parents=[config, _log_level_parser()],
         help="condor_rm the campaign",
     )
     return parser
@@ -441,7 +456,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        level = resolve_level(args.log_level)
+        level = resolve_level(getattr(args, "log_level", None))
     except LogConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 2

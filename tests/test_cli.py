@@ -605,6 +605,29 @@ def test_bad_log_level_env_exits_2(
     assert captured.out == ""
 
 
+def test_log_level_after_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fixtures_dir: Path,
+) -> None:
+    monkeypatch.setenv("TCKESTREL_LOG_LEVEL", "ERROR")
+    code = main(
+        [
+            "plan",
+            "--config",
+            str(fixtures_dir / "controller.yaml"),
+            "--log-level",
+            "INFO",
+        ]
+    )
+    assert code == 0
+    import logging
+
+    logging.getLogger("tckestrel.plan").info("visible")
+    err = capsys.readouterr().err
+    assert "INFO tckestrel.plan: visible" in err
+
+
 def test_unknown_log_level_flag_exits_2() -> None:
     with pytest.raises(SystemExit) as exc:
         main(["--log-level", "verbose", "plan", "-c", "controller.yaml"])
