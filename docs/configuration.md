@@ -136,7 +136,7 @@ Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for th
 |---|---|---|---|
 | `backend` | no | `condor` | Job scheduler. `condor` is the only supported value. An unknown value fails while loading the YAML. |
 | `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. A set path turns ClassAds on. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
-| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds and `.prom` puts share this clock. The loop writes its own `.prom` files at the end of each pass, then sleeps 10 seconds. |
+| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds and `.prom` puts share this clock. The loop writes its own `.prom` files at the end of each pass, then sleeps 60 seconds. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
@@ -197,7 +197,7 @@ Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even w
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
 
-`tckestrel run` finishes a pass, sleeps 10 seconds, and starts the next pass. A long pass still sleeps 10 seconds. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
+`tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
 
 `loop.desired_dir` is the snapshot directory. Each pass follows `latest` to `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `running` refills a free index and prepares lists the adopted matrix is still short of. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2. Without `desired_dir`, the pass keeps the plan loaded at startup.
 

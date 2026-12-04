@@ -84,7 +84,7 @@ uv run tckestrel jobs --config examples/controller.yaml
 uv run tckestrel rm --config examples/controller.yaml
 ```
 
-`tckestrel run` reads `loop.desired_dir` at the start of every pass when that key is set. The pass follows `latest` to a snapshot of `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. The pass applies that snapshot, sleeps 10 seconds, and then runs again. [docs/superpowers/specs/2026-12-03-desired-state-design.md](docs/superpowers/specs/2026-12-03-desired-state-design.md).
+`tckestrel run` reads `loop.desired_dir` at the start of every pass when that key is set. The pass follows `latest` to a snapshot of `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. The pass applies that snapshot, sleeps 60 seconds, and then runs again. [docs/superpowers/specs/2026-12-03-desired-state-design.md](docs/superpowers/specs/2026-12-03-desired-state-design.md).
 
 `tckestrel run` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 

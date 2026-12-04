@@ -121,7 +121,7 @@ The xrdhover timer waits until that chirp work finishes, then sleeps
 `submit.snapshot_interval_s`. That value defaults to 30 seconds. Each
 `condor_chirp` can block for up to 10 seconds, so ten ClassAd updates plus
 one put can stretch a tick. `tckestrel run` writes both of its `.prom`
-files at the end of a pass, then sleeps 10 seconds before the next pass.
+files at the end of a pass, then sleeps 60 seconds before the next pass.
 
 The `.prom` lines carry no timestamps. node_exporter stamps each series
 with the file mtime. A later scrape of an unchanged file repeats that

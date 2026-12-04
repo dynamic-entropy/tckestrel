@@ -36,7 +36,7 @@ from tckestrel.submit import SubmitError, format_submit, submit_cell, submit_pla
 log = logging.getLogger(__name__)
 
 # Flat pause after a pass. The next pass starts when this sleep ends.
-RECONCILE_SLEEP_S = 10.0
+RECONCILE_SLEEP_S = 60.0
 
 
 def _log_tick(actions: list[CellAction]) -> None:

@@ -224,7 +224,7 @@ def test_one_pass_logs_metrics_paths(
     assert "INFO tckestrel.run: no cells" in err
 
 
-def test_pass_sleeps_ten_seconds(
+def test_pass_sleeps_sixty_seconds(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     slept: list[float] = []
@@ -245,10 +245,10 @@ def test_pass_sleeps_ten_seconds(
         clock=lambda: 0.0,
     )
     assert code == 0
-    assert slept == [10.0]
+    assert slept == [60.0]
 
 
-def test_a_long_pass_still_sleeps_ten_seconds(
+def test_a_long_pass_still_sleeps_sixty_seconds(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     slept: list[float] = []
@@ -272,7 +272,7 @@ def test_a_long_pass_still_sleeps_ten_seconds(
     )
     assert code == 0
     assert calls["n"] == 2
-    assert slept == [10.0]
+    assert slept == [60.0]
 
 
 def test_run_once_ignores_a_broken_desired_dir(
