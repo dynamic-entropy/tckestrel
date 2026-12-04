@@ -137,7 +137,7 @@ voms-proxy-init -voms cms -rfc -valid 24:00 -out secrets/x509up
 voms-proxy-info -file secrets/x509up -timeleft
 ```
 
-Condor token files, when this schedd requires them, go in `secrets/tokens`. The process uses that directory when it contains a token file and `_condor_SEC_TOKEN_DIRECTORY` is unset. An empty directory is ignored.
+Condor token files are not required on vocms059. Leave `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` and `_condor_SEC_TOKEN_DIRECTORY` unset there so the host Condor config authenticates the submit. Setting them forces IDTOKENS. On another machine, token files go in `secrets/tokens`, and the process uses that directory when it contains a token file.
 
 Start the controller from this checkout. One process only. Do not clone a second copy. No environment variables need to be exported.
 

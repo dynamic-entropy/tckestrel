@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ from tckestrel.jdl import LOG_DIR, ad_string, submit_text
 from tckestrel.scheduler import JobRecord, JobSpec, SchedulerError, SubmitResult
 
 _CLUSTER_RE = re.compile(r"submitted to cluster (\d+)", re.I)
+log = logging.getLogger(__name__)
 
 
 JOB_STATUS = {
@@ -223,6 +225,8 @@ class LiveCondor:
         sub = spec.job_dir / "job.sub"
         if not sub.is_file():
             sub.write_text(submit_text(spec), encoding="utf-8")
+        where = self.schedd or "the local schedd"
+        log.info("submitting %s to %s", sub, where)
         proc = _run_condor(
             condor_argv("condor_submit", str(sub), pool=self.pool, schedd=self.schedd)
         )

@@ -591,11 +591,15 @@ def _prepare_one(
         _release(fresh, used)
         _reopen_stream(catalog, streams, rses, source)
         raise
+    selected = sum(record.size_bytes for files in fresh for record in files)
+    log_step(
+        f"writing {len(fresh)} job lists for {source} -> {dest} "
+        f"({selected} bytes) under {directory}"
+    )
     start = _next_job_index(directory)
     for offset, files in enumerate(fresh):
         _write_job(directory / f"job_{start + offset}.csv", files)
     if start == 0:
-        selected = sum(record.size_bytes for files in fresh for record in files)
         n_files = sum(len(files) for files in fresh)
         _upsert_link(
             filelists_dir,
@@ -608,15 +612,16 @@ def _prepare_one(
             n_files=n_files,
             selected_bytes=selected,
         )
-        return
-    _upsert_link(
-        filelists_dir,
-        source,
-        dest,
-        rate,
-        rses[source],
-        bytes_per_job,
-    )
+    else:
+        _upsert_link(
+            filelists_dir,
+            source,
+            dest,
+            rate,
+            rses[source],
+            bytes_per_job,
+        )
+    log_step(f"wrote {len(fresh)} job lists for {source} -> {dest}")
 
 
 def _record_complete(
