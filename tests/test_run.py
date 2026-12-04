@@ -78,6 +78,7 @@ def test_run_once_submits_and_does_not_sleep(
         run_once=True,
         dry_run=False,
         validate=False,
+        reuse_cache=True,
         sleep=lambda seconds: slept.append(seconds),
     )
     assert code == 0
@@ -105,6 +106,7 @@ def test_dry_run_does_not_open_the_schedd(
         run_once=True,
         dry_run=True,
         validate=False,
+        reuse_cache=True,
         sleep=lambda seconds: None,
     )
     assert code == 0
@@ -133,6 +135,7 @@ def test_signal_during_a_pass_exits_zero(
         run_once=False,
         dry_run=False,
         validate=False,
+        reuse_cache=True,
         sleep=lambda seconds: (_ for _ in ()).throw(AssertionError("slept after SIGTERM")),
     )
     assert code == 0
@@ -238,6 +241,7 @@ def test_period_sleeps_only_the_remainder(
         run_once=False,
         dry_run=False,
         validate=False,
+        reuse_cache=True,
         sleep=sleep,
         clock=lambda: next(times),
     )
@@ -264,6 +268,7 @@ def test_period_does_not_replay_an_overrun(
         run_once=False,
         dry_run=False,
         validate=False,
+        reuse_cache=True,
         sleep=lambda seconds: slept.append(seconds),
         clock=lambda: next(times),
     )
@@ -299,6 +304,7 @@ def test_run_once_ignores_a_broken_desired_dir(
         run_once=True,
         dry_run=False,
         validate=False,
+        reuse_cache=True,
         sleep=lambda seconds: None,
     )
     assert code == 0
@@ -526,6 +532,91 @@ def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatc
     job = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
     assert code == 0
     assert "/store/mc/a.root" in job.read_text(encoding="utf-8")
+
+
+def test_run_removes_existing_lists_without_reading_them(tmp_path: Path, monkeypatch) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    lists = tmp_path / "lists"
+    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    directory.mkdir(parents=True)
+    old = directory / "job_0.csv"
+    old.write_text(
+        "lfn,bytes,rse\n/store/old.root,100000000000,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="from-config",
+        matrix=matrix,
+        filelists_dir=lists,
+        plan={"target_rate_gbps": 0.1},
+    )
+    opened_for_read: list[Path] = []
+    real_open = Path.open
+
+    def spy_open(self: Path, *args: object, **kwargs: object):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if self == old and "r" in str(mode):
+            opened_for_read.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", spy_open)
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            self.connection = connection
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str):
+            from tckestrel.replicas import FileRecord
+
+            yield FileRecord(lfn="/store/mc/a.root", size_bytes=100_000_000_000, rse=rse)
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    from tckestrel.run import _ensure_file_lists
+
+    _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=False)
+    assert opened_for_read == []
+    text = real_open(directory / "job_0.csv", encoding="utf-8").read()
+    assert "/store/mc/a.root" in text
+    assert "/store/old.root" not in text
+
+
+def test_reuse_cache_keeps_lists_already_on_disk(tmp_path: Path, monkeypatch) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    lists = tmp_path / "lists"
+    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    directory.mkdir(parents=True)
+    (directory / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/old.root,100000000000,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="from-config",
+        matrix=matrix,
+        filelists_dir=lists,
+        plan={"target_rate_gbps": 0},
+    )
+
+    def fail_connect() -> object:
+        raise AssertionError("queried the database")
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", fail_connect)
+    from tckestrel.run import _ensure_file_lists
+
+    _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=True)
+    assert "/store/old.root" in (directory / "job_0.csv").read_text(encoding="utf-8")
+    assert (lists / "links.csv").is_file()
 
 
 def _loop_yaml(

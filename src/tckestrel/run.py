@@ -253,22 +253,32 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     return plan_for_cells(config, list(desired.cells))
 
 
-def _ensure_file_lists(config: Config) -> None:
-    """Write any job lists the matrix is still short of.
+def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
+    """Write the matrix's job lists from the database.
 
-    The configuration names the cells. The database supplies the LFNs.
-    Lists already on disk are left in place.
+    Lists already on disk are removed without being opened. ``--reuse-cache``
+    keeps complete lists and queries only the cells that are still short.
     """
     if config.filelists_dir is None:
         return
-    from tckestrel.campaign import load_links
     from tckestrel.matrix import load_cells
-    from tckestrel.prepare import log_step, record_complete_links, short_cells
+    from tckestrel.prepare import log_step
 
     rows = [
         (cell.source, cell.dest, cell.rate_gbps) for cell in load_cells(config.matrix)
     ]
     config.filelists_dir.mkdir(parents=True, exist_ok=True)
+    if not reuse_cache:
+        log_step(
+            f"querying the Rucio database; lists already in {config.filelists_dir} "
+            "are removed unread"
+        )
+        _discard_job_lists(config.filelists_dir, rows)
+        _prepare_short(config, rows)
+        return
+    from tckestrel.campaign import load_links
+    from tckestrel.prepare import record_complete_links, short_cells
+
     log_step(f"checking existing lists in {config.filelists_dir}")
     try:
         links = load_links(config.filelists_dir)
@@ -298,6 +308,22 @@ def _ensure_file_lists(config: Config) -> None:
         )
     if pending:
         _prepare_short(config, pending)
+
+
+def _discard_job_lists(
+    filelists_dir: Path, rows: list[tuple[str, str, float]]
+) -> None:
+    """Unlink job lists and links.csv. Directory names only; file bodies stay unread."""
+    for source, dest, _rate in rows:
+        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        if not directory.is_dir():
+            continue
+        for path in list(directory.glob("job_*.csv")) + list(directory.glob("*.csv.tmp")):
+            path.unlink()
+    for name in ("links.csv", "links.csv.tmp"):
+        path = filelists_dir / name
+        if path.is_file():
+            path.unlink()
 
 
 def _sidecar_ready(links: dict, source: str, dest: str) -> bool:
@@ -377,6 +403,7 @@ def run_command(
     run_once: bool,
     dry_run: bool,
     validate: bool,
+    reuse_cache: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.time,
 ) -> int:
@@ -387,7 +414,7 @@ def run_command(
     cells: list[PlannedCell] = []
     if run_once or config.loop.desired_dir is None:
         try:
-            _ensure_file_lists(config)
+            _ensure_file_lists(config, reuse_cache=reuse_cache)
             cells = build_plan(config)
         except (PlanError, MatrixError, CampaignError, PrepareError) as exc:
             return _fail(exc, 2)

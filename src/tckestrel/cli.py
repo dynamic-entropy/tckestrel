@@ -425,6 +425,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="hold each cell at X until SIGTERM",
     )
     run.add_argument(
+        "--reuse-cache",
+        action="store_true",
+        help="use job lists already under filelists_dir instead of querying the database",
+    )
+    run.add_argument(
         "--run-once",
         action="store_true",
         help="submit the plan once and exit",
@@ -485,6 +490,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_once=args.run_once,
             dry_run=args.dry_run,
             validate=args.validate,
+            reuse_cache=args.reuse_cache,
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config)

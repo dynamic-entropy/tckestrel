@@ -588,6 +588,21 @@ def _prepare_one(
     start = _next_job_index(directory)
     for offset, files in enumerate(fresh):
         _write_job(directory / f"job_{start + offset}.csv", files)
+    if start == 0:
+        selected = sum(record.size_bytes for files in fresh for record in files)
+        n_files = sum(len(files) for files in fresh)
+        _upsert_link(
+            filelists_dir,
+            source,
+            dest,
+            rate,
+            rses[source],
+            bytes_per_job,
+            n_jobs=len(fresh),
+            n_files=n_files,
+            selected_bytes=selected,
+        )
+        return
     _upsert_link(
         filelists_dir,
         source,
@@ -761,28 +776,34 @@ def _upsert_link(
     rate: float,
     rse: str,
     bytes_per_job: int,
+    *,
+    n_jobs: int | None = None,
+    n_files: int | None = None,
+    selected_bytes: int | None = None,
 ) -> None:
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
-    jobs = _job_paths(directory)
-    n_files = 0
-    selected = 0
-    for path in jobs:
-        with path.open(encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle)
-            for row in reader:
-                n_files += 1
-                raw = (row.get("bytes") or "").strip()
-                if raw:
-                    selected += int(raw)
+    if n_jobs is None or n_files is None or selected_bytes is None:
+        jobs = _job_paths(directory)
+        n_jobs = len(jobs)
+        n_files = 0
+        selected_bytes = 0
+        for path in jobs:
+            with path.open(encoding="utf-8", newline="") as handle:
+                reader = csv.DictReader(handle)
+                for row in reader:
+                    n_files += 1
+                    raw = (row.get("bytes") or "").strip()
+                    if raw:
+                        selected_bytes += int(raw)
     row = {
         "source": source,
         "dest": dest,
         "rate_gbps": format(rate, ".12g"),
         "rse": rse,
-        "n_jobs": str(len(jobs)),
+        "n_jobs": str(n_jobs),
         "bytes_per_job": str(bytes_per_job),
-        "selected_bytes": str(selected),
-        "target_bytes": str(len(jobs) * bytes_per_job),
+        "selected_bytes": str(selected_bytes),
+        "target_bytes": str(n_jobs * bytes_per_job),
         "shortfall": "false",
         "n_files": str(n_files),
         "file_list": f"filelists/{source}__{dest}",
