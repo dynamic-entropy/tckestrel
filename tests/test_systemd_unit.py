@@ -29,6 +29,16 @@ def test_unit_file_has_placeholders_and_no_host() -> None:
     assert "StandardError=append:__TCKESTREL_LOG__" in text
 
 
+def test_python_is_pinned_below_3_15() -> None:
+    project = Path("pyproject.toml").read_text(encoding="utf-8")
+    assert 'requires-python = ">=3.11,<3.15"' in project
+    assert 'htcondor>=24' in project
+    dev = project.split("[dependency-groups]", 1)[1]
+    assert "htcondor" in dev
+    assert "oracledb" not in dev
+    assert Path(".python-version").read_text(encoding="utf-8").strip() == "3.12"
+
+
 def test_readme_names_run_and_drops_old_commands() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "tckestrel run --config" in readme
