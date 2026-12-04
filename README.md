@@ -84,7 +84,7 @@ uv run tckestrel jobs --config examples/controller.yaml
 uv run tckestrel rm --config examples/controller.yaml
 ```
 
-`tckestrel run` reads `loop.desired_dir` at the start of every pass when that key is set. The pass follows `latest` to a snapshot of `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. The pass records its start and sleeps only until that start plus `submit.snapshot_interval_s`. A pass that overruns starts the next one immediately. [docs/superpowers/specs/2026-12-03-desired-state-design.md](docs/superpowers/specs/2026-12-03-desired-state-design.md).
+`tckestrel run` reads `loop.desired_dir` at the start of every pass when that key is set. The pass follows `latest` to a snapshot of `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. The pass applies that snapshot, sleeps 10 seconds, and then runs again. [docs/superpowers/specs/2026-12-03-desired-state-design.md](docs/superpowers/specs/2026-12-03-desired-state-design.md).
 
 `tckestrel run` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 
@@ -209,7 +209,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `request_memory` | `submit.requirements.memory_mb` (default `1024`) |
 | `request_disk` | `submit.requirements.disk_mb` (default `2048`) |
 | `keep_claim_idle` | `submit.keep_claim_idle_s` (default `600` seconds) |
-| `requirements` | `TARGET.Arch` / `TARGET.OpSys` from YAML `submit.requirements` (do not inherit the submit host) |
+| `requirements` | `TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites`, plus `TARGET.Arch` / `TARGET.OpSys` from YAML `submit.requirements` (do not inherit the submit host) |
 | `+DESIRED_Sites` | dest CMS site (where the job runs). Must be a currently advertised `GLIDEIN_CMSSite` (`condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite`). |
 | `+REQUIRED_OS` | `payload.required_os` (default `rhel9`) |
 | `+DesiredOS` | `REQUIRED_OS` (CMS Connect, same as test.jdl) |

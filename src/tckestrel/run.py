@@ -35,6 +35,9 @@ from tckestrel.submit import SubmitError, format_submit, submit_cell, submit_pla
 
 log = logging.getLogger(__name__)
 
+# Flat pause after a pass. The next pass starts when this sleep ends.
+RECONCILE_SLEEP_S = 10.0
+
 
 def _log_tick(actions: list[CellAction]) -> None:
     for line in format_tick(actions).splitlines():
@@ -450,7 +453,6 @@ def run_command(
             return 0
         adopted: DesiredState | None = None
         while True:
-            start = clock()
             if config.loop.desired_dir is not None:
                 try:
                     loaded = load_desired(
@@ -494,11 +496,8 @@ def run_command(
                 in_pass = False
             if stop:
                 return 0
-            remain = float(config.submit.snapshot_interval_s) - (clock() - start)
-            if remain <= 0:
-                continue
             try:
-                sleep(remain)
+                sleep(RECONCILE_SLEEP_S)
             except _Stop:
                 return 0
     finally:

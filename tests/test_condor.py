@@ -116,7 +116,10 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["request_memory"] == "1024MB"
     assert items["request_disk"] == "2048MB"
     assert items["keep_claim_idle"] == "600"
-    assert items["requirements"] == '(TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")'
+    assert items["requirements"] == (
+        '(TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites)'
+        ' && (TARGET.Arch == "X86_64") && (TARGET.OpSys == "LINUX")'
+    )
     assert items["want_io_proxy"] == "true"
     assert "accounting_group" not in items
     assert items["environment"] == '"TCKESTREL_INDEX=0"'
@@ -243,7 +246,8 @@ def test_submit_text_uses_spec_arch(tmp_path: Path) -> None:
         opsys="LINUX",
     )
     assert submit_items(spec)["requirements"] == (
-        '(TARGET.Arch == "aarch64") && (TARGET.OpSys == "LINUX")'
+        '(TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites)'
+        ' && (TARGET.Arch == "aarch64") && (TARGET.OpSys == "LINUX")'
     )
 
 

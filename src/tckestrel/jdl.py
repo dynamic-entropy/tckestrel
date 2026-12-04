@@ -63,7 +63,8 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
         "request_disk": f"{spec.request_disk_mb}MB",
         "keep_claim_idle": str(spec.keep_claim_idle_s),
         "requirements": (
-            f"(TARGET.Arch == {ad_string(spec.arch)})"
+            "(TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites)"
+            f" && (TARGET.Arch == {ad_string(spec.arch)})"
             f" && (TARGET.OpSys == {ad_string(spec.opsys)})"
         ),
         "+REQUIRED_OS": ad_string(spec.required_os),

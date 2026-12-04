@@ -16,7 +16,6 @@ from tckestrel.scheduler import JobRecord
 
 # Requested Gbps → bytes/s. Chirp gauges are bytes/s.
 _BPS_PER_GBPS = 1e9 / 8.0
-_NEAR_ZERO = 0.05
 _SETUP_EXIT = frozenset({2, 127})
 _INFLIGHT = frozenset({"Idle", "Running", "Transferring", "Suspended"})
 _SETUP_WALL_S = 90.0
@@ -97,10 +96,6 @@ class CellAction:
 
 def bps_to_gbps(bps: float) -> float:
     return bps / _BPS_PER_GBPS
-
-
-def gbps_to_bps(gbps: float) -> float:
-    return gbps * _BPS_PER_GBPS
 
 
 def cell_key(source: str, dest: str) -> str:
@@ -262,7 +257,6 @@ def _plan_cell(
     key = cell_key(cell.source, cell.dest)
     n_target = cell.n_jobs
     slice_gbps = cell.rate_gbps / n_target if n_target else 0.0
-    slice_bps = gbps_to_bps(slice_gbps)
 
     n_idle = sum(1 for job in jobs if job.status == "Idle")
     n_running = sum(1 for job in jobs if job.status == "Running")
@@ -282,11 +276,6 @@ def _plan_cell(
         for job in jobs
         if _is_mismatch(job, grace, now) and not _is_setup(job)
     ]
-    dark = [
-        job
-        for job in jobs
-        if _is_dark(job, slice_bps, grace, now, rate) and job not in mismatch
-    ]
     if stop_reason:
         remove = tuple(
             job.id
@@ -294,9 +283,9 @@ def _plan_cell(
             if job.status in _INFLIGHT or job.status == "Held"
         )
     else:
-        seen = {job.id for job in mismatch + dark}
+        seen = {job.id for job in mismatch}
         extra = [job for job in _excess(jobs, n_target) if job.id not in seen]
-        remove = tuple(job.id for job in mismatch + dark + extra)
+        remove = tuple(job.id for job in mismatch + extra)
 
     remove_ids = set(remove)
     kept = [
@@ -479,27 +468,6 @@ def _is_mismatch(job: JobRecord, grace: float, now: float) -> bool:
         return False
     age = job_age_s(job, now)
     return age is not None and age >= grace
-
-
-def _is_dark(
-    job: JobRecord,
-    slice_bps: float,
-    grace: float,
-    now: float,
-    rate: LinkRate | None,
-) -> bool:
-    """Running, past grace, and either its own chirp or the cell series is ~0."""
-    if job.status != "Running":
-        return False
-    age = job_age_s(job, now)
-    if age is None or age < grace:
-        return False
-    if job.chirp_achieved_rate is not None:
-        return job.chirp_achieved_rate < _NEAR_ZERO * slice_bps
-    if rate is None or not rate.fresh:
-        return False
-    running_floor = _NEAR_ZERO * slice_bps
-    return rate.n_series == 0 or rate.achieved_bps < running_floor
 
 
 def _int_map(raw: object) -> dict[str, int]:

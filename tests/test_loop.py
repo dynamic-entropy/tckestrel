@@ -370,7 +370,7 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
     assert again[0].submit_n == 0
 
 
-def test_blackhole_is_removed_and_not_replaced(tmp_path: Path) -> None:
+def test_low_chirp_rate_does_not_remove_the_job(tmp_path: Path) -> None:
     config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
@@ -399,7 +399,7 @@ def test_blackhole_is_removed_and_not_replaced(tmp_path: Path) -> None:
         jobs,
         LoopState(started_at=NOW),
     )[0]
-    assert action.remove == ("10.0",)
+    assert action.remove == ()
     assert action.submit_n == 0
 
 

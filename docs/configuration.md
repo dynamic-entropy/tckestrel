@@ -136,7 +136,7 @@ Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for th
 |---|---|---|---|
 | `backend` | no | `condor` | Job scheduler. `condor` is the only supported value. An unknown value fails while loading the YAML. |
 | `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. A set path turns ClassAds on. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
-| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds, `.prom` puts, and the loop's own `.prom` files share this clock. |
+| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds and `.prom` puts share this clock. The loop writes its own `.prom` files at the end of each pass, then sleeps 10 seconds. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
@@ -147,7 +147,7 @@ Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for th
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `arch` | no | `X86_64` | Condor `TARGET.Arch`. `X86_64` or `aarch64` (`x86_64` / `amd64` / `linux-amd64` / `arm64` / `linux-aarch64` accepted). Also selects the xrdhover artifact (`linux-amd64` / `linux-aarch64`). CMS glideins are `X86_64`. |
-| `opsys` | no | `LINUX` | Condor `TARGET.OpSys`. Only `LINUX` (`Linux` / `linux` accepted). |
+| `opsys` | no | `LINUX` | Condor `TARGET.OpSys`. Only `LINUX` (`Linux` / `linux` accepted). The same expression also requires `TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites`, so the slot has to be the matrix dest. |
 | `cpus` | no | `1` | Condor `request_cpus`. Alias: `request_cpus`. |
 | `memory_mb` | no | `1024` | Condor `request_memory`. Aliases: `memory`, `request_memory_mb`. |
 | `disk_mb` | no | `2048` | Condor `request_disk`. Aliases: `disk`, `request_disk_mb`. |
@@ -197,11 +197,11 @@ Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even w
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
 
-`tckestrel run` records the start of each pass and sleeps until that start plus `submit.snapshot_interval_s`. A pass that runs longer than the period starts the next one immediately. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
+`tckestrel run` finishes a pass, sleeps 10 seconds, and starts the next pass. A long pass still sleeps 10 seconds. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
 
 `loop.desired_dir` is the snapshot directory. Each pass follows `latest` to `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `running` refills a free index and prepares lists the adopted matrix is still short of. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2. Without `desired_dir`, the pass keeps the plan loaded at startup.
 
-Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A Running job at ~0 after `min_job_lifetime_s` is removed and not replaced on that tick. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after the same grace. A completed index is free on the next tick.
+Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after `min_job_lifetime_s`. A completed index is free on the next tick.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|

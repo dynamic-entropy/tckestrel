@@ -224,10 +224,9 @@ def test_one_pass_logs_metrics_paths(
     assert "INFO tckestrel.run: no cells" in err
 
 
-def test_period_sleeps_only_the_remainder(
+def test_pass_sleeps_ten_seconds(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    times = iter((0.0, 5.0))
     slept: list[float] = []
 
     def sleep(seconds: float) -> None:
@@ -243,16 +242,15 @@ def test_period_sleeps_only_the_remainder(
         validate=False,
         reuse_cache=True,
         sleep=sleep,
-        clock=lambda: next(times),
+        clock=lambda: 0.0,
     )
     assert code == 0
-    assert slept == [25.0]
+    assert slept == [10.0]
 
 
-def test_period_does_not_replay_an_overrun(
+def test_a_long_pass_still_sleeps_ten_seconds(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    times = iter((0.0, 40.0, 40.0))
     slept: list[float] = []
     calls = {"n": 0}
 
@@ -270,11 +268,11 @@ def test_period_does_not_replay_an_overrun(
         validate=False,
         reuse_cache=True,
         sleep=lambda seconds: slept.append(seconds),
-        clock=lambda: next(times),
+        clock=lambda: 0.0,
     )
     assert code == 0
     assert calls["n"] == 2
-    assert slept == []
+    assert slept == [10.0]
 
 
 def test_run_once_ignores_a_broken_desired_dir(
