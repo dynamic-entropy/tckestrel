@@ -11,9 +11,9 @@ Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_d
 The log level is not a YAML key. `tckestrel --log-level` overrides `TCKESTREL_LOG_LEVEL`. The default is `INFO`. `payload.xrd_loglevel` is still the job's `XRD_LOGLEVEL`.
 
 ```yaml
-campaign_id: cern-fnal-uncapped
+campaign_id: cern-fnal
 matrix: cern_fnal.csv
-filelists_dir: filelists/cern-fnal-uncapped
+filelists_dir: filelists/cern-fnal
 
 plan:
   target_rate_gbps: 0.1

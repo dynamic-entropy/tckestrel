@@ -25,9 +25,9 @@ A production install (`uv sync`) uses the site HTCondor binaries. File lists and
 YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to the config file, then the current working directory. `$HOME` and `~` are expanded.
 
 ```yaml
-campaign_id: cern-fnal-uncapped
+campaign_id: cern-fnal
 matrix: cern_fnal.csv
-filelists_dir: filelists/cern-fnal-uncapped
+filelists_dir: filelists/cern-fnal
 
 plan:
   target_rate_gbps: 0.1
@@ -137,7 +137,7 @@ voms-proxy-init -voms cms -rfc -valid 24:00 -out secrets/x509up
 voms-proxy-info -file secrets/x509up -timeleft
 ```
 
-Condor token files, when this schedd requires them, go in `secrets/tokens`. The process picks that directory up when `_condor_SEC_TOKEN_DIRECTORY` is unset.
+Condor token files, when this schedd requires them, go in `secrets/tokens`. The process uses that directory when it contains a token file and `_condor_SEC_TOKEN_DIRECTORY` is unset. An empty directory is ignored.
 
 Start the controller from this checkout. One process only. Do not clone a second copy. No environment variables need to be exported.
 

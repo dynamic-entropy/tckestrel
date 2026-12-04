@@ -139,7 +139,9 @@ def load_secrets_dir(directory: Path) -> None:
 
     A variable that is already set is left alone. ``secrets/x509up`` fills
     ``X509_USER_PROXY`` when that variable is unset and the file exists.
-    ``secrets/tokens`` fills ``_condor_SEC_TOKEN_DIRECTORY`` the same way.
+    ``secrets/tokens`` fills ``_condor_SEC_TOKEN_DIRECTORY`` when that
+    variable is unset and the directory contains a token file. An empty
+    directory is left unused so Condor's own token directory still applies.
     """
     env_file = directory / "tckestrel.env"
     if env_file.is_file():
@@ -148,7 +150,11 @@ def load_secrets_dir(directory: Path) -> None:
     if not os.environ.get("X509_USER_PROXY") and proxy.is_file():
         os.environ["X509_USER_PROXY"] = str(proxy)
     tokens = directory / "tokens"
-    if not os.environ.get("_condor_SEC_TOKEN_DIRECTORY") and tokens.is_dir():
+    if (
+        not os.environ.get("_condor_SEC_TOKEN_DIRECTORY")
+        and tokens.is_dir()
+        and any(path.is_file() for path in tokens.iterdir())
+    ):
         os.environ["_condor_SEC_TOKEN_DIRECTORY"] = str(tokens)
 
 

@@ -1,18 +1,18 @@
 # CERN to FNAL. Jobs run at T1_US_FNAL and read the CERN disk RSE.
-# target_rate_gbps 0: no token bucket. X is how many 100 GB lists the
-# database yields. There is no jobs knob.
+# Each job holds 100 Mbps. The CSV cell is that source RSE's rate in Gbps.
+# T2_CH_CERN,100 is X = 100 / 0.1 = 1000 lists, 100 GB each.
 # max_session_bytes is one Open..Close (32 GiB). read_size_bytes is 16 MiB.
-# Wall is 8000 s. auth.proxy.min_ttl_s must be at least wall + 300.
-# Submit from this laptop: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
+# Wall is 8000 s at 0.1 Gbps. auth.proxy.min_ttl_s must be at least wall + 300.
+# Submit: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
 
-campaign_id: cern-fnal-uncapped
+campaign_id: cern-fnal
 matrix: cern_fnal.csv
 # Lists are written under filelists/<campaign_id> from the Rucio database.
-# Every available cms replica on the source RSE can be selected.
-filelists_dir: ../filelists/cern-fnal-uncapped
+# Each source RSE contributes X lists, from its rate in the CSV.
+filelists_dir: ../filelists/cern-fnal
 
 plan:
-  target_rate_gbps: 0
+  target_rate_gbps: 0.1
   read_size_bytes: 16777216
   max_session_bytes: 34359738368
 

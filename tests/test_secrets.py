@@ -43,6 +43,7 @@ def test_secrets_dir_fills_missing_values_and_the_proxy(tmp_path: Path, monkeypa
     proxy = directory / "x509up"
     proxy.write_text("proxy\n", encoding="utf-8")
     (directory / "tokens").mkdir()
+    (directory / "tokens" / "schedd").write_text("token\n", encoding="utf-8")
     monkeypatch.setenv("TCKESTREL_RUCIO_DB_USER", "already")
     for name in (
         "TCKESTREL_RUCIO_DB_PASSWORD",
@@ -58,6 +59,17 @@ def test_secrets_dir_fills_missing_values_and_the_proxy(tmp_path: Path, monkeypa
     assert os.environ["X509_USER_PROXY"] == str(proxy)
     assert os.environ["_condor_SEC_TOKEN_DIRECTORY"] == str(directory / "tokens")
     assert os.environ["_condor_SEC_CLIENT_AUTHENTICATION_METHODS"] == "IDTOKENS"
+
+
+def test_empty_token_dir_does_not_hide_condor_default(
+    tmp_path: Path, monkeypatch
+) -> None:
+    directory = tmp_path / "secrets"
+    directory.mkdir()
+    (directory / "tokens").mkdir()
+    monkeypatch.delenv("_condor_SEC_TOKEN_DIRECTORY", raising=False)
+    load_secrets_dir(directory)
+    assert "_condor_SEC_TOKEN_DIRECTORY" not in os.environ
 
 
 def test_secrets_dir_does_not_override_an_existing_proxy(
