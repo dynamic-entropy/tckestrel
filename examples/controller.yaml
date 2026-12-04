@@ -1,0 +1,42 @@
+# CERN to FNAL. Jobs run at T1_US_FNAL and read the CERN disk RSE.
+# target_rate_gbps 0: no token bucket. X is how many 100 GB slices the
+# sidecar yields. There is no jobs knob.
+# max_session_bytes is one Open..Close (32 GiB). read_size_bytes is 16 MiB.
+# Wall is 8000 s. auth.proxy.min_ttl_s must be at least wall + 300.
+# Submit from this laptop: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
+
+campaign_id: cern-fnal-uncapped
+matrix: cern_fnal.csv
+filelists_dir: ../output/2026-08-29/tckestrel_premix
+
+plan:
+  target_rate_gbps: 0
+  read_size_bytes: 16777216
+  max_session_bytes: 34359738368
+
+payload:
+  xrdhover_version: "0.5.2"
+  required_os: rhel9
+
+submit:
+  prom_path: /home/grid/rchauhan/prom/
+  snapshot_interval_s: 30
+  condor_pool: vocms4100.cern.ch
+  condor_schedd: crab3@vocms059.cern.ch
+  keep_claim_idle_s: 0
+  requirements:
+    arch: X86_64
+    opsys: LINUX
+    cpus: 1
+    memory_mb: 1024
+    disk_mb: 1024
+
+auth:
+  accounting_group: highprio
+  proxy:
+    min_ttl_s: 25200
+
+loop:
+  submits_per_minute: 10
+  min_job_lifetime_s: 120
+  ramp_jobs_per_tick: 1

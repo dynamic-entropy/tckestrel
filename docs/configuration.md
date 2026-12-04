@@ -53,7 +53,7 @@ loop:
 |---|---|---|---|
 | `campaign_id` | yes | | Name stamped on every Condor job (`TckestrelCampaign`) and used by `jobs` / `rm`. |
 | `matrix` | yes | | Path to the source×dest rate CSV (Gbps). Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. |
-| `filelists_dir` | no | | Directory `tckestrel prepare` writes (`links.csv` + `filelists/<source>__<dest>/job_N.csv`). Required before resolve / render / run. |
+| `filelists_dir` | no | | Directory `tckestrel run` and `tckestrel prepare` write (`links.csv` + `filelists/<source>__<dest>/job_N.csv`). `run` creates it and fills any cell that is still short before planning. |
 | `site_map` | no | `filelists_dir/site_map.csv` if that file exists | CMS site → Rucio RSE when a job list has no `rse` column. |
 
 Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel prepare` reads those sources from the Rucio database and writes one LFN list per job. Resolve stamps those LFNs with pinned `root://` PFNs. Render and run hand each job its own list.

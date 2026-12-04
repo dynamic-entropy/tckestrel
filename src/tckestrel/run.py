@@ -253,6 +253,46 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     return plan_for_cells(config, list(desired.cells))
 
 
+def _ensure_file_lists(config: Config) -> None:
+    """Write any job lists the matrix is still short of.
+
+    The configuration names the cells. The database supplies the LFNs.
+    Lists already on disk are left in place.
+    """
+    if config.filelists_dir is None:
+        return
+    from tckestrel.campaign import load_links
+    from tckestrel.matrix import load_cells
+    from tckestrel.prepare import short_cells
+
+    rows = [
+        (cell.source, cell.dest, cell.rate_gbps) for cell in load_cells(config.matrix)
+    ]
+    config.filelists_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        links = load_links(config.filelists_dir)
+    except CampaignError:
+        links = {}
+    pending = [
+        row
+        for row in short_cells(
+            config.filelists_dir,
+            rows,
+            target_rate_gbps=config.plan.target_rate_gbps,
+        )
+        if not _sidecar_ready(links, row[0], row[1])
+    ]
+    if pending:
+        _prepare_short(config, pending)
+
+
+def _sidecar_ready(links: dict, source: str, dest: str) -> bool:
+    from tckestrel.campaign import sidecar_exists
+
+    link = links.get((source, dest))
+    return link is not None and sidecar_exists(link)
+
+
 def _prepare_short(config: Config, rows: list[tuple[str, str, float]]) -> None:
     from tckestrel.prepare import load_default_env
     from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
@@ -331,8 +371,9 @@ def run_command(
     cells: list[PlannedCell] = []
     if run_once or config.loop.desired_dir is None:
         try:
+            _ensure_file_lists(config)
             cells = build_plan(config)
-        except (PlanError, MatrixError, CampaignError) as exc:
+        except (PlanError, MatrixError, CampaignError, PrepareError) as exc:
             return _fail(exc, 2)
         if not cells:
             log.error("plan has no cells")

@@ -347,9 +347,16 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
     assert seen == ["paused"]
 
 
-def test_run_once_still_rejects_a_missing_links_file(
-    tmp_path: Path, fixtures_dir: Path
+def test_run_once_without_lists_needs_the_database(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch
 ) -> None:
+    for name in (
+        "TCKESTREL_RUCIO_DB_USER",
+        "TCKESTREL_RUCIO_DB_PASSWORD",
+        "TCKESTREL_RUCIO_DB_DSN",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("tckestrel.prepare.load_default_env", lambda path: None)
     lists = tmp_path / "lists"
     lists.mkdir()
     code = run_command(
@@ -359,15 +366,14 @@ def test_run_once_still_rejects_a_missing_links_file(
                 matrix=fixtures_dir / "one_link.csv",
                 filelists_dir=lists,
                 submit={"prom_path": str(tmp_path / "prom")},
-                loop={"desired_dir": str(tmp_path / "desired")},
             )
         ),
         run_once=True,
         dry_run=True,
         validate=False,
-        sleep=lambda seconds: None,
     )
     assert code == 2
+    assert not (lists / "links.csv").exists()
 
 
 def test_first_desired_snapshot_failure_exits_2(
@@ -478,6 +484,47 @@ def test_stopped_pass_removes_the_campaign(
     )
     assert backend.campaign_removes == [("camp", None, None)]
     assert backend.submitted == []
+
+
+def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatch) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    lists = tmp_path / "lists"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="from-config",
+        matrix=matrix,
+        filelists_dir=lists,
+        plan={"target_rate_gbps": 0.1},
+    )
+
+    class Catalog:
+        def __init__(self, connection: object) -> None:
+            self.connection = connection
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str):
+            from tckestrel.replicas import FileRecord
+
+            yield FileRecord(
+                lfn="/store/mc/a.root",
+                size_bytes=100_000_000_000,
+                rse=rse,
+            )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr("tckestrel.run.submit_plan", lambda *args, **kwargs: [])
+    code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
+    job = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    assert code == 0
+    assert "/store/mc/a.root" in job.read_text(encoding="utf-8")
 
 
 def _loop_yaml(

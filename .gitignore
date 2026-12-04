@@ -230,7 +230,9 @@ __marimo__/
 # Docs (keep local notes private; configuration.md is the YAML contract)
 /docs/*
 !/docs/configuration.md
-/examples/
+/examples/*
+!/examples/controller.yaml
+!/examples/cern_fnal.csv
 
 # Editor
 .cursor/

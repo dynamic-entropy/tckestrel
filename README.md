@@ -113,7 +113,7 @@ ssh vocms059.cern.ch
 cd /home/grid/rchauhan
 git clone --branch master https://github.com/dynamic-entropy/tckestrel.git
 cd tckestrel
-curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/home/grid/rchauhan/.local sh
+curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/home/grid/rchauhan/.local/bin sh
 UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
   /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 readlink -f .venv/bin/python
@@ -157,7 +157,7 @@ UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
   /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 ```
 
-Then start the run command again. `git pull` follows the branch that is checked out. It does not change `examples/controller.yaml`, the matrix, or the file lists. `secrets/tckestrel.env` is tracked with empty values, so a pull that changes that template can conflict with the values you filled in; keep your values and do not commit them. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. A YAML change is the same: stop, then start the run command again. The campaign files (`examples/controller.yaml`, `examples/cern_fnal.csv`, and `output/2026-08-29/tckestrel_premix/`) are not in git. Copy them into the checkout before the first start.
+Then start the run command again. `git pull` follows the branch that is checked out. `secrets/tckestrel.env` is tracked with empty values, so a pull that changes that template can conflict with the values you filled in; keep your values and do not commit them. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. A YAML change is the same: stop, then start the run command again. The run reads `examples/controller.yaml` and the matrix it names. It writes the file lists under `filelists_dir` from the database. Do not copy a file-list directory into the checkout.
 
 Watch the queue from a second shell. No `PATH` and no `uv`:
 

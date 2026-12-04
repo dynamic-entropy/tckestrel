@@ -71,7 +71,7 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
     assert "The service runs this checkout." in readme
     assert "git pull" in readme
     assert "uv sync --no-dev --python 3.12" in readme
-    assert "UV_INSTALL_DIR=/home/grid/rchauhan/.local" in readme
+    assert "UV_INSTALL_DIR=/home/grid/rchauhan/.local/bin" in readme
     assert (
         "UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python" in readme
     )
