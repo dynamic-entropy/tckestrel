@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -30,10 +31,17 @@ from tckestrel.rucio_db import OracleCatalog
 class ListCatalog:
     """In-memory catalog. Files are already largest-first."""
 
-    def __init__(self, rses: dict[str, str], pools: dict[str, list[FileRecord]]) -> None:
+    def __init__(
+        self,
+        rses: dict[str, str],
+        pools: dict[str, list[FileRecord]],
+        attrs: dict[str, dict[str, str]] | None = None,
+    ) -> None:
         self.rses = rses
         self.pools = pools
+        self.attrs = attrs or {}
         self.asked: list[str] = []
+        self.filters: list[str | None] = []
 
     def disk_rse(self, cms_site: str) -> str:
         try:
@@ -41,9 +49,16 @@ class ListCatalog:
         except KeyError as exc:
             raise PrepareError(f"no read-available disk RSE for {cms_site}") from exc
 
-    def iter_files(self, rse: str):
+    def rse_attributes(self, rse: str) -> dict[str, str]:
+        return dict(self.attrs.get(rse, {}))
+
+    def iter_files(self, rse: str, tier_re: str | None = None):
         self.asked.append(rse)
-        yield from self.pools.get(rse, [])
+        self.filters.append(tier_re)
+        for record in self.pools.get(rse, []):
+            if tier_re is not None and re.search(tier_re, record.lfn) is None:
+                continue
+            yield record
 
 
 def _files(rse: str, n: int, size: int) -> list[FileRecord]:
@@ -627,3 +642,152 @@ def test_log_step_is_hidden_at_warning(capsys: pytest.CaptureFixture[str]) -> No
     configure("WARNING")
     log_step("connecting to the Rucio database")
     assert capsys.readouterr().err == ""
+
+
+def test_prepare_keeps_the_winning_data_tier(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL,T1_DE_KIT\nT2_CH_CERN,0.1,0.1\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        prepare={
+            "datasets": [
+                {"src_expression": "*", "dest_expression": "*", "types": "PREMIX"},
+                {
+                    "src_expression": "T2_CH_CERN",
+                    "dest_expression": "T1_US_FNAL",
+                    "types": "AOD",
+                },
+            ]
+        },
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {
+            rse: [
+                FileRecord("/store/mc/MINIAOD/m.root", 200, rse),
+                FileRecord("/store/mc/AODSIM/s.root", 200, rse),
+                FileRecord("/store/mc/AOD/a.root", 200, rse),
+                FileRecord("/store/mc/PREMIX/p.root", 200, rse),
+            ]
+        },
+    )
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    by_dest = {cell.dest: cell for cell in result.cells}
+    assert [row.lfn for row in by_dest["T1_US_FNAL"].jobs[0].files] == [
+        "/store/mc/AOD/a.root"
+    ]
+    assert [row.lfn for row in by_dest["T1_DE_KIT"].jobs[0].files] == [
+        "/store/mc/PREMIX/p.root"
+    ]
+    assert catalog.filters == [
+        "(^|/)(AOD)(/|$)",
+        "(^|/)(PREMIX)(/|$)",
+    ]
+    text = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T1_US_FNAL" in text and ",AOD\n" in text
+    assert ",PREMIX\n" in text
+
+
+def test_an_lfn_is_given_to_one_job_when_tier_queries_overlap(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL,T1_DE_KIT\nT2_CH_CERN,0.1,0.1\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        prepare={
+            "datasets": [
+                {
+                    "src_expression": "*",
+                    "dest_expression": "*",
+                    "types": "AOD, AODSIM",
+                },
+                {
+                    "src_expression": "T2_CH_CERN",
+                    "dest_expression": "T1_US_FNAL",
+                    "types": "AOD",
+                },
+            ]
+        },
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: [FileRecord("/store/mc/AOD/only.root", 200, rse)]},
+    )
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    by_dest = {cell.dest: cell for cell in result.cells}
+    assert [row.lfn for row in by_dest["T1_US_FNAL"].jobs[0].files] == [
+        "/store/mc/AOD/only.root"
+    ]
+    assert by_dest["T1_DE_KIT"].shortfall is True
+    assert by_dest["T1_DE_KIT"].jobs[0].files == []
+
+
+def test_prepare_refuses_lists_prepared_for_a_different_tier(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/PREMIX/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    (out / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+        "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
+        "filelists/T2_CH_CERN__T1_US_FNAL,PREMIX\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        prepare={
+            "datasets": [
+                {
+                    "src_expression": "*",
+                    "dest_expression": "*",
+                    "types": "AOD",
+                }
+            ]
+        },
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: [FileRecord("/store/mc/AOD/a.root", 200, rse)]},
+    )
+    with pytest.raises(PrepareError, match="PREMIX"):
+        prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert catalog.asked == []
+
+
+def test_oracle_catalog_reads_rse_attributes() -> None:
+    conn = _Conn([("tier", "1"), ("country", "US"), (None, "skip")])
+    catalog = OracleCatalog(conn)
+    assert catalog.rse_attributes("T1_US_FNAL_Disk") == {"tier": "1", "country": "US"}
+    assert "rse_attr_map" in conn.sql[0]
+    assert conn.binds[0] == {"rse": "T1_US_FNAL_Disk"}
+
+
+def test_oracle_catalog_filters_replicas_with_the_tier_pattern() -> None:
+    conn = _Conn([])
+    catalog = OracleCatalog(conn)
+    assert list(catalog.iter_files("T2_CH_CERN", "(^|/)(AOD)(/|$)")) == []
+    assert "REGEXP_LIKE" in conn.sql[0]
+    assert conn.binds[0]["tier_re"] == "(^|/)(AOD)(/|$)"
+    assert conn.binds[0]["rse"] == "T2_CH_CERN"

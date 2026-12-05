@@ -387,7 +387,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="query Rucio and write a disjoint file list per job",
         description=(
             "Query cms_rucio_prod once and write filelists/<source>__<dest>/job_<k>.csv. "
-            "Each job is 100 Mbps and gets its own 100 GB list. "
+            "prepare.datasets selects data tiers with Rucio RSE expressions "
+            "(src_expression, dest_expression, types). "
+            "Each job gets its own 100 GB list. "
             "Credentials are read from secrets/tckestrel.env: "
             "TCKESTREL_RUCIO_DB_USER, TCKESTREL_RUCIO_DB_PASSWORD, "
             "TCKESTREL_RUCIO_DB_DSN (host:port/service_name). "

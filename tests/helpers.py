@@ -62,6 +62,7 @@ def dump_controller(
     submit: dict | None = None,
     auth: dict | None = None,
     loop: dict | None = None,
+    prepare: dict | None = None,
 ) -> Path:
     body: dict = {
         "campaign_id": campaign_id,
@@ -80,6 +81,8 @@ def dump_controller(
         body["payload"] = payload
     if auth:
         body["auth"] = auth
+    if prepare:
+        body["prepare"] = prepare
     kept_loop = _loop_body(loop)
     if kept_loop:
         body["loop"] = kept_loop

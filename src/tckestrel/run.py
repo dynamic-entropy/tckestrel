@@ -213,30 +213,45 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     if config.filelists_dir is None:
         log.warning("prepare: filelists_dir is required")
     else:
-        from tckestrel.prepare import record_complete_links, short_cells
+        from tckestrel.prepare import (
+            guard_dataset_lists,
+            load_selection,
+            record_complete_links,
+            short_cells,
+        )
 
-        try:
-            record_complete_links(
-                config.filelists_dir,
-                rows,
-                target_rate_gbps=config.plan.target_rate_gbps,
-            )
-        except PrepareError as exc:
-            log.warning("prepare: %s", exc)
-        try:
-            pending = short_cells(
-                config.filelists_dir,
-                rows,
-                target_rate_gbps=config.plan.target_rate_gbps,
-            )
-        except PrepareError as exc:
-            log.warning("prepare: %s", exc)
-            pending = []
-        if pending:
+        selection: dict | None = {}
+        if config.prepare.datasets:
             try:
-                _prepare_short(config, pending)
+                selection = load_selection(config, rows)
+                guard_dataset_lists(config.filelists_dir, selection)
             except PrepareError as exc:
                 log.warning("prepare: %s", exc)
+                selection = None
+        if selection is not None:
+            try:
+                record_complete_links(
+                    config.filelists_dir,
+                    rows,
+                    target_rate_gbps=config.plan.target_rate_gbps,
+                    datasets=selection,
+                )
+            except PrepareError as exc:
+                log.warning("prepare: %s", exc)
+            try:
+                pending = short_cells(
+                    config.filelists_dir,
+                    rows,
+                    target_rate_gbps=config.plan.target_rate_gbps,
+                )
+            except PrepareError as exc:
+                log.warning("prepare: %s", exc)
+                pending = []
+            if pending:
+                try:
+                    _prepare_short(config, pending, datasets=selection)
+                except PrepareError as exc:
+                    log.warning("prepare: %s", exc)
     return plan_for_cells(config, list(desired.cells))
 
 
@@ -264,9 +279,18 @@ def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
         _prepare_short(config, rows)
         return
     from tckestrel.campaign import load_links
-    from tckestrel.prepare import record_complete_links, short_cells
+    from tckestrel.prepare import (
+        guard_dataset_lists,
+        load_selection,
+        record_complete_links,
+        short_cells,
+    )
 
     log_step(f"checking existing lists in {config.filelists_dir}")
+    selection: dict | None = {}
+    if config.prepare.datasets:
+        selection = load_selection(config, rows)
+        guard_dataset_lists(config.filelists_dir, selection)
     try:
         links = load_links(config.filelists_dir)
     except CampaignError:
@@ -292,9 +316,10 @@ def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
             config.filelists_dir,
             unrecorded,
             target_rate_gbps=config.plan.target_rate_gbps,
+            datasets=selection,
         )
     if pending:
-        _prepare_short(config, pending)
+        _prepare_short(config, pending, datasets=selection)
 
 
 def _discard_job_lists(
@@ -320,8 +345,12 @@ def _sidecar_ready(links: dict, source: str, dest: str) -> bool:
     return link is not None and sidecar_exists(link)
 
 
-def _prepare_short(config: Config, rows: list[tuple[str, str, float]]) -> None:
-    from tckestrel.prepare import load_default_env, log_step
+def _prepare_short(
+    config: Config,
+    rows: list[tuple[str, str, float]],
+    datasets: dict | None = None,
+) -> None:
+    from tckestrel.prepare import load_default_env, log_step, selection_for
     from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
 
     assert config.filelists_dir is not None
@@ -333,11 +362,14 @@ def _prepare_short(config: Config, rows: list[tuple[str, str, float]]) -> None:
         raise PrepareError(str(exc)) from exc
     log_step("connected")
     try:
+        catalog = OracleCatalog(connection, progress=log_step)
+        chosen = datasets if datasets is not None else selection_for(config, catalog, rows)
         prepare_missing(
             config.filelists_dir,
             rows,
-            OracleCatalog(connection, progress=log_step),
+            catalog,
             target_rate_gbps=config.plan.target_rate_gbps,
+            datasets=chosen,
         )
     finally:
         connection.close()

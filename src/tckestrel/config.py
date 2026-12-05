@@ -8,6 +8,9 @@ from pathlib import Path
 
 import yaml
 
+from tckestrel.datasets import DatasetError, DatasetRule, parse_types
+from tckestrel.rse_expression import ExpressionError, parse_expression
+
 DEFAULT_XRDHOVER_VERSION = "latest"
 DEFAULT_CMSSW = "CMSSW_20_1_0_pre2"
 DEFAULT_KEEP_CLAIM_IDLE_S = 600
@@ -143,6 +146,13 @@ class LoopConfig:
 
 
 @dataclass(frozen=True)
+class PrepareConfig:
+    """Dataset rules for ``tckestrel prepare``. No rules leaves every file eligible."""
+
+    datasets: tuple[DatasetRule, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     campaign_id: str
     matrix: Path
@@ -153,6 +163,7 @@ class Config:
     payload: PayloadConfig = field(default_factory=PayloadConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     loop: LoopConfig = field(default_factory=LoopConfig)
+    prepare: PrepareConfig = field(default_factory=PrepareConfig)
     source_path: Path | None = None
 
 
@@ -381,8 +392,11 @@ TOP_LEVEL_KEYS = frozenset(
         "submit",
         "auth",
         "loop",
+        "prepare",
     }
 )
+PREPARE_KEYS = frozenset({"datasets"})
+DATASET_KEYS = frozenset({"src_expression", "dest_expression", "types"})
 PLAN_KEYS = frozenset(
     {
         "target_rate_gbps",
@@ -490,6 +504,44 @@ def _reject_moved_keys(section: dict, moved: dict[str, str], section_name: str) 
     for old, new in moved.items():
         if old in section:
             raise ConfigError(f"{section_name}.{old} moved to {new}")
+
+
+def _load_prepare(raw: dict) -> PrepareConfig:
+    section = _section(raw, "prepare")
+    _reject_unknown_keys(section, PREPARE_KEYS, "prepare")
+    rows = section.get("datasets", [])
+    if rows in (None, ""):
+        rows = []
+    if not isinstance(rows, list):
+        raise ConfigError("prepare.datasets must be a list")
+    rules: list[DatasetRule] = []
+    for index, row in enumerate(rows):
+        path = f"prepare.datasets[{index}]"
+        if not isinstance(row, dict):
+            raise ConfigError(f"{path} must be a mapping")
+        _reject_unknown_keys(row, DATASET_KEYS, path)
+        src = _optional_text(row.get("src_expression"))
+        dest = _optional_text(row.get("dest_expression"))
+        if not src:
+            raise ConfigError(f"{path} missing src_expression")
+        if not dest:
+            raise ConfigError(f"{path} missing dest_expression")
+        if "types" not in row or row["types"] in (None, ""):
+            raise ConfigError(f"{path} missing types")
+        try:
+            parse_expression(src)
+        except ExpressionError as exc:
+            raise ConfigError(f"{path} src_expression: {exc}") from exc
+        try:
+            parse_expression(dest)
+        except ExpressionError as exc:
+            raise ConfigError(f"{path} dest_expression: {exc}") from exc
+        try:
+            types = parse_types(row["types"])
+        except DatasetError as exc:
+            raise ConfigError(f"{path} types: {exc}") from exc
+        rules.append(DatasetRule(src, dest, types))
+    return PrepareConfig(datasets=tuple(rules))
 
 
 def _load_auth(raw: dict) -> AuthConfig:
@@ -643,6 +695,7 @@ def load_config(path: str | Path) -> Config:
             requirements=_load_requirements(raw, submit),
         ),
         auth=auth,
+        prepare=_load_prepare(raw),
         loop=LoopConfig(
             submits_per_minute=_require_int(
                 "loop.submits_per_minute",

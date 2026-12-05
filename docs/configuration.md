@@ -58,6 +58,18 @@ loop:
 
 Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel prepare` reads those sources from the Rucio database and writes one LFN list per job. Resolve stamps those LFNs with pinned `root://` PFNs. Render and run hand each job its own list.
 
+## `prepare`
+
+`prepare.datasets` is an optional list of rules. Each rule has `src_expression`, `dest_expression`, and `types`. The expressions are Rucio RSE expressions evaluated against the matrix sites. Each site stands for the disk RSE `prepare` would read, plus that RSE’s `rse_attr_map` rows.
+
+`*` is every matrix site on that side. A bare token matches the CMS site, the disk RSE name, the `pnn` attribute, or a boolean RSE attribute whose value is true. `key=value`, `key>value`, and `key<value` use the attribute as stored. `|` is union, `&` is intersection, and `\` is complement. Operators run left to right. Parentheses group. Site names, RSE names, and `pnn` match ignoring case. Attribute values are case-sensitive. A rule side that matches no matrix site is an error.
+
+`types` is a comma-separated list of data tiers, or a YAML list. A tier matches one whole LFN path segment, so `AOD` leaves `AODSIM` and `MINIAOD` out.
+
+For each matrix pair, every rule whose source and dest sets contain that pair is a candidate. The winner is the candidate whose set sits inside every other candidate. Two candidates where neither set contains the other are an error, and the message names the pair and both expressions. A pair that no rule covers keeps every available file. With no `prepare.datasets` key, every pair does that.
+
+Pairs that share a source and the same resolved tier list share one replica query. `links.csv` records the tiers in `datasets`. A later prepare that resolves a pair to a different list stops while `filelists/<source>__<dest>/` still has job lists. Remove that directory and prepare again.
+
 ## `plan`
 
 Used by `tckestrel plan` and by `tckestrel run`, which walks the plan. The matrix cell rate `R` (Gbps) is the link size. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.

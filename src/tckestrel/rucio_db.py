@@ -50,6 +50,7 @@ WHERE r.rse = :rse
 
 # Available files on one RSE. No dataset join and no sort: the caller stops
 # pulling once the byte budget is filled, which closes this cursor.
+# tier_re, when set, keeps LFNs whose path has that data-tier segment.
 REPLICAS_SQL = f"""
 SELECT rep.name, rep.bytes
 FROM {SCHEMA}.replicas rep
@@ -57,6 +58,13 @@ WHERE rep.rse_id = (SELECT id FROM {SCHEMA}.rses WHERE rse = :rse)
   AND rep.state = 'A'
   AND rep.scope = 'cms'
   AND rep.bytes > 0
+"""
+
+RSE_ATTR_SQL = f"""
+SELECT a.key, a.value
+FROM {SCHEMA}.rse_attr_map a
+JOIN {SCHEMA}.rses r ON r.id = a.rse_id
+WHERE r.rse = :rse
 """
 
 
@@ -145,7 +153,24 @@ class OracleCatalog:
             "extended_attributes": parsed,
         }
 
-    def iter_files(self, rse: str) -> Iterator[FileRecord]:
+    def rse_attributes(self, rse: str) -> dict[str, str]:
+        """``rse_attr_map`` rows for ``rse``. Keys are stored as written."""
+        self._note(f"looking up RSE attributes for {rse}")
+        cursor = self.connection.cursor()  # type: ignore[attr-defined]
+        try:
+            cursor.execute(RSE_ATTR_SQL, {"rse": rse})
+            found: dict[str, str] = {}
+            for key, value in cursor.fetchall():
+                if key is None:
+                    continue
+                found[str(key)] = "" if value is None else str(value)
+            return found
+        finally:
+            close = getattr(cursor, "close", None)
+            if close is not None:
+                close()
+
+    def iter_files(self, rse: str, tier_re: str | None = None) -> Iterator[FileRecord]:
         self._note(f"sending the replica query for {rse}")
         cursor = self.connection.cursor()  # type: ignore[attr-defined]
         arraysize = getattr(cursor, "arraysize", None)
@@ -155,8 +180,13 @@ class OracleCatalog:
         seen: set[str] = set()
         chosen = 0
         total = 0
+        sql = REPLICAS_SQL
+        binds: dict[str, str] = {"rse": rse}
+        if tier_re:
+            sql = REPLICAS_SQL + "\n  AND REGEXP_LIKE(rep.name, :tier_re)"
+            binds["tier_re"] = tier_re
         try:
-            cursor.execute(REPLICAS_SQL, {"rse": rse})
+            cursor.execute(sql, binds)
             self._note(f"replica query for {rse} is running")
             while True:
                 rows = cursor.fetchmany(batch)

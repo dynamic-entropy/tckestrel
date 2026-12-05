@@ -18,12 +18,16 @@ from pathlib import Path
 from tckestrel.config import (
     DEFAULT_TARGET_RATE_GBPS,
     SLICE_BYTES,
+    Config,
     ConfigError,
     load_config,
 )
-from tckestrel.matrix import MatrixError, load_cells
+from tckestrel.datasets import DatasetError, resolve_datasets, tier_regexp
+from tckestrel.matrix import Cell, MatrixError, load_cells
 from tckestrel.plan import PlanError, jobs_for_rate
 from tckestrel.replicas import FileRecord, ReplicaError
+from tckestrel.rse_expression import RSESite
+from tckestrel.rucio_db import RucioDbError
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +61,7 @@ class AssignedCell:
     rse: str
     jobs: list[JobList]
     shortfall: bool
+    datasets: tuple[str, ...] = ()
 
     @property
     def n_jobs(self) -> int:
@@ -176,12 +181,138 @@ def load_default_env(config_path: Path) -> None:
         load_env_file(found)
 
 
+def load_selection(
+    config: Config, rows: list[tuple[str, str, float]]
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Resolve ``prepare.datasets`` against the Rucio database.
+
+    An empty dict means the campaign has no dataset rules.
+    """
+    if not config.prepare.datasets:
+        return {}
+    load_default_env(config.source_path or Path(config.matrix))
+    from tckestrel.rucio_db import OracleCatalog, connect_rucio
+
+    log_step("connecting to the Rucio database for dataset rules")
+    try:
+        connection = connect_rucio()
+    except RucioDbError as exc:
+        raise PrepareError(str(exc)) from exc
+    try:
+        catalog = OracleCatalog(connection, progress=log_step)
+        return selection_for(config, catalog, rows)
+    finally:
+        connection.close()
+
+
+def selection_for(
+    config: Config,
+    catalog: object,
+    cells: list[Cell] | list[tuple[str, str, float]],
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Tiers for each pair. Empty when the campaign has no dataset rules."""
+    if not config.prepare.datasets:
+        return {}
+    pairs: list[tuple[str, str]] = []
+    sources: list[str] = []
+    dests: list[str] = []
+    for cell in cells:
+        if isinstance(cell, Cell):
+            source, dest = cell.source, cell.dest
+        else:
+            source, dest = cell[0], cell[1]
+        pairs.append((source, dest))
+        if source not in sources:
+            sources.append(source)
+        if dest not in dests:
+            dests.append(dest)
+    try:
+        return resolve_datasets(
+            config.prepare.datasets,
+            pairs,
+            _load_sites(catalog, sources),
+            _load_sites(catalog, dests),
+        )
+    except DatasetError as exc:
+        raise PrepareError(str(exc)) from exc
+
+
+def guard_dataset_lists(
+    filelists_dir: Path, selection: dict[tuple[str, str], tuple[str, ...]]
+) -> None:
+    """Stop when lists on disk were prepared for a different tier list."""
+    if not selection:
+        return
+    for (source, dest), types in selection.items():
+        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        if not _job_paths(directory):
+            continue
+        recorded = _recorded_datasets(filelists_dir, source, dest)
+        previous = "" if recorded is None else recorded
+        current = ",".join(types)
+        if previous == current:
+            continue
+        raise PrepareError(
+            f"{source},{dest} lists on disk were prepared as {_datasets_label(previous)}. "
+            f"The rules now select {_datasets_label(current)}. "
+            f"Remove filelists/{source}__{dest} and prepare again."
+        )
+
+
+def _load_sites(catalog: object, names: list[str]) -> list[RSESite]:
+    sites: list[RSESite] = []
+    for name in names:
+        rse = ""
+        attributes: dict[str, str] = {}
+        try:
+            rse = catalog.disk_rse(name)  # type: ignore[attr-defined]
+        except (ReplicaError, PrepareError, RucioDbError):
+            rse = ""
+        else:
+            getter = getattr(catalog, "rse_attributes", None)
+            if getter is not None and rse:
+                attributes = {str(key): str(value) for key, value in getter(rse).items()}
+        sites.append(RSESite(name=name, rse=rse, attributes=attributes))
+    return sites
+
+
+def _datasets_arg(
+    datasets: dict[tuple[str, str], tuple[str, ...]] | None,
+    source: str,
+    dest: str,
+) -> str | None:
+    """``None`` keeps the datasets column already on disk."""
+    if not datasets:
+        return None
+    return ",".join(datasets.get((source, dest), ()))
+
+
+def _datasets_label(text: str) -> str:
+    return text or "every available file"
+
+
+def _recorded_datasets(filelists_dir: Path, source: str, dest: str) -> str | None:
+    path = filelists_dir / "links.csv"
+    if not path.is_file():
+        return None
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for row in reader:
+            if (row.get("source") or "").strip() != source:
+                continue
+            if (row.get("dest") or "").strip() != dest:
+                continue
+            return (row.get("datasets") or "").strip()
+    return None
+
+
 def assign_cells(
     cells: list[tuple[str, str, float]],
     catalog: object,
     *,
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
+    datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
 ) -> list[AssignedCell]:
     """Give every job on a source a disjoint list of at least ``bytes_per_job``.
 
@@ -203,6 +334,7 @@ def assign_cells(
             rses,
             bytes_per_job,
             target_rate_gbps,
+            datasets or {},
         )
     finally:
         for stream in streams.values():
@@ -213,7 +345,9 @@ def assign_cells(
 
 
 def _take_job(
-    stream: Iterator[FileRecord], bytes_per_job: int
+    stream: Iterator[FileRecord],
+    bytes_per_job: int,
+    used: set[str],
 ) -> tuple[list[FileRecord], bool]:
     chosen: list[FileRecord] = []
     total = 0
@@ -222,6 +356,9 @@ def _take_job(
             record = next(stream)
         except StopIteration:
             return chosen, True
+        if record.lfn in used:
+            continue
+        used.add(record.lfn)
         chosen.append(record)
         total += record.size_bytes
     return chosen, False
@@ -234,37 +371,42 @@ def _fill_cells(
     rses: dict[str, str],
     bytes_per_job: int,
     target_rate_gbps: float,
+    datasets: dict[tuple[str, str], tuple[str, ...]],
 ) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
+    used: set[str] = set()
     for source, dest, rate in cells:
+        tiers = datasets.get((source, dest), ())
         n_jobs = None if target_rate_gbps == 0 else job_count(rate, target_rate_gbps)
-        if source not in rses:
-            rses[source] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+        key = _stream_key(source, tiers)
+        if key not in rses:
+            rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+            kind = ",".join(tiers) if tiers else "every available file"
             if n_jobs is None:
                 log_step(
-                    f"{source} -> {dest}: 100 GB lists from {rses[source]} "
+                    f"{source} -> {dest}: 100 GB lists of {kind} from {rses[key]} "
                     "until one cannot be filled"
                 )
             else:
                 log_step(
-                    f"{source} -> {dest}: {n_jobs} job(s), "
-                    f"{n_jobs * bytes_per_job} bytes from {rses[source]}"
+                    f"{source} -> {dest}: {n_jobs} job(s) of {kind}, "
+                    f"{n_jobs * bytes_per_job} bytes from {rses[key]}"
                 )
-            streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
-        rse = rses[source]
-        stream = streams[source]
+            streams[key] = _open_stream(catalog, rses[key], tiers)
+        rse = rses[key]
+        stream = streams[key]
         jobs: list[JobList] = []
         shortfall = False
         if n_jobs is None:
             while True:
-                chosen, ended = _take_job(stream, bytes_per_job)
+                chosen, ended = _take_job(stream, bytes_per_job, used)
                 if ended:
                     shortfall = not jobs
                     break
                 jobs.append(JobList(chosen))
         else:
             for _ in range(n_jobs):
-                chosen, ended = _take_job(stream, bytes_per_job)
+                chosen, ended = _take_job(stream, bytes_per_job, used)
                 if ended:
                     shortfall = True
                 jobs.append(JobList(chosen))
@@ -278,9 +420,23 @@ def _fill_cells(
                 rse=rse,
                 jobs=jobs,
                 shortfall=shortfall,
+                datasets=tiers,
             )
         )
     return assigned
+
+
+def _stream_key(source: str, tiers: tuple[str, ...]) -> str:
+    return source + "\0" + ",".join(tiers)
+
+
+def _open_stream(
+    catalog: object, rse: str, tiers: tuple[str, ...]
+) -> Iterator[FileRecord]:
+    regexp = tier_regexp(tiers)
+    if regexp is None:
+        return catalog.iter_files(rse)  # type: ignore[attr-defined]
+    return catalog.iter_files(rse, regexp)  # type: ignore[attr-defined]
 
 
 def _cell_dir(source: str, dest: str) -> str:
@@ -328,6 +484,7 @@ def write_prepare(
                 "shortfall",
                 "n_files",
                 "file_list",
+                "datasets",
             )
         )
         for cell in cells:
@@ -344,6 +501,7 @@ def write_prepare(
                     "true" if cell.shortfall else "false",
                     sum(len(job.files) for job in cell.jobs),
                     _cell_dir(cell.source, cell.dest),
+                    ",".join(cell.datasets),
                 )
             )
 
@@ -363,6 +521,7 @@ def write_prepare(
                 "shortfall": cell.shortfall,
                 "n_files": sum(len(job.files) for job in cell.jobs),
                 "file_list": _cell_dir(cell.source, cell.dest),
+                "datasets": ",".join(cell.datasets),
             }
             for cell in cells
         ],
@@ -415,13 +574,16 @@ def prepare_campaign(
     try:
         log_step(f"selecting files, {bytes_per_job} bytes per job")
         try:
+            selection = selection_for(config, catalog, matrix)
+            guard_dataset_lists(config.filelists_dir, selection)
             assigned = assign_cells(
                 [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
                 catalog,
                 bytes_per_job=bytes_per_job,
                 target_rate_gbps=config.plan.target_rate_gbps,
+                datasets=selection,
             )
-        except (ReplicaError, RucioDbError) as exc:
+        except (ReplicaError, RucioDbError, DatasetError) as exc:
             raise PrepareError(str(exc)) from exc
     finally:
         if own_connection:
@@ -474,6 +636,7 @@ def prepare_missing(
     *,
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
+    datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
 ) -> None:
     """Write lists a cell is still short of. Existing ``job_N.csv`` files stay.
 
@@ -485,6 +648,9 @@ def prepare_missing(
         raise PrepareError("bytes_per_job must be >= 1")
     if target_rate_gbps < 0:
         raise PrepareError("plan.target_rate_gbps must be >= 0")
+    chosen = datasets or {}
+    if chosen:
+        guard_dataset_lists(filelists_dir, chosen)
     used = _used_lfns(filelists_dir)
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
@@ -503,7 +669,9 @@ def prepare_missing(
                     used,
                     bytes_per_job,
                     target_rate_gbps,
-                )
+                chosen.get((source, dest), ()),
+                _datasets_arg(datasets, source, dest),
+            )
             except PrepareError as exc:
                 failures.append(str(exc))
     finally:
@@ -519,6 +687,7 @@ def record_complete_links(
     *,
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
+    datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
 ) -> None:
     """Write ``links.csv`` rows for cells whose lists are already complete."""
     failures: list[str] = []
@@ -531,6 +700,7 @@ def record_complete_links(
                 rate,
                 bytes_per_job,
                 target_rate_gbps,
+                _datasets_arg(datasets, source, dest),
             )
         except PrepareError as exc:
             failures.append(str(exc))
@@ -549,6 +719,8 @@ def _prepare_one(
     used: set[str],
     bytes_per_job: int,
     target_rate_gbps: float,
+    tiers: tuple[str, ...],
+    datasets_text: str | None,
 ) -> None:
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
     if _record_complete(
@@ -558,20 +730,22 @@ def _prepare_one(
         rate,
         bytes_per_job,
         target_rate_gbps,
+        datasets_text,
     ):
         return
     if target_rate_gbps == 0:
         wanted = None
     else:
         wanted = job_count(rate, target_rate_gbps)
-    if source not in rses:
-        rses[source] = catalog.disk_rse(source)  # type: ignore[attr-defined]
-        streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
+    key = _stream_key(source, tiers)
+    if key not in rses:
+        rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+        streams[key] = _open_stream(catalog, rses[key], tiers)
     fresh: list[list[FileRecord]] = []
     try:
         if wanted is None:
             while True:
-                chosen, ended = _take_unused(streams[source], bytes_per_job, used)
+                chosen, ended = _take_unused(streams[key], bytes_per_job, used)
                 if ended:
                     break
                 fresh.append(chosen)
@@ -581,7 +755,7 @@ def _prepare_one(
             existing = _complete_lists(directory, bytes_per_job)
             need = wanted - existing
             for _ in range(need):
-                chosen, ended = _take_unused(streams[source], bytes_per_job, used)
+                chosen, ended = _take_unused(streams[key], bytes_per_job, used)
                 if ended:
                     raise PrepareError(
                         f"{source},{dest} needs {need} more job lists and the catalog ran out"
@@ -589,7 +763,7 @@ def _prepare_one(
                 fresh.append(chosen)
     except PrepareError:
         _release(fresh, used)
-        _reopen_stream(catalog, streams, rses, source)
+        _reopen_stream(catalog, streams, rses, key, tiers)
         raise
     selected = sum(record.size_bytes for files in fresh for record in files)
     log_step(
@@ -606,11 +780,12 @@ def _prepare_one(
             source,
             dest,
             rate,
-            rses[source],
+            rses[key],
             bytes_per_job,
             n_jobs=len(fresh),
             n_files=n_files,
             selected_bytes=selected,
+            datasets=datasets_text,
         )
     else:
         _upsert_link(
@@ -618,8 +793,9 @@ def _prepare_one(
             source,
             dest,
             rate,
-            rses[source],
+            rses[key],
             bytes_per_job,
+            datasets=datasets_text,
         )
     log_step(f"wrote {len(fresh)} job lists for {source} -> {dest}")
 
@@ -631,6 +807,7 @@ def _record_complete(
     rate: float,
     bytes_per_job: int,
     target_rate_gbps: float,
+    datasets_text: str | None = None,
 ) -> bool:
     """Record a cell whose lists are already complete. Return whether it was."""
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
@@ -652,6 +829,7 @@ def _record_complete(
         rate,
         _rse_on_disk(directory),
         bytes_per_job,
+        datasets=datasets_text,
     )
     return True
 
@@ -676,12 +854,13 @@ def _reopen_stream(
     catalog: object,
     streams: dict[str, Iterator[FileRecord]],
     rses: dict[str, str],
-    source: str,
+    key: str,
+    tiers: tuple[str, ...],
 ) -> None:
-    if source not in streams:
+    if key not in streams:
         return
-    _close_stream(streams[source])
-    streams[source] = catalog.iter_files(rses[source])  # type: ignore[attr-defined]
+    _close_stream(streams[key])
+    streams[key] = _open_stream(catalog, rses[key], tiers)
 
 
 def _close_stream(stream: Iterator[FileRecord]) -> None:
@@ -791,6 +970,7 @@ def _upsert_link(
     n_jobs: int | None = None,
     n_files: int | None = None,
     selected_bytes: int | None = None,
+    datasets: str | None = None,
 ) -> None:
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
     if n_jobs is None or n_files is None or selected_bytes is None:
@@ -818,6 +998,7 @@ def _upsert_link(
         "shortfall": "false",
         "n_files": str(n_files),
         "file_list": f"filelists/{source}__{dest}",
+        "datasets": "",
     }
     links_path = filelists_dir / "links.csv"
     fields = (
@@ -832,15 +1013,19 @@ def _upsert_link(
         "shortfall",
         "n_files",
         "file_list",
+        "datasets",
     )
     rows: list[dict[str, str]] = []
+    kept = ""
     if links_path.is_file():
         with links_path.open(encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             for existing in reader:
                 if existing.get("source") == source and existing.get("dest") == dest:
+                    kept = (existing.get("datasets") or "").strip()
                     continue
                 rows.append({key: existing.get(key, "") or "" for key in fields})
+    row["datasets"] = kept if datasets is None else datasets
     rows.append(row)
     temporary = links_path.with_suffix(".csv.tmp")
     with temporary.open("w", encoding="utf-8", newline="") as handle:
