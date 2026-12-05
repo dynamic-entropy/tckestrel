@@ -68,7 +68,9 @@ Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` a
 
 For each matrix pair, every rule whose source and dest sets contain that pair is a candidate. The winner is the candidate whose set sits inside every other candidate. Two candidates where neither set contains the other are an error, and the message names the pair and both expressions. A pair that no rule covers keeps every available file. With no `prepare.datasets` key, every pair does that.
 
-Pairs that share a source and the same resolved tier list share one replica query. `links.csv` records the tiers in `datasets`. A later prepare that resolves a pair to a different list stops while `filelists/<source>__<dest>/` still has job lists. Remove that directory and prepare again. The running loop logs the warning, keeps preparing the other pairs, and submits nothing for the mismatched pair.
+Pairs that share a source and the same resolved data-tier list share one replica query. `links.csv` records the tiers in `datasets`. A data tier is the `types` value (`PREMIX`, `AOD`), one LFN path segment. It is not the CMS site attribute `tier=2` inside an RSE expression.
+
+A running pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again. A job already in the queue keeps the list it was submitted with. The new `job_N.csv` is what the next submit of that index reads. `tckestrel prepare` without `--reuse-cache` deletes the lists and writes them again. `--reuse-cache` still stops while `filelists/<source>__<dest>/` has job lists prepared for a different data-tier list.
 
 ## `plan`
 
@@ -213,7 +215,7 @@ Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum o
 
 `tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
 
-`loop.desired_dir` is the snapshot directory. Each pass follows `latest` to `matrix.csv` and `control.yaml`. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `running` refills a free index and prepares lists the adopted matrix is still short of. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2. Without `desired_dir`, the pass keeps the plan loaded at startup.
+`loop.desired_dir` is the snapshot directory. Each pass follows `latest` to `matrix.csv` and `controller.yaml`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`. Paths other than `matrix` resolve against the process controller's directory. A snapshot whose `campaign_id`, `filelists_dir`, `submit.condor_pool`, `submit.condor_schedd`, or `loop.desired_dir` differs from the process controller is rejected. `running` refills a free index, prepares lists the adopted matrix is still short of, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2. Without `desired_dir`, each pass reads the job lists again and submits that plan. The process file is not re-read.
 
 Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after `min_job_lifetime_s`. A completed index is free on the next tick.
 
@@ -222,6 +224,6 @@ Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Compl
 | `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay piles up Idle jobs if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |
-| `desired_dir` | no | unset | Snapshot directory. `latest` points at `matrix.csv` and `control.yaml`. |
+| `desired_dir` | no | unset | Snapshot directory. `latest` points at `matrix.csv` and `controller.yaml`. |
 
 These keys are rejected. The error says the key is deduced and names the replacement: `recycle_lfn_after_s` and `rate_deadband_frac` (refill stays inside `X`); `max_idle_jobs_per_cell` (`X - idle`); `max_idle_jobs_per_dest` and `max_jobs_per_dest` (the sum of `X` at that dest); `max_jobs_global` (the sum of `X` in the campaign).

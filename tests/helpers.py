@@ -90,6 +90,24 @@ def dump_controller(
     return path
 
 
+def snapshot_controller(
+    bootstrap: Path,
+    *,
+    state: str,
+    reason: str,
+    matrix: str = "matrix.csv",
+    plan: dict | None = None,
+) -> str:
+    """Controller text for a snapshot. Identity keys stay equal to ``bootstrap``."""
+    raw = yaml.safe_load(bootstrap.read_text(encoding="utf-8"))
+    raw["matrix"] = matrix
+    raw["state"] = state
+    raw["reason"] = reason
+    if plan is not None:
+        raw["plan"] = plan
+    return yaml.safe_dump(raw)
+
+
 def write_link_campaign(
     tmp_path: Path,
     *,

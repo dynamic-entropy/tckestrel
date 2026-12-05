@@ -957,7 +957,7 @@ def test_guard_dataset_lists_raises_all_mismatches_with_pairs(
     assert "T2_CH_CERN,T1_US_FNAL" not in text
 
 
-def test_running_cells_clears_slices_for_dataset_mismatches(
+def test_running_cells_reprepares_dataset_mismatches(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1000,6 +1000,27 @@ def test_running_cells_clears_slices_for_dataset_mismatches(
             ("T2_CH_CERN", "T1_FR_CCIN2P3"): ("AOD",),
         },
     )
+    prepared: list[tuple[str, str]] = []
+
+    def fake_prepare(config, rows, datasets=None):
+        prepared.extend((source, dest) for source, dest, _rate in rows)
+        for source, dest, _rate in rows:
+            directory = config.filelists_dir / "filelists" / f"{source}__{dest}"
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "job_0.csv").write_text(
+                "lfn,bytes,rse\n/store/mc/AOD/new.root,100000000000,T2_CH_CERN_Disk\n",
+                encoding="utf-8",
+            )
+        links = config.filelists_dir / "links.csv"
+        text = links.read_text(encoding="utf-8")
+        for source, dest, _rate in rows:
+            text = text.replace(
+                f"filelists/{source}__{dest},PREMIX",
+                f"filelists/{source}__{dest},AOD",
+            )
+        links.write_text(text, encoding="utf-8")
+
+    monkeypatch.setattr("tckestrel.run._prepare_short", fake_prepare)
     config = load_config(
         str(
             dump_controller(
@@ -1034,11 +1055,18 @@ def test_running_cells_clears_slices_for_dataset_mismatches(
     )
     by_dest = {cell.dest: cell for cell in planned}
     assert by_dest["T1_US_FNAL"].file_slices == ((0,),)
-    assert by_dest["T1_US_FNAL"].lists_known is True
-    assert by_dest["T1_DE_KIT"].file_slices == ()
-    assert by_dest["T1_DE_KIT"].lists_known is True
-    assert by_dest["T1_FR_CCIN2P3"].file_slices == ()
-    assert by_dest["T1_FR_CCIN2P3"].lists_known is True
+    assert "/store/mc/keep.root" in (
+        out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert prepared == [
+        ("T2_CH_CERN", "T1_DE_KIT"),
+        ("T2_CH_CERN", "T1_FR_CCIN2P3"),
+    ]
+    assert by_dest["T1_DE_KIT"].file_slices == ((0,),)
+    assert "/store/mc/AOD/new.root" in (
+        out / "filelists" / "T2_CH_CERN__T1_DE_KIT" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert by_dest["T1_FR_CCIN2P3"].file_slices == ((0,),)
 
 
 def test_running_cells_plans_when_filelists_dir_is_unset(tmp_path: Path) -> None:
@@ -1120,7 +1148,7 @@ def test_active_pair_keeps_the_specific_rule_from_the_full_matrix(tmp_path: Path
         selection_for(config, catalog, active)
 
 
-def test_running_cells_resolves_rules_against_the_campaign_matrix(
+def test_running_cells_resolves_rules_against_the_adopted_matrix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1140,7 +1168,7 @@ def test_running_cells_resolves_rules_against_the_campaign_matrix(
     cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
     cell.mkdir(parents=True)
     (cell / "job_0.csv").write_text(
-        "lfn,bytes,rse\n/store/mc/keep.root,100,T2_CH_CERN_Disk\n",
+        "lfn,bytes,rse\n/store/mc/keep.root,100000000000,T2_CH_CERN_Disk\n",
         encoding="utf-8",
     )
     (out / "links.csv").write_text(
@@ -1188,7 +1216,7 @@ def test_running_cells_resolves_rules_against_the_campaign_matrix(
     assert planned[0].file_slices == ((0,),)
 
 
-def test_running_cells_keeps_cached_lists_when_the_rule_check_fails(
+def test_running_cells_does_not_submit_when_the_rule_check_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1241,7 +1269,8 @@ def test_running_cells_keeps_cached_lists_when_the_rule_check_fails(
             cells=(Cell("T2_CH_CERN", "T1_US_FNAL", 0.1),),
         ),
     )
-    assert planned[0].file_slices == ((0,),)
+    assert len(planned) == 1
+    assert planned[0].file_slices == ()
     assert planned[0].lists_known is True
     assert (cell / "job_0.csv").is_file()
 

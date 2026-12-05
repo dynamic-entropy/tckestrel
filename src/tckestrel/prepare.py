@@ -199,8 +199,8 @@ def load_selection(
     """Resolve ``prepare.datasets`` against the Rucio database.
 
     An empty dict means the campaign has no dataset rules. ``universe`` is
-    the campaign matrix the expressions are matched against. ``rows`` are
-    the pairs this call returns.
+    the matrix the expressions are matched against. The running loop passes
+    the adopted snapshot. ``rows`` are the pairs this call returns.
     """
     if not config.prepare.datasets:
         return {}
@@ -266,8 +266,8 @@ def selection_for(
     """Tiers for each pair. Empty when the campaign has no dataset rules.
 
     Expressions match ``universe`` when it is set, and the returned map
-    covers ``cells``. The running loop passes the campaign matrix as the
-    universe and the active snapshot as ``cells``.
+    covers ``cells``. The running loop passes the adopted matrix as the
+    universe and the cells it is about to submit as ``cells``.
     """
     if not config.prepare.datasets:
         return {}
@@ -326,6 +326,34 @@ def guard_dataset_lists(
         )
     if mismatched:
         raise PrepareError(" ".join(details), pairs=tuple(mismatched))
+
+
+def dataset_column_matches(
+    filelists_dir: Path, source: str, dest: str, types: tuple[str, ...]
+) -> bool:
+    """Whether ``links.csv`` names these data tiers.
+
+    A missing row is not a conflict. A column that names a different list is.
+    """
+    recorded = _recorded_datasets(filelists_dir, source, dest)
+    if recorded is None:
+        return True
+    return recorded == ",".join(types)
+
+
+def drop_job_lists(
+    filelists_dir: Path, pairs: tuple[tuple[str, str], ...] | list[tuple[str, str]]
+) -> None:
+    """Unlink ``job_N.csv`` for pairs whose data tiers no longer match.
+
+    ``links.csv`` stays. The next prepare writes the new lists and the column.
+    """
+    for source, dest in pairs:
+        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        if not directory.is_dir():
+            continue
+        for path in list(directory.glob("job_*.csv")) + list(directory.glob("*.csv.tmp")):
+            path.unlink()
 
 
 def _load_sites(catalog: object, names: list[str]) -> list[RSESite]:

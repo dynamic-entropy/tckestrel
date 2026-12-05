@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -164,6 +165,8 @@ class Config:
     auth: AuthConfig = field(default_factory=AuthConfig)
     loop: LoopConfig = field(default_factory=LoopConfig)
     prepare: PrepareConfig = field(default_factory=PrepareConfig)
+    state: str = ""
+    reason: str = ""
     source_path: Path | None = None
 
 
@@ -230,6 +233,8 @@ def _require_non_negative_float(name: str, value: object) -> float:
         number = float(value)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{name} must be a number") from exc
+    if not math.isfinite(number):
+        raise ConfigError(f"{name} must be a finite number")
     if number < 0:
         raise ConfigError(f"{name} must be >= 0")
     return number
@@ -381,12 +386,15 @@ MOVED_SUBMIT_KEYS = {
     "arch": "submit.requirements.arch",
 }
 
+_CAMPAIGN_STATES = frozenset({"running", "paused", "stopped"})
 TOP_LEVEL_KEYS = frozenset(
     {
         "campaign_id",
         "matrix",
         "filelists_dir",
         "site_map",
+        "state",
+        "reason",
         "plan",
         "payload",
         "submit",
@@ -601,7 +609,7 @@ def _optional_xrd_loglevel(raw: object) -> str | None:
     return text
 
 
-def load_config(path: str | Path) -> Config:
+def load_config(path: str | Path, *, path_base: Path | None = None) -> Config:
     config_path = Path(path).resolve()
     if not config_path.is_file():
         raise ConfigError(f"config not found: {config_path}")
@@ -631,7 +639,8 @@ def load_config(path: str | Path) -> Config:
     _reject_moved_keys(submit, MOVED_SUBMIT_KEYS, "submit")
     _reject_unknown_keys(submit, SUBMIT_KEYS, "submit")
     _reject_unknown_keys(loop, LOOP_KEYS, "loop")
-    config_dir = config_path.parent
+    config_dir = config_path.parent if path_base is None else Path(path_base).resolve()
+    state, reason = _campaign_control(raw)
     prom_path = str(_opt(submit, "prom_path", "") or "")
     if not prom_path:
         raise ConfigError("submit.prom_path is required")
@@ -714,5 +723,20 @@ def load_config(path: str | Path) -> Config:
             ),
             desired_dir=_optional_path(loop, "desired_dir", config_dir),
         ),
+        state=state,
+        reason=reason,
         source_path=config_path,
     )
+
+
+def _campaign_control(raw: dict) -> tuple[str, str]:
+    """``state`` and ``reason`` are optional on the process file and required on a snapshot."""
+    state = raw.get("state", "")
+    reason = raw.get("reason", "")
+    if state in (None, "") and reason in (None, ""):
+        return "", ""
+    if not isinstance(state, str) or state not in _CAMPAIGN_STATES:
+        raise ConfigError("state must be running, paused, or stopped")
+    if not isinstance(reason, str) or not str(reason).strip():
+        raise ConfigError("reason is empty")
+    return state, str(reason).strip()
