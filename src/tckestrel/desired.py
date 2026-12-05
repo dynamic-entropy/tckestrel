@@ -384,8 +384,26 @@ def _require_control(raw: dict) -> tuple[str, str]:
 def _matrix_key_is_sibling(text: str) -> str:
     """Point each top-level ``matrix`` value at this snapshot's ``matrix.csv``.
 
-    The replacement uses the value's source span, so quoted keys and block
-    values are covered. Comments outside that span stay as they were.
+    The span is the value as written. An alias is the ``*name`` token, so the
+    anchored text stays for any other key that uses it. Comments outside the
+    value stay as they were.
+    """
+    _require_scalar_matrix(text)
+    spans = _matrix_value_spans(text)
+    if not spans:
+        raise DesiredError("matrix must name matrix.csv in the snapshot")
+    rewritten = text
+    for start, end in sorted(spans, reverse=True):
+        chunk = rewritten[start:end]
+        rewritten = rewritten[:start] + _matrix_replacement(chunk) + rewritten[end:]
+    return rewritten
+
+
+def _require_scalar_matrix(text: str) -> None:
+    """Reject a top-level ``matrix`` whose resolved value is not a scalar.
+
+    An alias resolves to the anchored node, so this sees the value and not
+    the ``*name`` token.
     """
     try:
         loader = yaml.SafeLoader(text)
@@ -397,25 +415,87 @@ def _matrix_key_is_sibling(text: str) -> str:
         raise DesiredError(f"controller.yaml: {exc}") from exc
     if not isinstance(node, yaml.MappingNode):
         raise DesiredError("controller.yaml must be a mapping")
-    spans = [
-        (key, value)
+    values = [
+        value
         for key, value in node.value
         if isinstance(key, yaml.ScalarNode) and key.value == "matrix"
     ]
-    if not spans or any(not isinstance(value, yaml.ScalarNode) for _key, value in spans):
+    if not values or any(not isinstance(value, yaml.ScalarNode) for value in values):
         raise DesiredError("matrix must name matrix.csv in the snapshot")
-    rewritten = text
-    for _key, value in sorted(spans, key=lambda pair: pair[1].start_mark.index, reverse=True):
-        start = value.start_mark.index
-        end = value.end_mark.index
-        chunk = rewritten[start:end]
-        replacement = "matrix.csv"
-        if chunk.endswith("\r\n"):
-            replacement += "\r\n"
-        elif chunk.endswith("\n"):
-            replacement += "\n"
-        rewritten = rewritten[:start] + replacement + rewritten[end:]
-    return rewritten
+
+
+def _matrix_value_spans(text: str) -> list[tuple[int, int]]:
+    """Source spans of each top-level ``matrix`` value, including aliases."""
+    spans: list[tuple[int, int]] = []
+    frames: list[dict[str, str]] = []
+    want_value = False
+    try:
+        events = yaml.parse(text)
+    except yaml.YAMLError as exc:
+        raise DesiredError(f"controller.yaml: {exc}") from exc
+    for event in events:
+        if isinstance(event, yaml.MappingStartEvent):
+            if want_value:
+                raise DesiredError("matrix must name matrix.csv in the snapshot")
+            frames.append({"kind": "map", "phase": "key"})
+            continue
+        if isinstance(event, yaml.SequenceStartEvent):
+            if want_value:
+                raise DesiredError("matrix must name matrix.csv in the snapshot")
+            frames.append({"kind": "seq"})
+            continue
+        if isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            frames.pop()
+            if frames and frames[-1].get("phase") == "value":
+                frames[-1]["phase"] = "key"
+            continue
+        if not isinstance(event, (yaml.ScalarEvent, yaml.AliasEvent)):
+            continue
+        if want_value:
+            spans.append(_occurrence_span(text, event))
+            want_value = False
+            _finish_value(frames)
+            continue
+        frame = frames[-1] if frames else None
+        if frame is None or frame.get("kind") != "map" or frame.get("phase") != "key":
+            _finish_value(frames)
+            continue
+        frame["phase"] = "value"
+        if len(frames) == 1 and isinstance(event, yaml.ScalarEvent) and event.value == "matrix":
+            want_value = True
+    return spans
+
+
+def _finish_value(frames: list[dict[str, str]]) -> None:
+    if frames and frames[-1].get("kind") == "map" and frames[-1].get("phase") == "value":
+        frames[-1]["phase"] = "key"
+
+
+def _occurrence_span(text: str, event: yaml.ScalarEvent | yaml.AliasEvent) -> tuple[int, int]:
+    """The value text. An anchor marker in front of a scalar stays put."""
+    start = event.start_mark.index
+    end = event.end_mark.index
+    anchor = event.anchor if isinstance(event, yaml.ScalarEvent) else None
+    if not anchor:
+        return start, end
+    token = f"&{anchor}"
+    chunk = text[start:end]
+    if not chunk.startswith(token):
+        return start, end
+    rest = chunk[len(token) :]
+    whitespace = len(rest) - len(rest.lstrip(" \t\r\n"))
+    if whitespace == 0:
+        return start, end
+    return start + len(token) + whitespace, end
+
+
+def _matrix_replacement(chunk: str) -> str:
+    replacement = "matrix.csv"
+    if chunk.endswith("\r\n"):
+        return replacement + "\r\n"
+    if chunk.endswith("\n"):
+        return replacement + "\n"
+    return replacement
 
 
 def _require_sibling_matrix(raw_matrix: object, snapshot: Path) -> None:

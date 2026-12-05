@@ -223,6 +223,12 @@ def _cmd_test(config_path: str | None) -> int:
     except (RucioDbError, OSError) as exc:
         _log_error("run", exc)
         return 1
+    except Exception as exc:
+        _log_error(
+            "run",
+            RucioDbError(f"database query failed: {exc.__class__.__name__}: {exc}"),
+        )
+        return 1
     try:
         jobs = open_backend(config).query(config.campaign_id)
     except CondorError as exc:

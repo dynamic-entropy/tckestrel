@@ -466,6 +466,47 @@ def test_run_test_checks_the_database_and_condor(
     assert "condor ok  2 jobs" in captured.out
 
 
+def test_run_test_reports_a_driver_error(
+    fixtures_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class DriverError(Exception):
+        """Stand-in for oracledb.DatabaseError."""
+
+    class Conn:
+        def cursor(self) -> "Conn":
+            return self
+
+        def execute(self, sql: str) -> None:
+            raise DriverError("connection dropped")
+
+        def fetchone(self) -> tuple[int]:
+            return (1,)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setenv("TCKESTREL_HOME", str(fixtures_dir))
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    code = main(["run", "--test", "--config", str(fixtures_dir / "controller.yaml")])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "DriverError" in captured.err
+    assert "connection dropped" in captured.err
+
+    class ClosesBadly(Conn):
+        def execute(self, sql: str) -> None:
+            return None
+
+        def close(self) -> None:
+            raise DriverError("close failed")
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: ClosesBadly())
+    code = main(["run", "--test", "--config", str(fixtures_dir / "controller.yaml")])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "close failed" in captured.err
+
+
 def test_removed_commands_are_rejected() -> None:
     for argv in (
         ["submit", "-c", "controller.yaml"],

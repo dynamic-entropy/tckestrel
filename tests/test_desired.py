@@ -504,6 +504,48 @@ def test_open_draft_rewrites_quoted_and_block_matrix_values(tmp_path: Path) -> N
     assert commit_draft(config) == second
 
 
+def test_open_draft_rewrites_an_aliased_matrix_where_it_is_written(tmp_path: Path) -> None:
+    from tckestrel.desired import commit_draft, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    seeded = seed_latest(config, stamp="2026-12-05T120000Z")
+    assert seeded is not None
+    controller = seeded / "controller.yaml"
+    original = controller.read_text(encoding="utf-8")
+    absolute = str((seeded / "matrix.csv").resolve())
+    controller.write_text(
+        original.replace(
+            "matrix: matrix.csv",
+            f"reason: &p {absolute}\nmatrix: *p",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    draft = open_draft(config, stamp="2026-12-05T130000Z")
+    copied = (draft / "controller.yaml").read_text(encoding="utf-8")
+    assert f"reason: &p {absolute}\n" in copied
+    assert "matrix: matrix.csv\n" in copied
+    assert "*p" not in copied.split("matrix:", 1)[1]
+    assert commit_draft(config) == draft
+
+    published = draft / "controller.yaml"
+    own = str((draft / "matrix.csv").resolve())
+    published.write_text(
+        published.read_text(encoding="utf-8").replace(
+            "matrix: matrix.csv",
+            f"matrix: &kept {own}",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    second = open_draft(config, stamp="2026-12-05T140000Z")
+    anchored = (second / "controller.yaml").read_text(encoding="utf-8")
+    assert "matrix: &kept matrix.csv\n" in anchored
+    assert own not in anchored
+    assert commit_draft(config) == second
+
+
 def test_open_draft_removes_a_stamp_it_cannot_copy(tmp_path: Path) -> None:
     from tckestrel.desired import open_draft, seed_latest
 
