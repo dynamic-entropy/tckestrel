@@ -431,7 +431,7 @@ def run_command(
         ) as exc:
             return _fail(exc, 1)
         print("\n".join(format_submit(job) for job in jobs))
-        queued = sum(job.spec.queue_count for job in jobs if job.result is not None)
+        queued = sum(1 for job in jobs if job.result is not None)
         print(f"queued {queued}  written {len(jobs)}")
         return 0
 

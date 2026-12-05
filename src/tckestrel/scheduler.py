@@ -49,7 +49,6 @@ class JobSpec:
     arch: str = DEFAULT_CONDOR_ARCH
     opsys: str = "LINUX"
     xrd_loglevel: str | None = None
-    queue_count: int = 1
     max_wall_time_mins: int | None = None
     proc_index: int = 0
 
@@ -58,7 +57,7 @@ class JobSpec:
 class SubmitResult:
     """Backend job key for the submit that just landed.
 
-    HTCondor uses ``cluster.0`` (proc 0), including a ``queue N`` submit.
+    HTCondor uses ``cluster.0`` (proc 0). Each submit is one job.
     """
 
     id: str

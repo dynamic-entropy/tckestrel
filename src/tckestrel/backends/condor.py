@@ -376,20 +376,17 @@ class RecordingCondor:
         self.submitted.append(spec)
         cluster = self.next_cluster
         self.next_cluster += 1
-        count = spec.queue_count if spec.queue_count > 1 else 1
-        for proc in range(count):
-            job_id = spec.job_id if count == 1 else f"{spec.job_id}__{proc}"
-            self.jobs.append(
-                JobRecord(
-                    id=f"{cluster}.{proc}",
-                    status="Idle",
-                    dest=spec.dest,
-                    source=spec.source,
-                    campaign_id=spec.campaign_id,
-                    run_id=spec.run_id,
-                    job_id=job_id,
-                )
+        self.jobs.append(
+            JobRecord(
+                id=f"{cluster}.0",
+                status="Idle",
+                dest=spec.dest,
+                source=spec.source,
+                campaign_id=spec.campaign_id,
+                run_id=spec.run_id,
+                job_id=spec.job_id,
             )
+        )
         return SubmitResult(id=f"{cluster}.0")
 
     def query(

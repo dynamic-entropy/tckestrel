@@ -167,11 +167,11 @@ Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for th
 | `remove` | Remove every job in the campaign (optional source and dest). |
 | `remove_jobs(ids)` | Remove specific job ids. |
 
-`JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy, `queue_count`). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, event log) is on that spec. Only the HTCondor adapter reads it.
+`JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, event log) is on that spec. Only the HTCondor adapter reads it.
 
 `JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Suspended, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. `queue N` and `$(Process)` stay in that adapter. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-remote` / `-name`.
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-remote` / `-name`.
 
 ## `auth`
 

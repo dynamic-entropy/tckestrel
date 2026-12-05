@@ -209,7 +209,7 @@ if [ ! -f "$src" ]; then
 fi
 cp "$src" "$SANDBOX/files.txt"
 
-# $(Process) arrives as TCKESTREL_INDEX. Stamp seed and metrics.job_id.
+# TCKESTREL_INDEX is this job's slice. Stamp seed and metrics.job_id.
 if [ -n "${TCKESTREL_INDEX:-}" ]; then
   case "$TCKESTREL_INDEX" in
     ''|*[!0-9]*)

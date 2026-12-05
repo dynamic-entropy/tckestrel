@@ -197,8 +197,8 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `executable` | `run_xrdhover.sh` (CMSSW `LD_LIBRARY_PATH`, then `xrdhover`) |
 | `transfer_executable` | `true` |
 | `arguments` | `-C CMSSW_20_1_0_pre2 -- run job.json` (`payload.cmssw`) |
-| `transfer_input_files` | `job.json, files.txt`, plus the xrdhover binary. `N >= 2` also transfers `stamp_proc.py`. `files.txt` is the full sidecar. |
-| `queue` | `N` when the cell has more than one job. One `condor_submit` writes N job ClassAds. `+TckestrelJobId` is `{source}__{dest}__$(Process)`. The wrapper sets `seed` to `$(Process)+1`. |
+| `transfer_input_files` | `job.json`, `files_{index}.txt`, `stamp_proc.py`, and the xrdhover binary. The wrapper copies `files_{index}.txt` to `files.txt`. |
+| `queue` | one job. `--run-once` and the replenish loop each call `condor_submit` once per index. `+TckestrelJobId` is `{run_id}__{index}`. |
 | `should_transfer_output` | `YES` (`results/` and stdout/stderr back to the job dir) |
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |

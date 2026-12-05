@@ -686,7 +686,7 @@ def test_submit_plan_queues_n_per_cell(
     }
 
 
-def test_submit_plan_shares_filelist_and_varies_seed(
+def test_submit_plan_submits_one_job_per_index(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
@@ -714,28 +714,33 @@ def test_submit_plan_shares_filelist_and_varies_seed(
         payload=_payload(tmp_path),
         submit=True,
     )
-    assert len(jobs) == 1
-    assert jobs[0].spec.queue_count == 2
+    assert len(jobs) == 2
+    assert [job.spec.job_id for job in jobs] == [
+        "T2_CH_CERN__T1_US_FNAL__0",
+        "T2_CH_CERN__T1_US_FNAL__1",
+    ]
     assert jobs[0].rendered.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/f0.root\n"
     )
-    assert (jobs[0].rendered.job_json.parent / "files_1.txt").read_text(
-        encoding="utf-8"
-    ) == "/eos/cms/store/mc/PREMIX/f1.root\n"
-    text = jobs[0].submit_file.read_text(encoding="utf-8")
-    assert text.endswith("queue 2\n")
-    assert "files_0.txt" in text and "files_1.txt" in text
-    assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 134")
-        for line in text.splitlines()
+    assert jobs[1].rendered.files_txt.read_text(encoding="utf-8") == (
+        "/eos/cms/store/mc/PREMIX/f1.root\n"
     )
-    assert '"T2_CH_CERN__T1_US_FNAL__$(Process)"' in text
-    assert "TCKESTREL_INDEX=$(Process)" in text
-    assert "stamp_proc.py" in text
-    assert len(recorder.submitted) == 1
+    assert jobs[0].rendered.workload["seed"] == 1
+    assert jobs[1].rendered.workload["seed"] == 2
+    text0 = jobs[0].submit_file.read_text(encoding="utf-8")
+    text1 = jobs[1].submit_file.read_text(encoding="utf-8")
+    assert text0.endswith("queue\n")
+    assert text1.endswith("queue\n")
+    assert "files_0.txt" in text0 and "files_1.txt" not in text0
+    assert "files_1.txt" in text1 and "files_0.txt" not in text1
+    assert "TCKESTREL_INDEX=0" in text0
+    assert "TCKESTREL_INDEX=1" in text1
+    assert '"T2_CH_CERN__T1_US_FNAL__1"' in text1
+    assert "stamp_proc.py" in text0
+    assert len(recorder.submitted) == 2
     assert [(job.id, job.job_id) for job in recorder.jobs] == [
         ("100.0", "T2_CH_CERN__T1_US_FNAL__0"),
-        ("100.1", "T2_CH_CERN__T1_US_FNAL__1"),
+        ("101.0", "T2_CH_CERN__T1_US_FNAL__1"),
     ]
 
 
