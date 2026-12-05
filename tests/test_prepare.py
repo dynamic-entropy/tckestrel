@@ -696,6 +696,59 @@ def test_prepare_keeps_the_winning_data_tier(tmp_path: Path) -> None:
     assert ",PREMIX\n" in text
 
 
+def test_uncapped_prepare_releases_a_discarded_tail_for_the_next_pair(
+    tmp_path: Path,
+) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL,T1_DE_KIT\nT2_CH_CERN,0.1,0.1\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        plan={"target_rate_gbps": 0},
+        prepare={
+            "datasets": [
+                {
+                    "src_expression": "*",
+                    "dest_expression": "*",
+                    "types": "AOD, AODSIM",
+                },
+                {
+                    "src_expression": "T2_CH_CERN",
+                    "dest_expression": "T1_US_FNAL",
+                    "types": "AOD",
+                },
+            ]
+        },
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {
+            rse: [
+                FileRecord("/store/mc/AOD/big.root", 200, rse),
+                FileRecord("/store/mc/AOD/tail.root", 100, rse),
+                FileRecord("/store/mc/AODSIM/rest.root", 100, rse),
+            ]
+        },
+    )
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    by_dest = {cell.dest: cell for cell in result.cells}
+    fnal_lfns = [row.lfn for row in by_dest["T1_US_FNAL"].jobs[0].files]
+    assert fnal_lfns == ["/store/mc/AOD/big.root"]
+    kit_lfns = [row.lfn for row in by_dest["T1_DE_KIT"].jobs[0].files]
+    assert kit_lfns == [
+        "/store/mc/AOD/tail.root",
+        "/store/mc/AODSIM/rest.root",
+    ]
+    assert "/store/mc/AOD/tail.root" not in fnal_lfns
+
+
 def test_an_lfn_is_given_to_one_job_when_tier_queries_overlap(tmp_path: Path) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text(

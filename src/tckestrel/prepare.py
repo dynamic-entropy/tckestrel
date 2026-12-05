@@ -401,6 +401,8 @@ def _fill_cells(
             while True:
                 chosen, ended = _take_job(stream, bytes_per_job, used)
                 if ended:
+                    for record in chosen:
+                        used.discard(record.lfn)
                     shortfall = not jobs
                     break
                 jobs.append(JobList(chosen))
