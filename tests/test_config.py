@@ -461,8 +461,15 @@ def test_proxy_ttl_covers_the_wall(tmp_path: Path, fixtures_dir: Path) -> None:
         matrix=fixtures_dir / "matrix.csv",
         auth={"proxy": {"min_ttl_s": 8000}},
     )
-    with pytest.raises(ConfigError, match="wall \\+ 300"):
+    with pytest.raises(ConfigError, match="wall \\+ jitter \\+ 300"):
         load_config(path)
+    longer = dump_controller(
+        tmp_path / "still-short.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={"proxy": {"min_ttl_s": 8300}},
+    )
+    with pytest.raises(ConfigError, match="10100s"):
+        load_config(longer)
 
 
 def test_prom_path_is_required(tmp_path: Path, fixtures_dir: Path) -> None:

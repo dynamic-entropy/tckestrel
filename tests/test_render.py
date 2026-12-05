@@ -89,6 +89,19 @@ def test_workload_seed_is_one_based() -> None:
         workload_seed(-1)
 
 
+def test_job_duration_spreads_indexes_across_thirty_minutes() -> None:
+    from tckestrel.config import DURATION_JITTER_S, job_duration_s
+
+    assert DURATION_JITTER_S == 1800
+    assert job_duration_s(8000, 0, 1) == 8000
+    assert job_duration_s(8000, 0, 5) == 8000
+    assert job_duration_s(8000, 4, 5) == 9800
+    assert job_duration_s(8000, 1, 5) == 8450
+    assert job_duration_s(8000, 2, 5) == 8900
+    with pytest.raises(ValueError):
+        job_duration_s(8000, 5, 5)
+
+
 def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
     backend = MappingBackend({CERN_LFN: CERN_PFN})

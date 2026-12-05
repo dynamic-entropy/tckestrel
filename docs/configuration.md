@@ -97,7 +97,9 @@ job_rate_gbps = target_rate_gbps                 # 0 when uncapped
 cell_hold_gbps = X * job_rate_gbps               # equals R when paced
 wall_s = round(bytes_per_job * 8 / (target_rate_gbps * 1e9))
 wall_s = 8000                                    # target_rate_gbps = 0
-MaxWallTimeMins = max(1, ceil(wall_s / 60))
+duration_s = wall_s                              # X = 1
+duration_s = wall_s + index * 1800 / (X - 1)     # index 0 .. X-1
+MaxWallTimeMins = max(1, ceil(duration_s / 60))
 cell_room = X - idle
 dest_ceiling = sum of X at that dest
 campaign_ceiling = sum of X in the campaign
@@ -187,7 +189,7 @@ Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even w
 |---|---|---|---|
 | `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. |
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
-| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ wall + 300 s. |
+| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ wall + 1800 + 300 s. The extra 1800 s is the longest duration jitter. |
 
 `submit.accounting_group` and `submit.proxy_min_ttl_s` are rejected.
 

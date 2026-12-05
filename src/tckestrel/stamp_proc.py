@@ -1,7 +1,7 @@
-"""Stamp a shared job.json with this Condor proc's seed and job id.
+"""Stamp a job.json with this Condor proc's seed and job id.
 
 The wrapper runs this when ``TCKESTREL_INDEX`` is set. ``seed`` is ``index + 1``.
-``metrics.job_id`` is ``{run_id}__{index}``.
+``metrics.job_id`` is ``{run_id}__{index}``. Duration is already in the file.
 """
 
 from __future__ import annotations

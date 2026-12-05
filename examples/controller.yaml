@@ -2,7 +2,8 @@
 # Each job holds 100 Mbps. The CSV cell is that source RSE's rate in Gbps.
 # T2_CH_CERN,10 is X = 10 / 0.1 = 100 lists, 100 GB each.
 # max_session_bytes is one Open..Close (512 MB). read_size_bytes is 16 MiB.
-# Wall is 8000 s at 0.1 Gbps. auth.proxy.min_ttl_s must be at least wall + 300.
+# Wall is 8000 s at 0.1 Gbps. Later indexes run up to 30 min longer.
+# auth.proxy.min_ttl_s must be at least wall + 1800 + 300.
 # Submit: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
 
 campaign_id: cern-fnal

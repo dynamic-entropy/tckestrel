@@ -213,7 +213,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `+DESIRED_Sites` | dest CMS site (where the job runs). Must be a currently advertised `GLIDEIN_CMSSite` (`condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite`). |
 | `+REQUIRED_OS` | `payload.required_os` (default `rhel9`) |
 | `+DesiredOS` | `REQUIRED_OS` (CMS Connect, same as test.jdl) |
-| `+MaxWallTimeMins` | `ceil(plan.job_duration_s / 60)`. Glideins reject a job that leaves this unset. `7200` s → `120`. |
+| `+MaxWallTimeMins` | `ceil(duration_s / 60)` for that index. Index 0 is the 100 GB wall (8000 s → 134). The last index of a cell adds 1800 s. |
 
 ## Tests
 

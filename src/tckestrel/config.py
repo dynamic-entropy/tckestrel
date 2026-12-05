@@ -38,6 +38,27 @@ class ConfigError(ValueError):
     """Invalid or incomplete controller YAML."""
 
 
+# Extra seconds on the last index. Index 0 keeps the cell wall.
+DURATION_JITTER_S = 1800
+
+
+def job_duration_s(wall_s: int, index: int, n_jobs: int) -> int:
+    """Seconds this index runs. The same index always gets the same length.
+
+    One job keeps ``wall_s``. A cell of ``X`` jobs spreads ``0 .. X-1`` from
+    ``wall_s`` through ``wall_s + 1800`` in even integer steps.
+    """
+    if wall_s < 1:
+        raise ValueError("wall must be >= 1s")
+    if n_jobs < 1:
+        raise ValueError("job count must be >= 1")
+    if index < 0 or index >= n_jobs:
+        raise ValueError("job index is outside the cell")
+    if n_jobs == 1:
+        return wall_s
+    return wall_s + (index * DURATION_JITTER_S) // (n_jobs - 1)
+
+
 def wall_seconds(target_rate_gbps: float) -> int:
     """Seconds to move one 100 GB slice at ``target_rate_gbps``.
 
@@ -585,10 +606,11 @@ def load_config(path: str | Path) -> Config:
         max_session_bytes=max_session_bytes,
     )
     auth = _load_auth(raw)
-    if auth.proxy is not None and auth.proxy.min_ttl_s < plan_config.wall_s + 300:
+    proxy_floor_s = plan_config.wall_s + DURATION_JITTER_S + 300
+    if auth.proxy is not None and auth.proxy.min_ttl_s < proxy_floor_s:
         raise ConfigError(
-            "auth.proxy.min_ttl_s must be >= wall + 300 "
-            f"({plan_config.wall_s + 300}s)"
+            "auth.proxy.min_ttl_s must be >= wall + jitter + 300 "
+            f"({proxy_floor_s}s)"
         )
 
     return Config(

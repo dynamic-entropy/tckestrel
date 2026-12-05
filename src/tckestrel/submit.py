@@ -14,12 +14,13 @@ from tckestrel.scheduler import (
     SubmitResult,
     open_backend,
 )
-from tckestrel.config import Config
+from tckestrel.config import Config, job_duration_s
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.render import (
     RenderError,
     RenderedJob,
+    find_planned_cell,
     link_id,
     render_cell,
     validate_workload,
@@ -89,6 +90,7 @@ def make_spec(
     payload: Path,
     *,
     proc_index: int = 0,
+    n_jobs: int = 1,
 ) -> JobSpec:
     return JobSpec(
         executable=executable.resolve(),
@@ -115,7 +117,9 @@ def make_spec(
         arch=config.submit.requirements.arch,
         opsys=config.submit.requirements.opsys,
         xrd_loglevel=config.payload.xrd_loglevel,
-        max_wall_time_mins=wall_time_mins(config.plan.wall_s),
+        max_wall_time_mins=wall_time_mins(
+            job_duration_s(config.plan.wall_s, proc_index, n_jobs)
+        ),
         proc_index=proc_index,
     )
 
@@ -140,6 +144,7 @@ def submit_cell(
     index: int = 0,
 ) -> SubmittedJob:
     _xrdhover_proxy()
+    planned = cell if cell is not None else find_planned_cell(config, source, dest)
     try:
         binary = payload or ensure_payload(config)
         rendered = render_cell(
@@ -153,14 +158,21 @@ def submit_cell(
             site_map=site_map,
             validate=validate_workload if validate else None,
             xrdhover=binary.path if validate else None,
-            cell=cell,
+            cell=planned,
             resolved=resolved,
             seed=seed,
             only_index=index,
         )
         wrapper = install_wrapper(rendered.job_json.parent)
         install_stamp(rendered.job_json.parent)
-        spec = make_spec(config, rendered, wrapper, binary.path, proc_index=index)
+        spec = make_spec(
+            config,
+            rendered,
+            wrapper,
+            binary.path,
+            proc_index=index,
+            n_jobs=planned.n_jobs,
+        )
         (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
         if spec.event_log is not None:
             spec.event_log.parent.mkdir(parents=True, exist_ok=True)

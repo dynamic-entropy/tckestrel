@@ -175,6 +175,13 @@ def test_submit_cell_records_the_requested_index(
     )
     text = result.submit_file.read_text(encoding="utf-8")
     assert "TCKESTREL_INDEX=1" in text
+    assert "TCKESTREL_WALL_S" not in text
+    assert "TCKESTREL_NJOBS" not in text
+    assert result.rendered.workload["duration"] == "9800s"
+    assert any(
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 164")
+        for line in text.splitlines()
+    )
     assert "files_1.txt" in text
     assert "files_0.txt" not in text
     assert '"T2_CH_CERN__T1_US_FNAL__1"' in text
@@ -727,14 +734,26 @@ def test_submit_plan_submits_one_job_per_index(
     )
     assert jobs[0].rendered.workload["seed"] == 1
     assert jobs[1].rendered.workload["seed"] == 2
+    assert jobs[0].rendered.workload["duration"] == "8000s"
+    assert jobs[1].rendered.workload["duration"] == "9800s"
     text0 = jobs[0].submit_file.read_text(encoding="utf-8")
     text1 = jobs[1].submit_file.read_text(encoding="utf-8")
     assert text0.endswith("queue\n")
     assert text1.endswith("queue\n")
     assert "files_0.txt" in text0 and "files_1.txt" not in text0
     assert "files_1.txt" in text1 and "files_0.txt" not in text1
+    assert any(
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 134")
+        for line in text0.splitlines()
+    )
+    assert any(
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 164")
+        for line in text1.splitlines()
+    )
     assert "TCKESTREL_INDEX=0" in text0
     assert "TCKESTREL_INDEX=1" in text1
+    assert "TCKESTREL_WALL_S" not in text0
+    assert "TCKESTREL_NJOBS" not in text1
     assert '"T2_CH_CERN__T1_US_FNAL__1"' in text1
     assert "stamp_proc.py" in text0
     assert len(recorder.submitted) == 2
@@ -758,6 +777,27 @@ def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.Mon
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert doc["seed"] == 5
     assert doc["metrics"]["job_id"] == "T2_CH_CERN__T1_UK_RAL__4"
+
+
+def test_stamp_proc_leaves_duration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "job.json"
+    path.write_text(
+        json.dumps(
+            {
+                "run_id": "T2_CH_CERN__T1_US_FNAL",
+                "duration": "9800s",
+                "seed": 1,
+                "metrics": {"job_id": "x"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TCKESTREL_INDEX", "1")
+    stamp(path, int(os.environ["TCKESTREL_INDEX"]))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["duration"] == "9800s"
+    assert doc["seed"] == 2
 
 
 def test_submit_plan_proxy_failure_does_not_write_jobs(
