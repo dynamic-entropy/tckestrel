@@ -1041,6 +1041,36 @@ def test_running_cells_clears_slices_for_dataset_mismatches(
     assert by_dest["T1_FR_CCIN2P3"].lists_known is True
 
 
+def test_running_cells_plans_when_filelists_dir_is_unset(tmp_path: Path) -> None:
+    from tckestrel.desired import DesiredState
+    from tckestrel.matrix import Cell
+    from tckestrel.run import _running_cells
+
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    config = load_config(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=matrix,
+                plan={"target_rate_gbps": 0.1},
+            )
+        )
+    )
+    planned = _running_cells(
+        config,
+        DesiredState(
+            name="2026-12-05T120000Z",
+            state="running",
+            reason="repair",
+            cells=(Cell("T2_CH_CERN", "T1_US_FNAL", 0.1),),
+        ),
+    )
+    assert len(planned) == 1
+    assert planned[0].dest == "T1_US_FNAL"
+    assert planned[0].lists_known is True
+
+
 def test_oracle_catalog_reads_rse_attributes() -> None:
     conn = _Conn([("tier", "1"), ("country", "US"), (None, "skip")])
     catalog = OracleCatalog(conn)

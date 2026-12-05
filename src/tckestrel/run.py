@@ -210,6 +210,7 @@ def _one_pass(
 
 def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     rows = [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells]
+    mismatched: set[tuple[str, str]] = set()
     if config.filelists_dir is None:
         log.warning("prepare: filelists_dir is required")
     else:
@@ -222,7 +223,6 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
         )
 
         selection: dict | None = None
-        mismatched: set[tuple[str, str]] = set()
         try:
             resolved: dict[tuple[str, str], tuple[str, ...]] = {}
             if config.prepare.datasets:
