@@ -244,5 +244,8 @@ __marimo__/
 # PFN cache
 .tckestrel/
 
+# Job files written when a test loads tests/fixtures/controller.yaml
+/tests/fixtures/run/
+
 # Payload binary
 /vendor/
