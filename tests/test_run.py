@@ -593,6 +593,96 @@ def test_run_removes_existing_lists_without_reading_them(tmp_path: Path, monkeyp
     assert "/store/old.root" not in text
 
 
+def test_ensure_file_lists_raises_on_tier_mismatch_before_discard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.prepare import PrepareError
+
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    lists = tmp_path / "lists"
+    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    directory.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (directory / "job_0.csv").write_text(original, encoding="utf-8")
+    (lists / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+        "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
+        "filelists/T2_CH_CERN__T1_US_FNAL,AOD\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="from-config",
+        matrix=matrix,
+        filelists_dir=lists,
+        plan={"target_rate_gbps": 0.1},
+        prepare={
+            "datasets": [
+                {
+                    "src_expression": "*",
+                    "dest_expression": "*",
+                    "types": "PREMIX",
+                }
+            ]
+        },
+    )
+
+    def fail_connect() -> object:
+        raise AssertionError("queried the database")
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", fail_connect)
+    monkeypatch.setattr(
+        "tckestrel.prepare.load_selection",
+        lambda config, rows: {("T2_CH_CERN", "T1_US_FNAL"): ("PREMIX",)},
+    )
+    from tckestrel.run import _ensure_file_lists
+
+    with pytest.raises(PrepareError, match="AOD"):
+        _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=False)
+    assert (directory / "job_0.csv").read_text(encoding="utf-8") == original
+    assert (lists / "links.csv").is_file()
+
+
+def test_reuse_cache_without_rules_refuses_lists_labeled_aod(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.prepare import PrepareError
+
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    lists = tmp_path / "lists"
+    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    directory.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (directory / "job_0.csv").write_text(original, encoding="utf-8")
+    (lists / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+        "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
+        "filelists/T2_CH_CERN__T1_US_FNAL,AOD\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="from-config",
+        matrix=matrix,
+        filelists_dir=lists,
+        plan={"target_rate_gbps": 0.1},
+    )
+
+    def fail_connect() -> object:
+        raise AssertionError("queried the database")
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", fail_connect)
+    from tckestrel.run import _ensure_file_lists
+
+    with pytest.raises(PrepareError, match="AOD"):
+        _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=True)
+    assert (directory / "job_0.csv").read_text(encoding="utf-8") == original
+
+
 def test_reuse_cache_keeps_lists_already_on_disk(tmp_path: Path, monkeypatch) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")

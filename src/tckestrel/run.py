@@ -298,11 +298,6 @@ def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
     ]
     config.filelists_dir.mkdir(parents=True, exist_ok=True)
     if not reuse_cache:
-        log_step(
-            f"querying the Rucio database; lists already in {config.filelists_dir} "
-            "are removed unread"
-        )
-        _discard_job_lists(config.filelists_dir, rows)
         from tckestrel.prepare import expand_dataset_selection, guard_dataset_lists
 
         resolved: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -312,6 +307,11 @@ def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
             resolved = load_selection(config, rows)
         selection = expand_dataset_selection(rows, resolved)
         guard_dataset_lists(config.filelists_dir, selection)
+        log_step(
+            f"querying the Rucio database; lists already in {config.filelists_dir} "
+            "are removed unread"
+        )
+        _discard_job_lists(config.filelists_dir, rows)
         _prepare_short(config, rows, datasets=selection)
         return
     from tckestrel.campaign import load_links

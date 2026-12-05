@@ -68,7 +68,7 @@ Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` a
 
 For each matrix pair, every rule whose source and dest sets contain that pair is a candidate. The winner is the candidate whose set sits inside every other candidate. Two candidates where neither set contains the other are an error, and the message names the pair and both expressions. A pair that no rule covers keeps every available file. With no `prepare.datasets` key, every pair does that.
 
-Pairs that share a source and the same resolved tier list share one replica query. `links.csv` records the tiers in `datasets`. A later prepare that resolves a pair to a different list stops while `filelists/<source>__<dest>/` still has job lists. Remove that directory and prepare again.
+Pairs that share a source and the same resolved tier list share one replica query. `links.csv` records the tiers in `datasets`. A later prepare that resolves a pair to a different list stops while `filelists/<source>__<dest>/` still has job lists. Remove that directory and prepare again. The running loop logs the warning, keeps preparing the other pairs, and submits nothing for the mismatched pair.
 
 ## `plan`
 
