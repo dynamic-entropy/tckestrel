@@ -57,9 +57,13 @@ def parse_types(raw: object) -> tuple[str, ...]:
 
 
 def tier_regexp(types: Sequence[str]) -> str | None:
-    """Oracle/Python pattern for a whole LFN path segment.
+    """Pattern for one whole LFN path segment, sent to Oracle ``REGEXP_LIKE``.
 
-    ``AOD`` matches ``/AOD/`` and does not match ``/AODSIM/`` or ``/MINIAOD/``.
+    The replica query binds it on ``rep.name``. RSE expressions are evaluated
+    in Python against site names and ``rse_attr_map`` pairs, and they are not
+    part of this pattern. ``AOD`` matches ``/AOD/`` and does not match
+    ``/AODSIM/`` or ``/MINIAOD/``. A campaign tier list stays far under
+    Oracle's 512-byte pattern limit.
     """
     if not types:
         return None

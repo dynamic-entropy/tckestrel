@@ -138,7 +138,11 @@ def match_sites(expression: str, sites: Sequence[RSESite]) -> set[str]:
 
 
 def parse_expression(expression: str) -> _Element:
-    """Parse ``expression``. Resolution is separate so config load can reject syntax."""
+    """Parse ``expression``. Resolution is separate so config load can reject syntax.
+
+    Controller expressions stay short. Evaluation walks the tree recursively,
+    so a huge left-deep expression can reach Python's recursion limit.
+    """
     text = expression.strip()
     _check_parentheses(text)
     match = re.match(PATTERN, text)

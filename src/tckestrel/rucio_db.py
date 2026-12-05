@@ -106,9 +106,15 @@ class OracleCatalog:
     def disk_rse(self, cms_site: str) -> str:
         self._note(f"looking up the disk RSE for {cms_site}")
         cursor = self.connection.cursor()  # type: ignore[attr-defined]
-        cursor.execute(DISK_RSE_SQL, {"site": cms_site})
+        try:
+            cursor.execute(DISK_RSE_SQL, {"site": cms_site})
+            fetched = list(cursor.fetchall())
+        except Exception as exc:
+            raise RucioDbError(
+                f"disk RSE query failed: {exc.__class__.__name__}: {exc}"
+            ) from exc
         names = []
-        for row in cursor.fetchall():
+        for row in fetched:
             if not row or not row[0]:
                 continue
             name = str(row[0])
@@ -158,9 +164,15 @@ class OracleCatalog:
         self._note(f"looking up RSE attributes for {rse}")
         cursor = self.connection.cursor()  # type: ignore[attr-defined]
         try:
-            cursor.execute(RSE_ATTR_SQL, {"rse": rse})
+            try:
+                cursor.execute(RSE_ATTR_SQL, {"rse": rse})
+                rows = list(cursor.fetchall())
+            except Exception as exc:
+                raise RucioDbError(
+                    f"RSE attribute query failed: {exc.__class__.__name__}: {exc}"
+                ) from exc
             found: dict[str, str] = {}
-            for key, value in cursor.fetchall():
+            for key, value in rows:
                 if key is None:
                     continue
                 found[str(key)] = "" if value is None else str(value)

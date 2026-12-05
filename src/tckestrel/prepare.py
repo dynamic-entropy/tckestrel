@@ -191,11 +191,15 @@ def load_default_env(config_path: Path) -> None:
 
 
 def load_selection(
-    config: Config, rows: list[tuple[str, str, float]]
+    config: Config,
+    rows: list[tuple[str, str, float]],
+    universe: list[tuple[str, str, float]] | list[Cell] | None = None,
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """Resolve ``prepare.datasets`` against the Rucio database.
 
-    An empty dict means the campaign has no dataset rules.
+    An empty dict means the campaign has no dataset rules. ``universe`` is
+    the campaign matrix the expressions are matched against. ``rows`` are
+    the pairs this call returns.
     """
     if not config.prepare.datasets:
         return {}
@@ -209,7 +213,10 @@ def load_selection(
         raise PrepareError(str(exc)) from exc
     try:
         catalog = OracleCatalog(connection, progress=log_step)
-        return selection_for(config, catalog, rows)
+        try:
+            return selection_for(config, catalog, rows, universe=universe)
+        except RucioDbError as exc:
+            raise PrepareError(str(exc)) from exc
     finally:
         connection.close()
 
@@ -230,14 +237,9 @@ def expand_dataset_selection(
     return dict.fromkeys(pairs, ())
 
 
-def selection_for(
-    config: Config,
-    catalog: object,
+def _pair_sites(
     cells: list[Cell] | list[tuple[str, str, float]],
-) -> dict[tuple[str, str], tuple[str, ...]]:
-    """Tiers for each pair. Empty when the campaign has no dataset rules."""
-    if not config.prepare.datasets:
-        return {}
+) -> tuple[list[tuple[str, str]], list[str], list[str]]:
     pairs: list[tuple[str, str]] = []
     sources: list[str] = []
     dests: list[str] = []
@@ -251,6 +253,26 @@ def selection_for(
             sources.append(source)
         if dest not in dests:
             dests.append(dest)
+    return pairs, sources, dests
+
+
+def selection_for(
+    config: Config,
+    catalog: object,
+    cells: list[Cell] | list[tuple[str, str, float]],
+    universe: list[Cell] | list[tuple[str, str, float]] | None = None,
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Tiers for each pair. Empty when the campaign has no dataset rules.
+
+    Expressions match ``universe`` when it is set, and the returned map
+    covers ``cells``. The running loop passes the campaign matrix as the
+    universe and the active snapshot as ``cells``.
+    """
+    if not config.prepare.datasets:
+        return {}
+    pairs, sources, dests = _pair_sites(cells)
+    if universe is not None:
+        _, sources, dests = _pair_sites(universe)
     try:
         return resolve_datasets(
             config.prepare.datasets,
@@ -297,7 +319,7 @@ def _load_sites(catalog: object, names: list[str]) -> list[RSESite]:
         attributes: dict[str, str] = {}
         try:
             rse = catalog.disk_rse(name)  # type: ignore[attr-defined]
-        except (ReplicaError, PrepareError, RucioDbError):
+        except (ReplicaError, PrepareError):
             rse = ""
         else:
             getter = getattr(catalog, "rse_attributes", None)

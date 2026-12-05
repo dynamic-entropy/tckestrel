@@ -226,7 +226,16 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
         try:
             resolved: dict[tuple[str, str], tuple[str, ...]] = {}
             if config.prepare.datasets:
-                resolved = load_selection(config, rows)
+                from tckestrel.matrix import MatrixError, load_cells
+
+                try:
+                    universe = [
+                        (cell.source, cell.dest, cell.rate_gbps)
+                        for cell in load_cells(config.matrix)
+                    ]
+                except MatrixError as exc:
+                    raise PrepareError(str(exc)) from exc
+                resolved = load_selection(config, rows, universe=universe)
             selection = expand_dataset_selection(rows, resolved)
             guard_dataset_lists(config.filelists_dir, selection)
         except PrepareError as exc:
