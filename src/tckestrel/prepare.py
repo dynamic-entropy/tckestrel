@@ -38,6 +38,15 @@ BYTES_PER_JOB = SLICE_BYTES
 class PrepareError(ValueError):
     """File lists could not be prepared."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        pairs: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.pairs = pairs
+
 
 def log_step(message: str) -> None:
     """Log one prepare step so a long query still shows it."""
@@ -259,6 +268,8 @@ def guard_dataset_lists(
     """Stop when lists on disk were prepared for a different tier list."""
     if not selection:
         return
+    mismatched: list[tuple[str, str]] = []
+    details: list[str] = []
     for (source, dest), types in selection.items():
         directory = filelists_dir / "filelists" / f"{source}__{dest}"
         if not _job_paths(directory):
@@ -268,11 +279,15 @@ def guard_dataset_lists(
         current = ",".join(types)
         if previous == current:
             continue
-        raise PrepareError(
-            f"{source},{dest} lists on disk were prepared as {_datasets_label(previous)}. "
-            f"The rules now select {_datasets_label(current)}. "
-            f"Remove filelists/{source}__{dest} and prepare again."
+        mismatched.append((source, dest))
+        details.append(
+            f"{source},{dest} lists on disk were prepared as "
+            f"{_datasets_label(previous)}. The rules now select "
+            f"{_datasets_label(current)}. Remove filelists/{source}__{dest} "
+            f"and prepare again."
         )
+    if mismatched:
+        raise PrepareError(" ".join(details), pairs=tuple(mismatched))
 
 
 def _load_sites(catalog: object, names: list[str]) -> list[RSESite]:

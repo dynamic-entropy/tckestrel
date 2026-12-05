@@ -900,6 +900,147 @@ def test_prepare_refuses_lists_prepared_for_a_different_tier(tmp_path: Path) -> 
     assert catalog.asked == []
 
 
+def _links_csv_with_datasets(rows: list[tuple[str, str, str]]) -> str:
+    """Build links.csv text; third field is the datasets column value."""
+    header = (
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+    )
+    body = ""
+    for source, dest, datasets in rows:
+        sidecar = f"filelists/{source}__{dest}"
+        body += (
+            f"{source},{dest},0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
+            f"{sidecar},{datasets}\n"
+        )
+    return header + body
+
+
+def test_guard_dataset_lists_raises_all_mismatches_with_pairs(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.prepare import guard_dataset_lists
+
+    out = tmp_path / "out"
+    for dest in ("T1_US_FNAL", "T1_DE_KIT", "T1_FR_CCIN2P3"):
+        cell = out / "filelists" / f"T2_CH_CERN__{dest}"
+        cell.mkdir(parents=True)
+        (cell / "job_0.csv").write_text(
+            "lfn,bytes,rse\n/store/mc/keep.root,200,T2_CH_CERN_Disk\n",
+            encoding="utf-8",
+        )
+    (out / "links.csv").write_text(
+        _links_csv_with_datasets(
+            [
+                ("T2_CH_CERN", "T1_US_FNAL", "AOD"),
+                ("T2_CH_CERN", "T1_DE_KIT", "PREMIX"),
+                ("T2_CH_CERN", "T1_FR_CCIN2P3", "PREMIX"),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    selection = {
+        ("T2_CH_CERN", "T1_US_FNAL"): ("AOD",),
+        ("T2_CH_CERN", "T1_DE_KIT"): ("AOD",),
+        ("T2_CH_CERN", "T1_FR_CCIN2P3"): ("AOD",),
+    }
+    with pytest.raises(PrepareError) as excinfo:
+        guard_dataset_lists(out, selection)
+    exc = excinfo.value
+    assert exc.pairs == (
+        ("T2_CH_CERN", "T1_DE_KIT"),
+        ("T2_CH_CERN", "T1_FR_CCIN2P3"),
+    )
+    text = str(exc)
+    assert "T2_CH_CERN,T1_DE_KIT" in text
+    assert "T2_CH_CERN,T1_FR_CCIN2P3" in text
+    assert "T2_CH_CERN,T1_US_FNAL" not in text
+
+
+def test_running_cells_clears_slices_for_dataset_mismatches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tckestrel.desired import DesiredState
+    from tckestrel.matrix import Cell
+    from tckestrel.run import _running_cells
+
+    out = tmp_path / "out"
+    for dest, datasets in (
+        ("T1_US_FNAL", "AOD"),
+        ("T1_DE_KIT", "PREMIX"),
+        ("T1_FR_CCIN2P3", "PREMIX"),
+    ):
+        cell = out / "filelists" / f"T2_CH_CERN__{dest}"
+        cell.mkdir(parents=True)
+        (cell / "job_0.csv").write_text(
+            "lfn,bytes,rse\n/store/mc/keep.root,100000000000,T2_CH_CERN_Disk\n",
+            encoding="utf-8",
+        )
+    (out / "links.csv").write_text(
+        _links_csv_with_datasets(
+            [
+                ("T2_CH_CERN", "T1_US_FNAL", "AOD"),
+                ("T2_CH_CERN", "T1_DE_KIT", "PREMIX"),
+                ("T2_CH_CERN", "T1_FR_CCIN2P3", "PREMIX"),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL,T1_DE_KIT,T1_FR_CCIN2P3\nT2_CH_CERN,0.1,0.1,0.1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "tckestrel.prepare.load_selection",
+        lambda config, rows: {
+            ("T2_CH_CERN", "T1_US_FNAL"): ("AOD",),
+            ("T2_CH_CERN", "T1_DE_KIT"): ("AOD",),
+            ("T2_CH_CERN", "T1_FR_CCIN2P3"): ("AOD",),
+        },
+    )
+    config = load_config(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=matrix,
+                filelists_dir=out,
+                plan={"target_rate_gbps": 0.1},
+                prepare={
+                    "datasets": [
+                        {
+                            "src_expression": "*",
+                            "dest_expression": "*",
+                            "types": "AOD",
+                        }
+                    ]
+                },
+            )
+        )
+    )
+    planned = _running_cells(
+        config,
+        DesiredState(
+            name="2026-12-05T120000Z",
+            state="running",
+            reason="repair",
+            cells=(
+                Cell("T2_CH_CERN", "T1_US_FNAL", 0.1),
+                Cell("T2_CH_CERN", "T1_DE_KIT", 0.1),
+                Cell("T2_CH_CERN", "T1_FR_CCIN2P3", 0.1),
+            ),
+        ),
+    )
+    by_dest = {cell.dest: cell for cell in planned}
+    assert by_dest["T1_US_FNAL"].file_slices == ((0,),)
+    assert by_dest["T1_US_FNAL"].lists_known is True
+    assert by_dest["T1_DE_KIT"].file_slices == ()
+    assert by_dest["T1_DE_KIT"].lists_known is True
+    assert by_dest["T1_FR_CCIN2P3"].file_slices == ()
+    assert by_dest["T1_FR_CCIN2P3"].lists_known is True
+
+
 def test_oracle_catalog_reads_rse_attributes() -> None:
     conn = _Conn([("tier", "1"), ("country", "US"), (None, "skip")])
     catalog = OracleCatalog(conn)

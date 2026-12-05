@@ -222,6 +222,7 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
         )
 
         selection: dict | None = None
+        mismatched: set[tuple[str, str]] = set()
         try:
             resolved: dict[tuple[str, str], tuple[str, ...]] = {}
             if config.prepare.datasets:
@@ -230,12 +231,25 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
             guard_dataset_lists(config.filelists_dir, selection)
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
-            selection = None
-        if selection is not None:
+            if exc.pairs:
+                mismatched = set(exc.pairs)
+                selection = {
+                    pair: tiers
+                    for pair, tiers in selection.items()
+                    if pair not in mismatched
+                }
+            else:
+                selection = None
+        if selection:
+            ok_rows = [
+                (source, dest, rate)
+                for source, dest, rate in rows
+                if (source, dest) not in mismatched
+            ]
             try:
                 record_complete_links(
                     config.filelists_dir,
-                    rows,
+                    ok_rows,
                     target_rate_gbps=config.plan.target_rate_gbps,
                     datasets=selection,
                 )
@@ -244,7 +258,7 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
             try:
                 pending = short_cells(
                     config.filelists_dir,
-                    rows,
+                    ok_rows,
                     target_rate_gbps=config.plan.target_rate_gbps,
                 )
             except PrepareError as exc:
@@ -255,7 +269,17 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
                     _prepare_short(config, pending, datasets=selection)
                 except PrepareError as exc:
                     log.warning("prepare: %s", exc)
-    return plan_for_cells(config, list(desired.cells))
+    planned = plan_for_cells(config, list(desired.cells))
+    if mismatched:
+        from dataclasses import replace
+
+        planned = [
+            replace(cell, file_slices=())
+            if (cell.source, cell.dest) in mismatched
+            else cell
+            for cell in planned
+        ]
+    return planned
 
 
 def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
