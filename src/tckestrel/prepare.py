@@ -11,7 +11,8 @@ import csv
 import json
 import logging
 import os
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -287,7 +288,13 @@ def selection_for(
 def guard_dataset_lists(
     filelists_dir: Path, selection: dict[tuple[str, str], tuple[str, ...]]
 ) -> None:
-    """Stop when lists on disk were prepared for a different tier list."""
+    """Stop when lists on disk disagree with the rules.
+
+    A missing ``links.csv`` row is an unfinished write. Those files stay when
+    every LFN matches the current tier selection, and the next prepare records
+    the row. A row that names a different tier still stops, as do unrecorded
+    files that do not match.
+    """
     if not selection:
         return
     mismatched: list[tuple[str, str]] = []
@@ -297,14 +304,23 @@ def guard_dataset_lists(
         if not _job_paths(directory):
             continue
         recorded = _recorded_datasets(filelists_dir, source, dest)
-        previous = "" if recorded is None else recorded
         current = ",".join(types)
-        if previous == current:
+        if recorded is None:
+            if _unrecorded_lists_match(directory, types):
+                continue
+            mismatched.append((source, dest))
+            details.append(
+                f"{source},{dest} lists on disk have no datasets row and "
+                f"their files are not {_datasets_label(current)}. "
+                f"Remove filelists/{source}__{dest} and prepare again."
+            )
+            continue
+        if recorded == current:
             continue
         mismatched.append((source, dest))
         details.append(
             f"{source},{dest} lists on disk were prepared as "
-            f"{_datasets_label(previous)}. The rules now select "
+            f"{_datasets_label(recorded)}. The rules now select "
             f"{_datasets_label(current)}. Remove filelists/{source}__{dest} "
             f"and prepare again."
         )
@@ -342,6 +358,26 @@ def _datasets_arg(
 
 def _datasets_label(text: str) -> str:
     return text or "every available file"
+
+
+def _row_lfn(row: Mapping[str, str | None]) -> str:
+    """Path from a job row. ``file`` is the sidecar column when ``lfn`` is absent."""
+    return (row.get("lfn") or row.get("file") or "").strip()
+
+
+def _unrecorded_lists_match(directory: Path, types: tuple[str, ...]) -> bool:
+    """Whether every LFN already on disk fits this tier selection."""
+    pattern = tier_regexp(types)
+    if pattern is None:
+        return True
+    compiled = re.compile(pattern)
+    for path in _job_paths(directory):
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                lfn = _row_lfn(row)
+                if lfn and compiled.search(lfn) is None:
+                    return False
+    return True
 
 
 def _recorded_datasets(filelists_dir: Path, source: str, dest: str) -> str | None:
@@ -427,8 +463,10 @@ def _fill_cells(
     datasets: dict[tuple[str, str], tuple[str, ...]],
 ) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
-    used: set[str] = set()
+    # Destinations of one source share a reservation. A replica on another disk is a different read.
+    used: dict[str, set[str]] = {}
     for source, dest, rate in cells:
+        reserved = used.setdefault(source, set())
         tiers = datasets.get((source, dest), ())
         n_jobs = None if target_rate_gbps == 0 else job_count(rate, target_rate_gbps)
         key = _stream_key(source, tiers)
@@ -452,16 +490,16 @@ def _fill_cells(
         shortfall = False
         if n_jobs is None:
             while True:
-                chosen, ended = _take_job(stream, bytes_per_job, used)
+                chosen, ended = _take_job(stream, bytes_per_job, reserved)
                 if ended:
                     for record in chosen:
-                        used.discard(record.lfn)
+                        reserved.discard(record.lfn)
                     shortfall = not jobs
                     break
                 jobs.append(JobList(chosen))
         else:
             for _ in range(n_jobs):
-                chosen, ended = _take_job(stream, bytes_per_job, used)
+                chosen, ended = _take_job(stream, bytes_per_job, reserved)
                 if ended:
                     shortfall = True
                 jobs.append(JobList(chosen))
@@ -507,6 +545,7 @@ def write_prepare(
 ) -> None:
     """Write ``links.csv``, per-job lists, and ``prepare_summary.json``."""
     output.mkdir(parents=True, exist_ok=True)
+    staged: list[tuple[Path, set[str]]] = []
     for cell in cells:
         directory = output / _cell_dir(cell.source, cell.dest)
         directory.mkdir(parents=True, exist_ok=True)
@@ -514,14 +553,11 @@ def write_prepare(
         for index, job in enumerate(cell.jobs):
             path = directory / f"job_{index}.csv"
             written.add(path.name)
-            with path.open("w", encoding="utf-8", newline="") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(("lfn", "bytes", "rse"))
-                for record in job.files:
-                    writer.writerow((record.lfn, record.size_bytes, record.rse))
+            _stage_job(path, job.files)
         for stale in directory.glob("job_*.csv"):
             if stale.name not in written:
                 stale.unlink()
+        staged.append((directory, written))
 
     links = output / "links.csv"
     with links.open("w", encoding="utf-8", newline="") as handle:
@@ -559,6 +595,10 @@ def write_prepare(
                     ",".join(cell.datasets),
                 )
             )
+
+    for directory, written in staged:
+        for name in sorted(written):
+            _publish_job(directory / name)
 
     summary = {
         "job_rate_gbps": target_rate_gbps,
@@ -708,12 +748,14 @@ def prepare_missing(
     chosen = datasets or {}
     if chosen:
         guard_dataset_lists(filelists_dir, chosen)
-    used = _used_lfns(filelists_dir)
+    used_by_source: dict[str, set[str]] = {}
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
     failures: list[str] = []
     try:
         for source, dest, rate in cells:
+            if source not in used_by_source:
+                used_by_source[source] = _used_lfns(filelists_dir, source)
             try:
                 _prepare_one(
                     filelists_dir,
@@ -723,12 +765,12 @@ def prepare_missing(
                     catalog,
                     streams,
                     rses,
-                    used,
+                    used_by_source[source],
                     bytes_per_job,
                     target_rate_gbps,
-                chosen.get((source, dest), ()),
-                _datasets_arg(datasets, source, dest),
-            )
+                    chosen.get((source, dest), ()),
+                    _datasets_arg(datasets, source, dest),
+                )
             except PrepareError as exc:
                 failures.append(str(exc))
     finally:
@@ -828,32 +870,33 @@ def _prepare_one(
         f"({selected} bytes) under {directory}"
     )
     start = _next_job_index(directory)
-    for offset, files in enumerate(fresh):
-        _write_job(directory / f"job_{start + offset}.csv", files)
-    if start == 0:
-        n_files = sum(len(files) for files in fresh)
-        _upsert_link(
-            filelists_dir,
-            source,
-            dest,
-            rate,
-            rses[key],
-            bytes_per_job,
-            n_jobs=len(fresh),
-            n_files=n_files,
-            selected_bytes=selected,
-            datasets=datasets_text,
-        )
-    else:
-        _upsert_link(
-            filelists_dir,
-            source,
-            dest,
-            rate,
-            rses[key],
-            bytes_per_job,
-            datasets=datasets_text,
-        )
+    prior_jobs, prior_files, prior_bytes = _visible_totals(directory)
+    paths = [directory / f"job_{start + offset}.csv" for offset in range(len(fresh))]
+    for path, files in zip(paths, fresh, strict=True):
+        _stage_job(path, files)
+    _upsert_link(
+        filelists_dir,
+        source,
+        dest,
+        rate,
+        rses[key],
+        bytes_per_job,
+        datasets=datasets_text,
+    )
+    for path in paths:
+        _publish_job(path)
+    _upsert_link(
+        filelists_dir,
+        source,
+        dest,
+        rate,
+        rses[key],
+        bytes_per_job,
+        n_jobs=prior_jobs + len(fresh),
+        n_files=prior_files + sum(len(files) for files in fresh),
+        selected_bytes=prior_bytes + selected,
+        datasets=datasets_text,
+    )
     log_step(f"wrote {len(fresh)} job lists for {source} -> {dest}")
 
 
@@ -960,6 +1003,22 @@ def _numbered_jobs(directory: Path) -> list[tuple[int, Path]]:
     return sorted(numbered)
 
 
+def _visible_totals(directory: Path) -> tuple[int, int, int]:
+    """Jobs, file rows, and bytes in ``job_N.csv`` files that are already visible."""
+    jobs = _job_paths(directory)
+    n_files = 0
+    selected_bytes = 0
+    for path in jobs:
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            for row in reader:
+                n_files += 1
+                raw = (row.get("bytes") or "").strip()
+                if raw:
+                    selected_bytes += int(raw)
+    return len(jobs), n_files, selected_bytes
+
+
 def _list_bytes(path: Path) -> int:
     total = 0
     with path.open(encoding="utf-8", newline="") as handle:
@@ -971,16 +1030,17 @@ def _list_bytes(path: Path) -> int:
     return total
 
 
-def _used_lfns(filelists_dir: Path) -> set[str]:
+def _used_lfns(filelists_dir: Path, source: str) -> set[str]:
+    """LFNs already listed for this source. Another source's lists are not reserved."""
     used: set[str] = set()
     root = filelists_dir / "filelists"
     if not root.is_dir():
         return used
-    for path in root.glob("*/job_*.csv"):
+    for path in root.glob(f"{source}__*/job_*.csv"):
         with path.open(encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             for row in reader:
-                lfn = (row.get("lfn") or "").strip()
+                lfn = _row_lfn(row)
                 if lfn:
                     used.add(lfn)
     return used
@@ -1005,7 +1065,8 @@ def _take_unused(
     return chosen, False
 
 
-def _write_job(path: Path, files: list[FileRecord]) -> None:
+def _stage_job(path: Path, files: list[FileRecord]) -> None:
+    """Write ``job_N.csv.tmp``. ``_numbered_jobs`` ignores that name."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".csv.tmp")
     with temporary.open("w", encoding="utf-8", newline="") as handle:
@@ -1013,7 +1074,10 @@ def _write_job(path: Path, files: list[FileRecord]) -> None:
         writer.writerow(("lfn", "bytes", "rse"))
         for record in files:
             writer.writerow((record.lfn, record.size_bytes, record.rse))
-    temporary.replace(path)
+
+
+def _publish_job(path: Path) -> None:
+    path.with_suffix(".csv.tmp").replace(path)
 
 
 def _upsert_link(
@@ -1031,18 +1095,7 @@ def _upsert_link(
 ) -> None:
     directory = filelists_dir / "filelists" / f"{source}__{dest}"
     if n_jobs is None or n_files is None or selected_bytes is None:
-        jobs = _job_paths(directory)
-        n_jobs = len(jobs)
-        n_files = 0
-        selected_bytes = 0
-        for path in jobs:
-            with path.open(encoding="utf-8", newline="") as handle:
-                reader = csv.DictReader(handle)
-                for row in reader:
-                    n_files += 1
-                    raw = (row.get("bytes") or "").strip()
-                    if raw:
-                        selected_bytes += int(raw)
+        n_jobs, n_files, selected_bytes = _visible_totals(directory)
     row = {
         "source": source,
         "dest": dest,

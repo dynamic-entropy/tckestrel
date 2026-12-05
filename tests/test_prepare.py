@@ -1273,3 +1273,316 @@ def test_oracle_catalog_filters_replicas_with_the_tier_pattern() -> None:
     assert "REGEXP_LIKE" in conn.sql[0]
     assert conn.binds[0]["tier_re"] == "(^|/)(AOD)(/|$)"
     assert conn.binds[0]["rse"] == "T2_CH_CERN"
+
+
+def test_the_same_path_on_two_disks_is_prepared_for_both_sources(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL\nT2_CH_CERN,0.1\nT1_DE_KIT,0.1\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+    )
+    cern = "T2_CH_CERN_Disk"
+    kit = "T1_DE_KIT_Disk"
+    path = "/store/mc/a.root"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": cern, "T1_DE_KIT": kit},
+        {
+            cern: [FileRecord(path, 200, cern)],
+            kit: [FileRecord(path, 200, kit)],
+        },
+    )
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    by_source = {cell.source: cell for cell in result.cells}
+    assert [row.lfn for row in by_source["T2_CH_CERN"].jobs[0].files] == [path]
+    assert [row.lfn for row in by_source["T1_DE_KIT"].jobs[0].files] == [path]
+
+
+def test_uncapped_prepare_assigns_the_same_path_on_two_disks(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL\nT2_CH_CERN,0.1\nT1_DE_KIT,0.1\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+        plan={"target_rate_gbps": 0},
+    )
+    cern = "T2_CH_CERN_Disk"
+    kit = "T1_DE_KIT_Disk"
+    path = "/store/mc/a.root"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": cern, "T1_DE_KIT": kit},
+        {
+            cern: [FileRecord(path, 200, cern)],
+            kit: [FileRecord(path, 200, kit)],
+        },
+    )
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert result.ok
+    by_source = {cell.source: cell for cell in result.cells}
+    assert [row.lfn for row in by_source["T2_CH_CERN"].jobs[0].files] == [path]
+    assert [row.lfn for row in by_source["T1_DE_KIT"].jobs[0].files] == [path]
+
+
+def test_prepare_missing_reserves_a_path_only_among_one_sources_destinations(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    listed = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    listed.mkdir(parents=True)
+    (listed / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/a.root,200,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    cern = "T2_CH_CERN_Disk"
+    kit = "T1_DE_KIT_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": cern, "T1_DE_KIT": kit},
+        {
+            cern: [FileRecord("/store/mc/a.root", 200, cern)],
+            kit: [FileRecord("/store/mc/a.root", 200, kit)],
+        },
+    )
+    with pytest.raises(PrepareError, match="T2_CH_CERN,T1_DE_KIT"):
+        prepare_missing(
+            out,
+            [
+                ("T2_CH_CERN", "T1_DE_KIT", 0.1),
+                ("T1_DE_KIT", "T1_US_FNAL", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+    other = out / "filelists" / "T2_CH_CERN__T1_DE_KIT"
+    assert list(other.glob("job_*.csv")) == []
+    written = (out / "filelists" / "T1_DE_KIT__T1_US_FNAL" / "job_0.csv").read_text(
+        encoding="utf-8"
+    )
+    assert "/store/mc/a.root" in written
+
+
+def test_prepare_missing_reserves_a_file_column_for_that_source_only(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    listed = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    listed.mkdir(parents=True)
+    (listed / "job_0.csv").write_text(
+        "file,bytes,rse\n/store/mc/a.root,200,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    cern = "T2_CH_CERN_Disk"
+    kit = "T1_DE_KIT_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": cern, "T1_DE_KIT": kit},
+        {
+            cern: [FileRecord("/store/mc/a.root", 200, cern)],
+            kit: [FileRecord("/store/mc/a.root", 200, kit)],
+        },
+    )
+    with pytest.raises(PrepareError, match="T2_CH_CERN,T1_DE_KIT"):
+        prepare_missing(
+            out,
+            [
+                ("T2_CH_CERN", "T1_DE_KIT", 0.1),
+                ("T1_DE_KIT", "T1_US_FNAL", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+    other = out / "filelists" / "T2_CH_CERN__T1_DE_KIT"
+    assert list(other.glob("job_*.csv")) == []
+    written = (out / "filelists" / "T1_DE_KIT__T1_US_FNAL" / "job_0.csv").read_text(
+        encoding="utf-8"
+    )
+    assert "/store/mc/a.root" in written
+
+
+def test_a_job_file_without_a_links_row_is_not_a_tier_change(tmp_path: Path) -> None:
+    from tckestrel.prepare import guard_dataset_lists, prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    selection = {("T2_CH_CERN", "T1_US_FNAL"): ("AOD",)}
+    guard_dataset_lists(out, selection)
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+        ListCatalog({}, {}),
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+        datasets=selection,
+    )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert (out / "links.csv").read_text(encoding="utf-8").rstrip().endswith(",AOD")
+
+
+def test_an_unrecorded_job_file_with_the_wrong_tier_is_refused(tmp_path: Path) -> None:
+    from tckestrel.prepare import guard_dataset_lists, prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    selection = {("T2_CH_CERN", "T1_US_FNAL"): ("MINIAOD",)}
+    with pytest.raises(PrepareError, match="no datasets row") as excinfo:
+        guard_dataset_lists(out, selection)
+    assert excinfo.value.pairs == (("T2_CH_CERN", "T1_US_FNAL"),)
+    with pytest.raises(PrepareError, match="MINIAOD"):
+        prepare_missing(
+            out,
+            [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+            ListCatalog({}, {}),
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+            datasets=selection,
+        )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert not (out / "links.csv").exists()
+
+
+def test_an_unrecorded_file_column_matching_the_tier_is_kept(tmp_path: Path) -> None:
+    from tckestrel.prepare import guard_dataset_lists, prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "file,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    selection = {("T2_CH_CERN", "T1_US_FNAL"): ("AOD",)}
+    guard_dataset_lists(out, selection)
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+        ListCatalog({}, {}),
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+        datasets=selection,
+    )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert (out / "links.csv").read_text(encoding="utf-8").rstrip().endswith(",AOD")
+
+
+def test_an_unrecorded_file_column_with_the_wrong_tier_is_refused(tmp_path: Path) -> None:
+    from tckestrel.prepare import guard_dataset_lists, prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "file,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    selection = {("T2_CH_CERN", "T1_US_FNAL"): ("MINIAOD",)}
+    with pytest.raises(PrepareError, match="no datasets row") as excinfo:
+        guard_dataset_lists(out, selection)
+    assert excinfo.value.pairs == (("T2_CH_CERN", "T1_US_FNAL"),)
+    with pytest.raises(PrepareError, match="MINIAOD"):
+        prepare_missing(
+            out,
+            [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+            ListCatalog({}, {}),
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+            datasets=selection,
+        )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert not (out / "links.csv").exists()
+
+
+def _datasets_before_job_file(monkeypatch: pytest.MonkeyPatch, out: Path) -> list[tuple[bool, str]]:
+    import tckestrel.prepare as prepare_mod
+
+    seen: list[tuple[bool, str]] = []
+    real = prepare_mod._publish_job
+
+    def spy(path: Path) -> None:
+        if path.name == "job_0.csv":
+            seen.append((path.is_file(), (out / "links.csv").read_text(encoding="utf-8")))
+        real(path)
+
+    monkeypatch.setattr(prepare_mod, "_publish_job", spy)
+    return seen
+
+
+def test_prepare_missing_records_datasets_before_the_job_file_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import csv
+
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    seen = _datasets_before_job_file(monkeypatch, out)
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: [FileRecord("/store/mc/AOD/a.root", 200, rse)]},
+    )
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+        catalog,
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+        datasets={("T2_CH_CERN", "T1_US_FNAL"): ("AOD",)},
+    )
+    assert seen
+    visible, text = seen[0]
+    assert visible is False
+    assert list(csv.DictReader(text.splitlines()))[0]["datasets"] == "AOD"
+    final = list(csv.DictReader((out / "links.csv").open(encoding="utf-8")))
+    assert final[0]["datasets"] == "AOD"
+    assert final[0]["n_jobs"] == "1"
+    assert final[0]["n_files"] == "1"
+    assert (out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv").is_file()
+
+
+def test_write_prepare_records_datasets_before_the_job_file_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import csv
+
+    from tckestrel.prepare import AssignedCell, JobList, write_prepare
+
+    out = tmp_path / "out"
+    seen = _datasets_before_job_file(monkeypatch, out)
+    rse = "T2_CH_CERN_Disk"
+    write_prepare(
+        out,
+        [
+            AssignedCell(
+                source="T2_CH_CERN",
+                dest="T1_US_FNAL",
+                rate_gbps=0.1,
+                rse=rse,
+                jobs=[JobList([FileRecord("/store/mc/AOD/a.root", 200, rse)])],
+                shortfall=False,
+                datasets=("AOD",),
+            )
+        ],
+        200,
+    )
+    assert seen
+    visible, text = seen[0]
+    assert visible is False
+    assert list(csv.DictReader(text.splitlines()))[0]["datasets"] == "AOD"
+    assert (out / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv").is_file()
