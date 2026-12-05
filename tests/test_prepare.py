@@ -789,6 +789,77 @@ def test_an_lfn_is_given_to_one_job_when_tier_queries_overlap(tmp_path: Path) ->
     assert by_dest["T1_DE_KIT"].jobs[0].files == []
 
 
+def test_prepare_without_rules_refuses_lists_labeled_aod(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    (out / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+        "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
+        "filelists/T2_CH_CERN__T1_US_FNAL,AOD\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        filelists_dir=out,
+    )
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: [FileRecord("/store/mc/AOD/new.root", 200, rse)]},
+    )
+    with pytest.raises(PrepareError, match="AOD"):
+        prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    assert catalog.asked == []
+
+
+def test_prepare_missing_with_unrestricted_rules_and_blank_datasets_column(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "out"
+    cell = out / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_0.csv").write_text(original, encoding="utf-8")
+    (out / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+        "T2_CH_CERN,T1_US_FNAL,0.2,T2_CH_CERN_Disk,1,200,200,200,false,1,"
+        "filelists/T2_CH_CERN__T1_US_FNAL,\n",
+        encoding="utf-8",
+    )
+    rse = "T2_CH_CERN_Disk"
+    new_lfn = "/store/mc/AOD/new.root"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {rse: [FileRecord("/store/mc/AOD/keep.root", 200, rse), FileRecord(new_lfn, 200, rse)]},
+    )
+    unrestricted = {("T2_CH_CERN", "T1_US_FNAL"): ()}
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.2)],
+        catalog,
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+        datasets=unrestricted,
+    )
+    assert (cell / "job_0.csv").read_text(encoding="utf-8") == original
+    written = (cell / "job_1.csv").read_text(encoding="utf-8")
+    assert new_lfn in written
+    text = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T2_CH_CERN,T1_US_FNAL,0.2" in text
+    assert text.rstrip().endswith("filelists/T2_CH_CERN__T1_US_FNAL,")
+
+
 def test_prepare_refuses_lists_prepared_for_a_different_tier(tmp_path: Path) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")

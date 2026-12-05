@@ -205,6 +205,22 @@ def load_selection(
         connection.close()
 
 
+def expand_dataset_selection(
+    cells: list[Cell] | list[tuple[str, str, float]],
+    selection: dict[tuple[str, str], tuple[str, ...]],
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Turn a missing-rules ``{}`` into unrestricted ``()`` tiers per pair."""
+    if selection:
+        return selection
+    pairs: list[tuple[str, str]] = []
+    for cell in cells:
+        if isinstance(cell, Cell):
+            pairs.append((cell.source, cell.dest))
+        else:
+            pairs.append((cell[0], cell[1]))
+    return dict.fromkeys(pairs, ())
+
+
 def selection_for(
     config: Config,
     catalog: object,
@@ -576,7 +592,9 @@ def prepare_campaign(
     try:
         log_step(f"selecting files, {bytes_per_job} bytes per job")
         try:
-            selection = selection_for(config, catalog, matrix)
+            selection = expand_dataset_selection(
+                matrix, selection_for(config, catalog, matrix)
+            )
             guard_dataset_lists(config.filelists_dir, selection)
             assigned = assign_cells(
                 [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],

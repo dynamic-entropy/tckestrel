@@ -214,20 +214,23 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
         log.warning("prepare: filelists_dir is required")
     else:
         from tckestrel.prepare import (
+            expand_dataset_selection,
             guard_dataset_lists,
             load_selection,
             record_complete_links,
             short_cells,
         )
 
-        selection: dict | None = {}
-        if config.prepare.datasets:
-            try:
-                selection = load_selection(config, rows)
-                guard_dataset_lists(config.filelists_dir, selection)
-            except PrepareError as exc:
-                log.warning("prepare: %s", exc)
-                selection = None
+        selection: dict | None = None
+        try:
+            resolved: dict[tuple[str, str], tuple[str, ...]] = {}
+            if config.prepare.datasets:
+                resolved = load_selection(config, rows)
+            selection = expand_dataset_selection(rows, resolved)
+            guard_dataset_lists(config.filelists_dir, selection)
+        except PrepareError as exc:
+            log.warning("prepare: %s", exc)
+            selection = None
         if selection is not None:
             try:
                 record_complete_links(
@@ -276,10 +279,20 @@ def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
             "are removed unread"
         )
         _discard_job_lists(config.filelists_dir, rows)
-        _prepare_short(config, rows)
+        from tckestrel.prepare import expand_dataset_selection, guard_dataset_lists
+
+        resolved: dict[tuple[str, str], tuple[str, ...]] = {}
+        if config.prepare.datasets:
+            from tckestrel.prepare import load_selection
+
+            resolved = load_selection(config, rows)
+        selection = expand_dataset_selection(rows, resolved)
+        guard_dataset_lists(config.filelists_dir, selection)
+        _prepare_short(config, rows, datasets=selection)
         return
     from tckestrel.campaign import load_links
     from tckestrel.prepare import (
+        expand_dataset_selection,
         guard_dataset_lists,
         load_selection,
         record_complete_links,
@@ -287,10 +300,9 @@ def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
     )
 
     log_step(f"checking existing lists in {config.filelists_dir}")
-    selection: dict | None = {}
-    if config.prepare.datasets:
-        selection = load_selection(config, rows)
-        guard_dataset_lists(config.filelists_dir, selection)
+    resolved = load_selection(config, rows) if config.prepare.datasets else {}
+    selection = expand_dataset_selection(rows, resolved)
+    guard_dataset_lists(config.filelists_dir, selection)
     try:
         links = load_links(config.filelists_dir)
     except CampaignError:
