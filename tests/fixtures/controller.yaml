@@ -1,6 +1,5 @@
 campaign_id: test-6cell
 matrix: matrix.csv
-filelists_dir: campaign
 
 plan:
   read_size_bytes: 8000000

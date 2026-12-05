@@ -22,12 +22,11 @@ On the schedd host, follow [## systemd](#systemd). Puppet installs the unit late
 
 A production install (`uv sync`) uses the site HTCondor binaries. File lists and the `root://` path come from the Rucio database through `oracledb`. The database credentials are `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD`, and `TCKESTREL_RUCIO_DB_DSN`. HTCondor is imported when `run`, `jobs`, or `rm` talks to a local schedd.
 
-YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to the config file, then the current working directory. `$HOME` and `~` are expanded.
+YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). `TCKESTREL_HOME` is the campaign directory. Relative paths resolve against that home. `$HOME` and `~` are expanded. `-c` / `--config` names the seed file. `tckestrel run --config seed.yaml` still reads `$TCKESTREL_HOME/matrix.csv`.
 
 ```yaml
 campaign_id: cern-fnal
-matrix: cern_fnal.csv
-filelists_dir: filelists/cern-fnal
+matrix: matrix.csv
 
 plan:
   target_rate_gbps: 0.1
@@ -75,16 +74,17 @@ tckestrel COMMAND -c/--config YAML
 | `--validate` | render, run | `xrdhover validate job.json` |
 
 ```sh
-uv run tckestrel plan --config examples/controller.yaml
-uv run tckestrel payload --config examples/controller.yaml
-uv run tckestrel run --config examples/controller.yaml --run-once --dry-run
-uv run tckestrel run --config examples/controller.yaml --run-once
-uv run tckestrel run --config examples/controller.yaml
-uv run tckestrel jobs --config examples/controller.yaml
-uv run tckestrel rm --config examples/controller.yaml
+# $TCKESTREL_HOME contains controller.yaml and matrix.csv
+uv run tckestrel plan
+uv run tckestrel payload
+uv run tckestrel run --run-once --dry-run
+uv run tckestrel run --run-once
+uv run tckestrel run
+uv run tckestrel jobs
+uv run tckestrel rm
 ```
 
-`tckestrel run` reads `loop.desired_dir` at the start of every pass when that key is set. The pass follows `latest` to a snapshot of `matrix.csv` and `controller.yaml`. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. The pass applies that snapshot, including a `prepare.datasets` change, sleeps 60 seconds, and then runs again. [docs/superpowers/specs/2026-12-03-desired-state-design.md](docs/superpowers/specs/2026-12-03-desired-state-design.md).
+`tckestrel run` seeds `controlroom/latest` when that link is missing, then follows the snapshot. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. Edits go through `tckestrel desired new` and `tckestrel desired commit`. The contract is [docs/configuration.md](docs/configuration.md).
 
 `tckestrel run` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 
@@ -104,7 +104,7 @@ tckestrel --log-level DEBUG run -c controller.yaml
 
 ## systemd
 
-Puppet installs the unit. The operator does not install it, and does not run `sudo`. `deploy/tckestrel.service` stays in the repo with its placeholders (`__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_CONFIG__`, `__TCKESTREL_LOG__`, `__TCKESTREL_PROXY__`, `__TCKESTREL_ENV__`). `ExecStart` is `__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__`. `prom_path` stays in the YAML. The service runs this checkout. It runs the venv binary. It does not use uv, and it does not use AFS.
+Puppet installs the unit. The operator does not install it, and does not run `sudo`. `deploy/tckestrel.service` stays in the repo with its placeholders (`__TCKESTREL_USER__`, `__TCKESTREL_WORKDIR__`, `__TCKESTREL_BIN__`, `__TCKESTREL_HOME__`, `__TCKESTREL_LOG__`, `__TCKESTREL_PROXY__`, `__TCKESTREL_ENV__`). `Environment=TCKESTREL_HOME=__TCKESTREL_HOME__`. `ExecStart` is `__TCKESTREL_BIN__ run`. `WorkingDirectory` stays the checkout. `prom_path` stays in the YAML. The service runs this checkout. It runs the venv binary. It does not use uv, and it does not use AFS.
 
 Until that unit exists, run the same binary as user `rchauhan`. This example is vocms059. Another host uses the same steps with its own paths.
 
@@ -139,11 +139,11 @@ voms-proxy-info -file secrets/x509up -timeleft
 
 Condor token files are not required on vocms059. Leave `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` and `_condor_SEC_TOKEN_DIRECTORY` unset there so the host Condor config authenticates the submit. Setting them forces IDTOKENS. On another machine, token files go in `secrets/tokens`, and the process uses that directory when it contains a token file.
 
-Start the controller from this checkout. One process only. Do not clone a second copy. No environment variables need to be exported.
+Start the controller from this checkout. One process only. Do not clone a second copy. `TCKESTREL_HOME` is the campaign directory. It holds `controller.yaml` and `matrix.csv`. Copy [examples/controller.yaml](examples/controller.yaml) and the rate table there under those names.
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
-.venv/bin/tckestrel run -c examples/controller.yaml
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel run
 ```
 
 Ctrl-C stops that process. Stopping the process leaves the jobs in the queue. After Puppet installs the unit, `systemctl stop` does the same thing. Stopping the service leaves the jobs in the queue.
@@ -157,13 +157,21 @@ UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
   /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 ```
 
-Then start the run command again. `git pull` follows the branch that is checked out. `secrets/tckestrel.env` is tracked with empty values, so a pull that changes that template can conflict with the values you filled in; keep your values and do not commit them. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. A YAML change is the same: stop, then start the run command again. The run reads `examples/controller.yaml` and the matrix it names. It writes the file lists under `filelists_dir` from the database. Do not copy a file-list directory into the checkout.
+Then start the run command again. `git pull` follows the branch that is checked out. `secrets/tckestrel.env` is tracked with empty values, so a pull that changes that template can conflict with the values you filled in; keep your values and do not commit them. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. Restarting leaves `controlroom/latest` where it is. A controller change opens a draft, edits it, and publishes it:
+
+```sh
+cd /home/grid/rchauhan/tckestrel
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel desired new
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel desired commit
+```
+
+The run reads the snapshot `latest` names. It writes the file lists under `prepare/` from the database. Do not copy a file-list directory into the checkout.
 
 Watch the queue from a second shell. No `PATH` and no `uv`:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
-.venv/bin/tckestrel jobs -c examples/controller.yaml
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel jobs
 ```
 
 A job that is holding the link is `Running`, `MachineAttrGLIDEIN_CMSSite0` is the destination in the matrix, and the byte count increases across two queries. `JobStatus` 5 is Condor Held, which means the job is stuck.
@@ -172,7 +180,7 @@ To remove the queued campaign jobs from the schedd, from this checkout:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
-.venv/bin/tckestrel rm -c examples/controller.yaml
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel rm
 ```
 
 Stderr lines in the log use the logging format above. The unit does not set a level. The default is `INFO`.
@@ -202,7 +210,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `should_transfer_output` | `YES` (`results/` and stdout/stderr back to the job dir) |
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |
-| `log` | `{filelists_dir}/.tckestrel/condor.log` (campaign event log) |
+| `log` | `$TCKESTREL_HOME/run/condor.log` (campaign event log) |
 | `job_machine_attrs` | `GLIDEIN_CMSSite` (copied onto the job as `MachineAttrGLIDEIN_CMSSite0`) |
 | `x509userproxy` | always `X509_USER_PROXY` (must be a file at submit). Storage proxy for xrdhover, not Condor IDTOKENS. |
 | `request_cpus` | `submit.requirements.cpus` (default `1`) |

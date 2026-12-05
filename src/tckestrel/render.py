@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tckestrel.cache import PrefixCache
 from tckestrel.config import Config, job_duration_s
+from tckestrel.home import job_dir
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.resolve import ResolvedSlice, cache_file, resolve_cell
 from tckestrel.rucio_backend import RucioBackend
@@ -103,10 +104,10 @@ def index_filelist_name(index: int) -> str:
     return f"files_{index}.txt"
 
 
-def default_out_dir(config: Config, source: str, dest: str, job_id: str) -> Path:
-    if config.filelists_dir is None:
-        raise RenderError("filelists_dir is required to render a job")
-    return config.filelists_dir / ".tckestrel" / "jobs" / f"{source}__{dest}" / job_id
+def default_out_dir(config: Config, source: str, dest: str, index: int) -> Path:
+    if index < 0:
+        raise RenderError("job index must be >= 0")
+    return job_dir(config.home, source, dest, index)
 
 
 def find_planned_cell(config: Config, source: str, dest: str) -> PlannedCell:
@@ -260,8 +261,9 @@ def render_cell(
         cache=store,
         site_map=site_map,
     )
+    index = 0 if only_index is None else only_index
     issued = job_id or link_id(stamped.source, stamped.dest)
-    dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, issued)
+    dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, index)
     dest_dir.mkdir(parents=True, exist_ok=True)
     duration_s = (
         job_duration_s(config.plan.wall_s, only_index, planned.n_jobs)

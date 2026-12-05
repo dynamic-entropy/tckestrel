@@ -13,6 +13,7 @@ from tckestrel.campaign import (
     load_sidecar_rows,
 )
 from tckestrel.config import Config
+from tckestrel.home import prepare_dir, run_dir
 from tckestrel.lfn2pfn import TfcBackend
 from tckestrel.pfn import ParsedPfn, PfnError, parse_root_pfn
 from tckestrel.plan import PlannedCell, build_plan
@@ -41,9 +42,7 @@ def default_backend() -> RucioBackend:
 
 
 def cache_file(config: Config) -> Path:
-    if config.filelists_dir is None:
-        raise ResolveError("filelists_dir is required to resolve PFNs")
-    return config.filelists_dir / ".tckestrel" / "rse_prefix.json"
+    return run_dir(config.home) / "rse_prefix.json"
 
 
 def find_site_map(config: Config, override: Path | None = None) -> Path | None:
@@ -51,10 +50,6 @@ def find_site_map(config: Config, override: Path | None = None) -> Path | None:
         return override
     if config.site_map is not None:
         return config.site_map
-    if config.filelists_dir is not None:
-        candidate = config.filelists_dir / "site_map.csv"
-        if candidate.is_file():
-            return candidate
     return None
 
 
@@ -123,11 +118,8 @@ def resolve_cell(
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
 ) -> ResolvedSlice:
-    if config.filelists_dir is None:
-        raise ResolveError("filelists_dir is required to resolve PFNs")
-
     try:
-        links = load_links(config.filelists_dir)
+        links = load_links(prepare_dir(config.home))
     except CampaignError as exc:
         raise ResolveError(str(exc)) from exc
     link: Link | None = links.get((source, dest))

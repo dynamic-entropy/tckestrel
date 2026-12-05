@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
 
 from tckestrel.config import Config, ConfigError, load_config, resolve_path
+from tckestrel.home import controlroom
 from tckestrel.matrix import Cell, MatrixError, load_cells
 from tckestrel.plan import PlanError, jobs_for_rate
 
@@ -17,10 +20,8 @@ _STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{6}Z$")
 _STATES = frozenset({"running", "paused", "stopped"})
 _IDENTITY = (
     ("campaign_id", "campaign_id"),
-    ("filelists_dir", "filelists_dir"),
     ("submit.condor_pool", "condor_pool"),
     ("submit.condor_schedd", "condor_schedd"),
-    ("loop.desired_dir", "desired_dir"),
 )
 
 
@@ -39,19 +40,33 @@ class DesiredState:
     config: Config | None = None
 
 
+def _stamp_link(link: Path) -> str:
+    if not link.is_symlink():
+        raise DesiredError(f"{link.name} is not a symlink")
+    target = Path(os.readlink(link))
+    if target.is_absolute() or len(target.parts) != 1 or not _STAMP.match(target.name):
+        raise DesiredError(
+            f"{link.name} must name a snapshot directory YYYY-MM-DDTHHMMSSZ"
+        )
+    return target.name
+
+
 def load_desired(directory: str | Path, bootstrap: Config) -> DesiredState:
     """Follow ``latest`` once and read ``matrix.csv`` plus ``controller.yaml``."""
     root = Path(directory)
     latest = root / "latest"
     if not latest.is_symlink():
         raise DesiredError("latest is not a symlink")
-    raw_link = os.readlink(latest)
-    target = Path(raw_link)
-    if target.is_absolute() or len(target.parts) != 1 or not _STAMP.match(target.name):
-        raise DesiredError(
-            "latest must name a snapshot directory YYYY-MM-DDTHHMMSSZ"
-        )
-    snapshot = root / target
+    snapshot = root / _stamp_link(latest)
+    return _adopt_snapshot(snapshot, bootstrap)
+
+
+def _adopt_snapshot(
+    snapshot: Path,
+    bootstrap: Config | None,
+    *,
+    home: Path | None = None,
+) -> DesiredState:
     matrix_path = snapshot / "matrix.csv"
     controller_path = snapshot / "controller.yaml"
     if not matrix_path.is_file():
@@ -61,21 +76,29 @@ def load_desired(directory: str | Path, bootstrap: Config) -> DesiredState:
     raw = _read_controller(controller_path)
     state, reason = _require_control(raw)
     _require_sibling_matrix(raw.get("matrix"), snapshot)
-    base = (
-        bootstrap.source_path.parent
-        if bootstrap.source_path is not None
-        else Path.cwd()
-    )
+    if home is not None:
+        campaign_home = home
+    elif bootstrap is not None:
+        campaign_home = bootstrap.home
+    else:
+        raise DesiredError("snapshot has no home")
     try:
-        loaded = load_config(controller_path, path_base=base)
+        loaded = load_config(
+            controller_path,
+            path_base=campaign_home,
+            home=campaign_home,
+            matrix_base=snapshot,
+        )
     except ConfigError as exc:
         raise DesiredError(str(exc)) from exc
     adopted = replace(
         loaded,
         matrix=matrix_path.resolve(),
-        source_path=bootstrap.source_path,
+        source_path=bootstrap.source_path if bootstrap is not None else controller_path,
+        home=campaign_home,
     )
-    _require_identity(bootstrap, adopted)
+    if bootstrap is not None:
+        _require_identity(bootstrap, adopted)
     try:
         cells = load_cells(matrix_path)
     except MatrixError as exc:
@@ -89,7 +112,7 @@ def load_desired(directory: str | Path, bootstrap: Config) -> DesiredState:
             except PlanError as exc:
                 raise DesiredError(str(exc)) from exc
     return DesiredState(
-        name=target.name,
+        name=snapshot.name,
         state=state,
         reason=reason,
         cells=tuple(cells),
@@ -109,6 +132,24 @@ def publish_snapshot(
     The new directory is complete before ``latest.new`` is renamed over
     ``latest``.
     """
+    snapshot = _write_snapshot(
+        directory,
+        matrix_text=matrix_text,
+        controller_text=controller_text,
+        stamp=stamp,
+    )
+    _point_latest(snapshot.parent, stamp)
+    return snapshot
+
+
+def _write_snapshot(
+    directory: str | Path,
+    *,
+    matrix_text: str,
+    controller_text: str,
+    stamp: str,
+) -> Path:
+    """Write one snapshot directory. ``latest`` stays where it is."""
     if not _STAMP.match(stamp):
         raise DesiredError("snapshot name must be YYYY-MM-DDTHHMMSSZ")
     try:
@@ -126,12 +167,149 @@ def publish_snapshot(
     snapshot.mkdir()
     (snapshot / "matrix.csv").write_text(matrix_text, encoding="utf-8")
     (snapshot / "controller.yaml").write_text(controller_text, encoding="utf-8")
+    return snapshot
+
+
+def _point_latest(root: Path, stamp: str) -> None:
     pending = root / "latest.new"
     if pending.is_symlink() or pending.exists():
         pending.unlink()
     pending.symlink_to(stamp)
     pending.replace(root / "latest")
+
+
+def utc_stamp(now: datetime | None = None) -> str:
+    moment = now if now is not None else datetime.now(timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H%M%SZ")
+
+
+def _controller_for_snapshot(text: str) -> str:
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise DesiredError(f"controller.yaml: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise DesiredError("controller.yaml must be a mapping")
+    raw["matrix"] = "matrix.csv"
+    if raw.get("state") in (None, "") and raw.get("reason") in (None, ""):
+        raw["state"] = "running"
+        raw["reason"] = "start"
+    return yaml.safe_dump(raw, sort_keys=False)
+
+
+def seed_latest(config: Config, *, stamp: str | None = None) -> Path | None:
+    """Copy the seed into ``controlroom`` when ``latest`` is missing."""
+    root = controlroom(config.home)
+    latest = root / "latest"
+    if latest.is_symlink():
+        return None
+    if latest.exists():
+        raise DesiredError("latest is not a symlink")
+    if config.source_path is None or not config.source_path.is_file():
+        raise DesiredError("controller.yaml is missing")
+    matrix_path = config.home / "matrix.csv"
+    if not matrix_path.is_file():
+        raise DesiredError(f"matrix.csv not found: {matrix_path}")
+    issued = stamp or utc_stamp()
+    snapshot = _write_snapshot(
+        root,
+        matrix_text=matrix_path.read_text(encoding="utf-8"),
+        controller_text=_controller_for_snapshot(
+            config.source_path.read_text(encoding="utf-8")
+        ),
+        stamp=issued,
+    )
+    try:
+        _adopt_snapshot(snapshot, config)
+    except DesiredError:
+        shutil.rmtree(snapshot)
+        raise
+    _point_latest(root, issued)
     return snapshot
+
+
+def open_campaign(config_path: str | None = None) -> Config:
+    """The snapshot ``latest`` names, or the seed when that link is absent.
+
+    A present ``latest`` is the campaign. The seed file and the home
+    ``matrix.csv`` are read only to create the first snapshot.
+    """
+    from tckestrel.config import open_seed
+    from tckestrel.home import remember_home
+
+    home = remember_home()
+    latest = controlroom(home) / "latest"
+    if not latest.is_symlink() and not latest.exists():
+        return open_seed(config_path)
+    loaded = _adopt_snapshot(
+        controlroom(home) / _stamp_link(latest),
+        None,
+        home=home,
+    )
+    if loaded.config is None:
+        raise DesiredError("snapshot has no controller")
+    return loaded.config
+
+
+def active_config(seed: Config) -> Config:
+    """The snapshot ``latest`` names, or the seed when no snapshot exists."""
+    latest = controlroom(seed.home) / "latest"
+    if not latest.is_symlink() and not latest.exists():
+        return seed
+    loaded = load_desired(controlroom(seed.home), seed)
+    if loaded.config is None:
+        raise DesiredError("snapshot has no controller")
+    return loaded.config
+
+
+def open_draft(config: Config, *, stamp: str | None = None) -> Path:
+    """Copy ``latest`` into a new stamp and point ``draft`` at it."""
+    root = controlroom(config.home)
+    latest = root / "latest"
+    if not latest.is_symlink():
+        raise DesiredError("latest is missing")
+    draft = root / "draft"
+    if draft.is_symlink() or draft.exists():
+        raise DesiredError("draft already exists")
+    source = root / _stamp_link(latest)
+    issued = stamp or utc_stamp()
+    if not _STAMP.match(issued):
+        raise DesiredError("snapshot name must be YYYY-MM-DDTHHMMSSZ")
+    dest = root / issued
+    if dest.exists():
+        raise DesiredError(f"snapshot exists: {issued}")
+    dest.mkdir()
+    (dest / "controller.yaml").write_text(
+        _matrix_key_is_sibling((source / "controller.yaml").read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
+    (dest / "matrix.csv").write_text(
+        (source / "matrix.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    draft.symlink_to(issued)
+    return dest
+
+
+def commit_draft(config: Config) -> Path:
+    """Point ``latest`` at ``draft`` after the draft parses. Leave both on failure."""
+    root = controlroom(config.home)
+    draft = root / "draft"
+    if not draft.is_symlink():
+        raise DesiredError("draft is missing")
+    name = _stamp_link(draft)
+    current = load_desired(root, config)
+    if current.config is None:
+        raise DesiredError("snapshot has no controller")
+    _adopt_snapshot(root / name, current.config)
+    pending = root / "latest.new"
+    if pending.is_symlink() or pending.exists():
+        pending.unlink()
+    pending.symlink_to(name)
+    pending.replace(root / "latest")
+    if draft.is_symlink() or draft.exists():
+        draft.unlink()
+    return root / name
 
 
 def _read_controller(path: Path) -> dict:
@@ -158,6 +336,28 @@ def _require_control(raw: dict) -> tuple[str, str]:
     return state, reason.strip()
 
 
+def _matrix_key_is_sibling(text: str) -> str:
+    """Point the top-level ``matrix`` key at this snapshot's ``matrix.csv``.
+
+    The rest of the file, including comments, stays as it was.
+    """
+    lines = text.splitlines(keepends=True)
+    replaced = False
+    for index, line in enumerate(lines):
+        if line.startswith("matrix:"):
+            ending = ""
+            if line.endswith("\r\n"):
+                ending = "\r\n"
+            elif line.endswith("\n"):
+                ending = "\n"
+            lines[index] = f"matrix: matrix.csv{ending}"
+            replaced = True
+            break
+    if not replaced:
+        raise DesiredError("matrix must name matrix.csv in the snapshot")
+    return "".join(lines)
+
+
 def _require_sibling_matrix(raw_matrix: object, snapshot: Path) -> None:
     sibling = (snapshot / "matrix.csv").resolve()
     if not isinstance(raw_matrix, str) or not raw_matrix.strip():
@@ -169,13 +369,11 @@ def _require_sibling_matrix(raw_matrix: object, snapshot: Path) -> None:
 def _identity(config: Config, name: str) -> object:
     if name == "campaign_id":
         return config.campaign_id
-    if name == "filelists_dir":
-        return config.filelists_dir
     if name == "condor_pool":
         return config.submit.condor_pool
     if name == "condor_schedd":
         return config.submit.condor_schedd
-    return config.loop.desired_dir
+    raise DesiredError(f"unknown identity {name}")
 
 
 def _require_identity(bootstrap: Config, adopted: Config) -> None:

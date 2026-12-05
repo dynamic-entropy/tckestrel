@@ -1,6 +1,7 @@
 from dataclasses import replace
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -503,7 +504,7 @@ def test_submit_cell_dry_run_writes_sub(
     assert f"-C {DEFAULT_CMSSW}" in text
     assert "xrdhover" in text
     assert "logs/$(Cluster).$(Process).out" in text
-    assert str((fixtures_dir / "campaign" / ".tckestrel" / "condor.log").resolve()) in text
+    assert str((fixtures_dir / "run" / "condor.log").resolve()) in text
     assert "when_to_transfer_output" in text
     assert "request_memory" in text
     assert "keep_claim_idle" in text
@@ -540,6 +541,7 @@ def test_submit_cell_writes_yaml_arch(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="arch",
@@ -567,6 +569,7 @@ def test_submit_cell_sets_xrd_loglevel(
     fixtures_dir: Path, tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="debug",

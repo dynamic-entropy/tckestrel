@@ -19,7 +19,7 @@ MATRIX = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
 
 
 def _bootstrap(tmp_path: Path, *, desired: Path, target_rate: float = 0.1) -> Path:
-    lists = tmp_path / "lists"
+    lists = tmp_path / "prepare"
     lists.mkdir(exist_ok=True)
     (tmp_path / "startup.csv").write_text(MATRIX, encoding="utf-8")
     return dump_controller(
@@ -54,7 +54,7 @@ def _publish(
 
 
 def test_publish_and_load_round_trip(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(boot, desired)
     loaded = load_desired(desired, load_config(boot))
@@ -66,7 +66,7 @@ def test_publish_and_load_round_trip(tmp_path: Path) -> None:
     ]
     assert loaded.config is not None
     assert loaded.config.matrix == (desired / loaded.name / "matrix.csv").resolve()
-    assert loaded.config.filelists_dir == load_config(boot).filelists_dir
+    assert loaded.config.home == load_config(boot).home
     assert loaded.config.source_path == load_config(boot).source_path
 
 
@@ -126,7 +126,7 @@ def test_invalid_utf8_controller_is_rejected(tmp_path: Path) -> None:
 
 
 def test_invalid_utf8_matrix_is_rejected(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(boot, desired, state="paused", reason="hold")
     matrix = desired / "2026-12-03T161200Z" / "matrix.csv"
@@ -136,7 +136,7 @@ def test_invalid_utf8_matrix_is_rejected(tmp_path: Path) -> None:
 
 
 def test_an_unreadable_controller_file_is_rejected(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(boot, desired, state="paused", reason="hold")
     controller = desired / "2026-12-03T161200Z" / "controller.yaml"
@@ -149,7 +149,7 @@ def test_an_unreadable_controller_file_is_rejected(tmp_path: Path) -> None:
 
 
 def test_a_rate_that_is_not_a_multiple_is_rejected(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(
         boot,
@@ -173,7 +173,7 @@ def test_a_rate_that_is_not_a_multiple_is_rejected(tmp_path: Path) -> None:
 
 
 def test_a_non_finite_rate_is_rejected(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(
         boot,
@@ -186,7 +186,7 @@ def test_a_non_finite_rate_is_rejected(tmp_path: Path) -> None:
 
 
 def test_a_changed_schedd_is_rejected(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     raw = yaml.safe_load(snapshot_controller(boot, state="running", reason="move"))
     raw["submit"]["condor_schedd"] = "other.cern.ch"
@@ -200,8 +200,24 @@ def test_a_changed_schedd_is_rejected(tmp_path: Path) -> None:
         load_desired(desired, load_config(boot))
 
 
+def test_absolute_sibling_matrix_is_accepted(tmp_path: Path) -> None:
+    desired = tmp_path / "controlroom"
+    boot = _bootstrap(tmp_path, desired=desired)
+    stamp = "2026-12-05T120000Z"
+    _publish(boot, desired, stamp=stamp)
+    snapshot = desired / stamp
+    controller = snapshot / "controller.yaml"
+    raw = yaml.safe_load(controller.read_text(encoding="utf-8"))
+    raw["matrix"] = str((snapshot / "matrix.csv").resolve())
+    controller.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    loaded = load_desired(desired, load_config(boot))
+    assert loaded.config is not None
+    assert loaded.config.matrix == (snapshot / "matrix.csv").resolve()
+    assert loaded.config.home == tmp_path.resolve()
+
+
 def test_matrix_must_name_the_sibling_file(tmp_path: Path) -> None:
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(boot, desired, matrix="cern_fnal.csv")
     with pytest.raises(DesiredError, match="matrix.csv"):
@@ -209,9 +225,9 @@ def test_matrix_must_name_the_sibling_file(tmp_path: Path) -> None:
 
 
 def test_relative_filelists_dir_resolves_like_the_process_file(tmp_path: Path) -> None:
-    lists = tmp_path / "lists"
+    lists = tmp_path / "prepare"
     lists.mkdir()
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     (tmp_path / "startup.csv").write_text(MATRIX, encoding="utf-8")
     boot = dump_controller(
         tmp_path / "boot.yaml",
@@ -224,14 +240,14 @@ def test_relative_filelists_dir_resolves_like_the_process_file(tmp_path: Path) -
     _publish(boot, desired)
     loaded = load_desired(desired, load_config(boot))
     assert loaded.config is not None
-    assert loaded.config.filelists_dir == load_config(boot).filelists_dir
+    assert loaded.config.home == load_config(boot).home
 
 
 def test_next_pass_adopts_a_new_snapshot_and_keeps_a_bad_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     configure("INFO")
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(boot, desired, state="paused", reason="first", stamp="2026-12-03T120000Z")
     seen: list[str] = []
@@ -285,7 +301,7 @@ def test_first_unreadable_snapshot_exits_2(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     configure("INFO")
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     snapshot = desired / "2026-12-03T120000Z"
     snapshot.mkdir(parents=True)
     (snapshot / "matrix.csv").write_text(MATRIX, encoding="utf-8")
@@ -301,7 +317,9 @@ def test_first_unreadable_snapshot_exits_2(
         clock=lambda: 0.0,
     )
     assert code == 2
-    assert "ERROR tckestrel.run: desired state rejected:" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "ERROR tckestrel.run:" in err
+    assert "controller.yaml" in err
 
 
 def test_a_later_unreadable_snapshot_keeps_the_adopted_one(
@@ -310,7 +328,7 @@ def test_a_later_unreadable_snapshot_keeps_the_adopted_one(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     configure("INFO")
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
     _publish(boot, desired, state="paused", reason="first", stamp="2026-12-03T120000Z")
     seen: list[str] = []
@@ -343,3 +361,167 @@ def test_a_later_unreadable_snapshot_keeps_the_adopted_one(
     assert code == 0
     assert seen == ["2026-12-03T120000Z", "2026-12-03T120000Z"]
     assert "WARNING tckestrel.run: desired state rejected:" in capsys.readouterr().err
+
+
+def _seed_home(tmp_path: Path) -> Path:
+    matrix = tmp_path / "rates.csv"
+    matrix.write_text(MATRIX, encoding="utf-8")
+    return dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        campaign_id="home-campaign",
+        plan={"target_rate_gbps": 0.1},
+        submit={"condor_pool": "pool.example", "condor_schedd": "schedd.example"},
+    )
+
+
+def test_rejected_seed_leaves_latest_absent_for_a_retry(tmp_path: Path) -> None:
+    from tckestrel.desired import seed_latest
+
+    matrix = tmp_path / "rates.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.15\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        plan={"target_rate_gbps": 0.1},
+    )
+    config = load_config(yaml_path)
+    stamp = "2026-12-05T120000Z"
+    with pytest.raises(DesiredError, match="integer multiple"):
+        seed_latest(config, stamp=stamp)
+    room = tmp_path / "controlroom"
+    assert not (room / "latest").exists()
+    assert not (room / stamp).exists()
+    (tmp_path / "matrix.csv").write_text(
+        "source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8"
+    )
+    seeded = seed_latest(config, stamp=stamp)
+    assert seeded == room / stamp
+    assert (room / "latest").readlink() == Path(stamp)
+
+
+def test_latest_is_readable_after_the_seed_is_removed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tckestrel.cli import main
+    from tckestrel.desired import open_campaign, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    seed_latest(load_config(yaml_path), stamp="2026-12-05T120000Z")
+    yaml_path.write_text("campaign_id: [\n", encoding="utf-8")
+    (tmp_path / "matrix.csv").unlink()
+    code = main(["plan"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "T2_CH_CERN" in captured.out
+    assert "T1_US_FNAL" in captured.out
+    assert open_campaign().campaign_id == "home-campaign"
+
+
+def test_a_later_snapshot_cannot_change_the_established_identity(tmp_path: Path) -> None:
+    from tckestrel.desired import load_desired, open_campaign, publish_snapshot, seed_latest
+    from tckestrel.home import controlroom
+
+    yaml_path = _seed_home(tmp_path)
+    seeded = seed_latest(load_config(yaml_path), stamp="2026-12-05T120000Z")
+    assert seeded is not None
+    yaml_path.unlink()
+    (tmp_path / "matrix.csv").unlink()
+    established = open_campaign()
+    raw = yaml.safe_load((seeded / "controller.yaml").read_text(encoding="utf-8"))
+    raw["campaign_id"] = "other-campaign"
+    publish_snapshot(
+        controlroom(tmp_path),
+        matrix_text=MATRIX,
+        controller_text=yaml.safe_dump(raw),
+        stamp="2026-12-05T130000Z",
+    )
+    with pytest.raises(DesiredError, match="campaign_id changed"):
+        load_desired(controlroom(tmp_path), established)
+
+
+def test_open_draft_points_matrix_at_the_new_sibling(tmp_path: Path) -> None:
+    from tckestrel.desired import commit_draft, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    seeded = seed_latest(config, stamp="2026-12-05T120000Z")
+    assert seeded is not None
+    controller = seeded / "controller.yaml"
+    original = controller.read_text(encoding="utf-8")
+    absolute = str((seeded / "matrix.csv").resolve())
+    controller.write_text(
+        original.replace("matrix: matrix.csv", f"matrix: {absolute}", 1),
+        encoding="utf-8",
+    )
+    draft = open_draft(config, stamp="2026-12-05T130000Z")
+    copied = (draft / "controller.yaml").read_text(encoding="utf-8")
+    assert "matrix: matrix.csv\n" in copied
+    assert absolute not in copied
+    assert absolute in controller.read_text(encoding="utf-8")
+    assert commit_draft(config) == draft
+
+
+def test_seed_latest_runs_only_when_latest_is_missing(tmp_path: Path) -> None:
+    from tckestrel.desired import seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    first = seed_latest(config, stamp="2026-12-05T120000Z")
+    assert first == tmp_path / "controlroom" / "2026-12-05T120000Z"
+    stamped = (first / "controller.yaml").read_text(encoding="utf-8")
+    assert "state: running" in stamped
+    assert "reason: start" in stamped
+    yaml_path.write_text(
+        yaml_path.read_text(encoding="utf-8").replace(
+            "campaign_id: home-campaign", "campaign_id: edited"
+        ),
+        encoding="utf-8",
+    )
+    assert seed_latest(config, stamp="2026-12-05T130000Z") is None
+    latest = tmp_path / "controlroom" / "latest"
+    assert latest.readlink() == Path("2026-12-05T120000Z")
+    assert "home-campaign" in (first / "controller.yaml").read_text(encoding="utf-8")
+    assert not (tmp_path / "controlroom" / "2026-12-05T130000Z").exists()
+
+
+def test_desired_new_refuses_a_second_draft(tmp_path: Path) -> None:
+    from tckestrel.cli import main
+    from tckestrel.desired import DesiredError, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    with pytest.raises(DesiredError, match="latest is missing"):
+        open_draft(config)
+    seed_latest(config, stamp="2026-12-05T120000Z")
+    opened = open_draft(config, stamp="2026-12-05T130000Z")
+    assert opened == tmp_path / "controlroom" / "2026-12-05T130000Z"
+    code = main(["desired", "new"])
+    assert code == 2
+    room = tmp_path / "controlroom"
+    assert room.joinpath("latest").readlink() == Path("2026-12-05T120000Z")
+    assert room.joinpath("draft").readlink() == Path("2026-12-05T130000Z")
+
+
+def test_desired_commit_keeps_latest_when_the_draft_is_rejected(tmp_path: Path) -> None:
+    from tckestrel.cli import main
+    from tckestrel.desired import DesiredError, commit_draft, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    seed_latest(config, stamp="2026-12-05T120000Z")
+    draft = open_draft(config, stamp="2026-12-05T130000Z")
+    controller = draft / "controller.yaml"
+    raw = yaml.safe_load(controller.read_text(encoding="utf-8"))
+    raw["campaign_id"] = "other-campaign"
+    controller.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    room = tmp_path / "controlroom"
+    before = room.joinpath("latest").readlink()
+    code = main(["desired", "commit"])
+    assert code == 2
+    assert room.joinpath("latest").readlink() == before
+    assert room.joinpath("draft").readlink() == Path("2026-12-05T130000Z")
+    with pytest.raises(DesiredError, match="campaign_id changed"):
+        commit_draft(config)
+    assert room.joinpath("latest").readlink() == before
+    assert room.joinpath("draft").is_symlink()

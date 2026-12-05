@@ -143,7 +143,6 @@ class LoopConfig:
     submits_per_minute: int = 10
     min_job_lifetime_s: int = 120
     ramp_jobs_per_tick: int = 1
-    desired_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -159,7 +158,7 @@ class Config:
     matrix: Path
     plan: PlanConfig
     submit: SubmitConfig
-    filelists_dir: Path | None = None
+    home: Path
     site_map: Path | None = None
     payload: PayloadConfig = field(default_factory=PayloadConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
@@ -171,20 +170,15 @@ class Config:
 
 
 def resolve_path(raw: str, config_dir: Path) -> Path:
-    """Resolve a YAML path relative to the config file, then cwd.
+    """Resolve a YAML path against ``config_dir``.
 
-    Expands ``$HOME``, ``${HOME}``, and ``~``.
+    Expands ``$HOME``, ``${HOME}``, and ``~``. A relative path stays under
+    ``config_dir`` when the file is missing.
     """
     path = Path(os.path.expanduser(os.path.expandvars(raw)))
     if path.is_absolute():
-        return path
-    config_rel = (config_dir / path).resolve()
-    if config_rel.exists():
-        return config_rel
-    cwd_rel = (Path.cwd() / path).resolve()
-    if cwd_rel.exists():
-        return cwd_rel
-    return config_rel
+        return path.resolve()
+    return (config_dir / path).resolve()
 
 
 def _section(raw: dict, name: str, *, required: bool = False) -> dict:
@@ -375,6 +369,7 @@ DEDUCED_KEYS = {
     ("loop", "max_idle_jobs_per_dest"): "the sum of X at that dest",
     ("loop", "max_jobs_per_dest"): "the sum of X at that dest",
     ("loop", "max_jobs_global"): "the sum of X in the campaign",
+    ("loop", "desired_dir"): "TCKESTREL_HOME/controlroom",
 }
 
 MOVED_SUBMIT_KEYS = {
@@ -391,7 +386,6 @@ TOP_LEVEL_KEYS = frozenset(
     {
         "campaign_id",
         "matrix",
-        "filelists_dir",
         "site_map",
         "state",
         "reason",
@@ -433,7 +427,6 @@ LOOP_KEYS = frozenset(
         "submits_per_minute",
         "min_job_lifetime_s",
         "ramp_jobs_per_tick",
-        "desired_dir",
     }
 )
 REQUIREMENTS_KEYS = frozenset(
@@ -609,7 +602,25 @@ def _optional_xrd_loglevel(raw: object) -> str | None:
     return text
 
 
-def load_config(path: str | Path, *, path_base: Path | None = None) -> Config:
+def open_seed(config_path: str | None = None) -> Config:
+    """Load the seed controller. Relative paths resolve against the home."""
+    from tckestrel.home import controller_path, remember_home
+
+    campaign_home = remember_home()
+    return load_config(
+        controller_path(campaign_home, config_path),
+        home=campaign_home,
+        path_base=campaign_home,
+    )
+
+
+def load_config(
+    path: str | Path,
+    *,
+    path_base: Path | None = None,
+    home: Path | None = None,
+    matrix_base: Path | None = None,
+) -> Config:
     config_path = Path(path).resolve()
     if not config_path.is_file():
         raise ConfigError(f"config not found: {config_path}")
@@ -632,6 +643,8 @@ def load_config(path: str | Path, *, path_base: Path | None = None) -> Config:
         raise ConfigError(
             "requirements must be submit.requirements, not a top-level section"
         )
+    if "filelists_dir" in raw:
+        raise ConfigError("filelists_dir is deduced; TCKESTREL_HOME replaces it")
     _reject_deduced({"plan": plan, "loop": loop})
     _reject_unknown_keys(raw, TOP_LEVEL_KEYS, "controller YAML")
     _reject_unknown_keys(plan, PLAN_KEYS, "plan")
@@ -639,7 +652,10 @@ def load_config(path: str | Path, *, path_base: Path | None = None) -> Config:
     _reject_moved_keys(submit, MOVED_SUBMIT_KEYS, "submit")
     _reject_unknown_keys(submit, SUBMIT_KEYS, "submit")
     _reject_unknown_keys(loop, LOOP_KEYS, "loop")
-    config_dir = config_path.parent if path_base is None else Path(path_base).resolve()
+    campaign_home = (
+        config_path.parent if home is None else Path(home).resolve()
+    )
+    config_dir = campaign_home if path_base is None else Path(path_base).resolve()
     state, reason = _campaign_control(raw)
     prom_path = str(_opt(submit, "prom_path", "") or "")
     if not prom_path:
@@ -674,10 +690,23 @@ def load_config(path: str | Path, *, path_base: Path | None = None) -> Config:
             f"({proxy_floor_s}s)"
         )
 
+    if matrix_base is None:
+        matrix_dir = config_dir
+        expected_matrix = (campaign_home / "matrix.csv").resolve()
+        matrix_error = "matrix must be matrix.csv in TCKESTREL_HOME"
+    else:
+        matrix_dir = Path(matrix_base).resolve()
+        expected_matrix = (matrix_dir / "matrix.csv").resolve()
+        matrix_error = "matrix must name matrix.csv in the snapshot"
+    matrix_path = resolve_path(str(matrix_raw), matrix_dir)
+    if matrix_path != expected_matrix:
+        raise ConfigError(matrix_error)
+    if not expected_matrix.is_file():
+        raise ConfigError(f"matrix.csv not found: {expected_matrix}")
     return Config(
         campaign_id=str(campaign_id),
-        matrix=resolve_path(str(matrix_raw), config_dir),
-        filelists_dir=_optional_path(raw, "filelists_dir", config_dir),
+        matrix=matrix_path,
+        home=campaign_home,
         site_map=_optional_path(raw, "site_map", config_dir),
         plan=plan_config,
         payload=PayloadConfig(
@@ -721,7 +750,6 @@ def load_config(path: str | Path, *, path_base: Path | None = None) -> Config:
                 _opt(loop, "ramp_jobs_per_tick", 1),
                 minimum=1,
             ),
-            desired_dir=_optional_path(loop, "desired_dir", config_dir),
         ),
         state=state,
         reason=reason,

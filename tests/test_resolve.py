@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -73,7 +74,15 @@ def test_resolve_fixture_cell(fixtures_dir: Path, tmp_path: Path) -> None:
 
 
 def test_resolve_plan_walks_matrix(fixtures_dir: Path, tmp_path: Path) -> None:
-    config = load_config(fixtures_dir / "one_link.yaml")
+    from helpers import dump_controller
+
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
+    config = load_config(
+        dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=fixtures_dir / "one_link.csv",
+        )
+    )
     backend = MappingBackend({CERN_LFN: CERN_PFN})
     results = resolve_plan(
         config,
@@ -149,14 +158,14 @@ def test_cold_slice_calls_api_once(fixtures_dir: Path, tmp_path: Path) -> None:
 
 
 def test_old_premix_uses_site_map(tmp_path: Path) -> None:
-    campaign = tmp_path / "campaign"
-    (campaign / "filelists").mkdir(parents=True)
+    campaign = tmp_path / "prepare"
+    campaign.mkdir(parents=True)
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n"
-        "T2_CH_CERN,T1_DE_KIT,0.1,,filelists/T2_CH_CERN__T1_DE_KIT.csv,1,100000000000,100000000000,false\n",
+        "T2_CH_CERN,T1_DE_KIT,0.1,,T2_CH_CERN__T1_DE_KIT.csv,1,100000000000,100000000000,false\n",
         encoding="utf-8",
     )
-    (campaign / "filelists" / "T2_CH_CERN__T1_DE_KIT.csv").write_text(
+    (campaign / "T2_CH_CERN__T1_DE_KIT.csv").write_text(
         "file,size\n/store/mc/PREMIX/old.root,100000000000\n",
         encoding="utf-8",
     )

@@ -5,7 +5,7 @@ TOKENS = (
     "__TCKESTREL_USER__",
     "__TCKESTREL_WORKDIR__",
     "__TCKESTREL_BIN__",
-    "__TCKESTREL_CONFIG__",
+    "__TCKESTREL_HOME__",
     "__TCKESTREL_LOG__",
     "__TCKESTREL_PROXY__",
 )
@@ -24,7 +24,9 @@ def test_unit_file_has_placeholders_and_no_host() -> None:
     assert "TimeoutStopSec=120" in text
     assert "RestartPreventExitStatus=2" in text
     assert "Environment=X509_USER_PROXY=__TCKESTREL_PROXY__" in text
-    assert "ExecStart=__TCKESTREL_BIN__ run -c __TCKESTREL_CONFIG__" in text
+    assert "Environment=TCKESTREL_HOME=__TCKESTREL_HOME__" in text
+    assert "ExecStart=__TCKESTREL_BIN__ run" in text
+    assert "__TCKESTREL_CONFIG__" not in text
     assert "StandardOutput=append:__TCKESTREL_LOG__" in text
     assert "StandardError=append:__TCKESTREL_LOG__" in text
 
@@ -77,16 +79,25 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
     )
     assert "readlink -f .venv/bin/python" in readme
     assert "Opening a new shell does not repeat this." in readme
-    assert ".venv/bin/tckestrel jobs -c examples/controller.yaml" in readme
-    assert ".venv/bin/tckestrel rm -c examples/controller.yaml" in readme
+    assert (
+        "TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel jobs"
+        in readme
+    )
+    assert (
+        "TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel rm"
+        in readme
+    )
     assert "chmod 600 /home/grid/rchauhan/tckestrel/secrets/tckestrel.env" in readme
     assert "secrets/x509up" in readme
     assert "Puppet installs the unit." in readme
     assert "The operator does not install it" in readme
-    assert ".venv/bin/tckestrel run -c examples/controller.yaml" in readme
+    assert (
+        "TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel run"
+        in readme
+    )
     assert "Stopping the process leaves the jobs in the queue." in readme
     assert "Stopping the service leaves the jobs in the queue." in readme
-    assert "tckestrel rm -c examples/controller.yaml" in readme
+    assert "tckestrel rm" in readme
     assert "voms-proxy-info -file secrets/x509up -timeleft" in readme
     assert "rucio/setup.sh" not in readme
     assert "/afs/cern.ch" not in readme

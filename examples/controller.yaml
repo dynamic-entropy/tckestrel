@@ -7,10 +7,9 @@
 # Submit: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
 
 campaign_id: cern-fnal
-matrix: cern_fnal.csv
-# Lists are written under filelists/<campaign_id> from the Rucio database.
-# Each source RSE contributes X lists, from its rate in the CSV.
-filelists_dir: ../filelists/cern-fnal
+# Copy this file to $TCKESTREL_HOME/controller.yaml and the rate table to
+# $TCKESTREL_HOME/matrix.csv. Lists are written under prepare/.
+matrix: matrix.csv
 
 plan:
   target_rate_gbps: 0.1

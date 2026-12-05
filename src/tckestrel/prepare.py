@@ -21,7 +21,6 @@ from tckestrel.config import (
     SLICE_BYTES,
     Config,
     ConfigError,
-    load_config,
 )
 from tckestrel.datasets import DatasetError, resolve_datasets, tier_regexp
 from tckestrel.matrix import Cell, MatrixError, load_cells
@@ -300,7 +299,7 @@ def guard_dataset_lists(
     mismatched: list[tuple[str, str]] = []
     details: list[str] = []
     for (source, dest), types in selection.items():
-        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        directory = filelists_dir / f"{source}__{dest}"
         if not _job_paths(directory):
             continue
         recorded = _recorded_datasets(filelists_dir, source, dest)
@@ -312,7 +311,7 @@ def guard_dataset_lists(
             details.append(
                 f"{source},{dest} lists on disk have no datasets row and "
                 f"their files are not {_datasets_label(current)}. "
-                f"Remove filelists/{source}__{dest} and prepare again."
+                f"Remove {source}__{dest} and prepare again."
             )
             continue
         if recorded == current:
@@ -321,7 +320,7 @@ def guard_dataset_lists(
         details.append(
             f"{source},{dest} lists on disk were prepared as "
             f"{_datasets_label(recorded)}. The rules now select "
-            f"{_datasets_label(current)}. Remove filelists/{source}__{dest} "
+            f"{_datasets_label(current)}. Remove {source}__{dest} "
             f"and prepare again."
         )
     if mismatched:
@@ -349,7 +348,7 @@ def drop_job_lists(
     ``links.csv`` stays. The next prepare writes the new lists and the column.
     """
     for source, dest in pairs:
-        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        directory = filelists_dir / f"{source}__{dest}"
         if not directory.is_dir():
             continue
         for path in list(directory.glob("job_*.csv")) + list(directory.glob("*.csv.tmp")):
@@ -561,7 +560,7 @@ def _open_stream(
 
 
 def _cell_dir(source: str, dest: str) -> str:
-    return f"filelists/{source}__{dest}"
+    return f"{source}__{dest}"
 
 
 def write_prepare(
@@ -656,20 +655,21 @@ def write_prepare(
 
 
 def prepare_campaign(
-    config_path: str | Path,
+    config_path: str | Path | None,
     *,
     catalog: object | None = None,
     bytes_per_job: int = BYTES_PER_JOB,
 ) -> PrepareResult:
     """Load the campaign and write lists when every cell can be filled."""
+    from tckestrel.desired import DesiredError, open_campaign
+    from tckestrel.home import HomeError, prepare_dir
     from tckestrel.rucio_db import RucioDbError
 
     try:
-        config = load_config(config_path)
-    except ConfigError as exc:
+        config = open_campaign(None if config_path in (None, "") else str(config_path))
+    except (ConfigError, DesiredError, HomeError) as exc:
         raise PrepareError(str(exc)) from exc
-    if config.filelists_dir is None:
-        raise PrepareError("filelists_dir is required to prepare file lists")
+    lists = prepare_dir(config.home)
     try:
         matrix = load_cells(config.matrix)
     except MatrixError as exc:
@@ -678,12 +678,12 @@ def prepare_campaign(
         raise PrepareError("matrix has no links")
     log_step(
         f"loaded {config.campaign_id}: {len(matrix)} link(s), "
-        f"lists go to {config.filelists_dir}"
+        f"lists go to {lists}"
     )
 
     own_connection = False
     if catalog is None:
-        load_default_env(Path(config_path))
+        load_default_env(config.source_path or Path(config.matrix))
         from tckestrel.rucio_db import OracleCatalog, connect_rucio
 
         log_step("connecting to the Rucio database")
@@ -700,7 +700,7 @@ def prepare_campaign(
             selection = expand_dataset_selection(
                 matrix, selection_for(config, catalog, matrix)
             )
-            guard_dataset_lists(config.filelists_dir, selection)
+            guard_dataset_lists(lists, selection)
             assigned = assign_cells(
                 [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
                 catalog,
@@ -716,9 +716,9 @@ def prepare_campaign(
             connection.close()  # type: ignore[union-attr]
     result = PrepareResult(assigned)
     if result.ok:
-        log_step(f"writing file lists under {config.filelists_dir}")
+        log_step(f"writing file lists under {lists}")
         write_prepare(
-            config.filelists_dir,
+            lists,
             assigned,
             bytes_per_job,
             target_rate_gbps=config.plan.target_rate_gbps,
@@ -739,7 +739,7 @@ def short_cells(
     """Cells whose complete lists are still below ``X``."""
     short: list[tuple[str, str, float]] = []
     for source, dest, rate in cells:
-        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        directory = filelists_dir / f"{source}__{dest}"
         have = _complete_lists(
             directory,
             bytes_per_job,
@@ -849,7 +849,7 @@ def _prepare_one(
     tiers: tuple[str, ...],
     datasets_text: str | None,
 ) -> None:
-    directory = filelists_dir / "filelists" / f"{source}__{dest}"
+    directory = filelists_dir / f"{source}__{dest}"
     if _record_complete(
         filelists_dir,
         source,
@@ -938,7 +938,7 @@ def _record_complete(
     datasets_text: str | None = None,
 ) -> bool:
     """Record a cell whose lists are already complete. Return whether it was."""
-    directory = filelists_dir / "filelists" / f"{source}__{dest}"
+    directory = filelists_dir / f"{source}__{dest}"
     existing = _complete_lists(
         directory,
         bytes_per_job,
@@ -1061,7 +1061,7 @@ def _list_bytes(path: Path) -> int:
 def _used_lfns(filelists_dir: Path, source: str) -> set[str]:
     """LFNs already listed for this source. Another source's lists are not reserved."""
     used: set[str] = set()
-    root = filelists_dir / "filelists"
+    root = filelists_dir
     if not root.is_dir():
         return used
     for path in root.glob(f"{source}__*/job_*.csv"):
@@ -1121,7 +1121,7 @@ def _upsert_link(
     selected_bytes: int | None = None,
     datasets: str | None = None,
 ) -> None:
-    directory = filelists_dir / "filelists" / f"{source}__{dest}"
+    directory = filelists_dir / f"{source}__{dest}"
     if n_jobs is None or n_files is None or selected_bytes is None:
         n_jobs, n_files, selected_bytes = _visible_totals(directory)
     row = {
@@ -1135,7 +1135,7 @@ def _upsert_link(
         "target_bytes": str(n_jobs * bytes_per_job),
         "shortfall": "false",
         "n_files": str(n_files),
-        "file_list": f"filelists/{source}__{dest}",
+        "file_list": f"{source}__{dest}",
         "datasets": "",
     }
     links_path = filelists_dir / "links.csv"

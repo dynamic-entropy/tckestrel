@@ -11,7 +11,7 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     config = load_config(fixtures_dir / "controller.yaml")
     assert config.campaign_id == "test-6cell"
     assert config.matrix == (fixtures_dir / "matrix.csv").resolve()
-    assert config.filelists_dir == (fixtures_dir / "campaign").resolve()
+    assert config.home == fixtures_dir.resolve()
     assert config.plan.target_rate_gbps == pytest.approx(0.1)
     assert config.plan.uncapped is False
     assert config.plan.wall_s == 8000
@@ -71,6 +71,25 @@ def test_load_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
     assert config.payload.xrd_loglevel == "Debug"
 
 
+def test_relative_binary_does_not_use_the_working_directory(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = tmp_path / "checkout"
+    (checkout / "bin").mkdir(parents=True)
+    (checkout / "bin" / "xrdhover").write_text("decoy", encoding="utf-8")
+    monkeypatch.chdir(checkout)
+    home = tmp_path / "campaign"
+    home.mkdir()
+    path = dump_controller(
+        home / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        payload={"binary": "bin/xrdhover"},
+    )
+    config = load_config(path)
+    assert config.payload.binary == (home / "bin" / "xrdhover").resolve()
+    assert config.payload.binary.is_file() is False
+
+
 def test_rejects_unknown_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
@@ -81,9 +100,32 @@ def test_rejects_unknown_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> Non
         load_config(path)
 
 
-def test_filelists_dir_optional(fixtures_dir: Path) -> None:
+def test_filelists_dir_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+    text = (fixtures_dir / "controller_matrix_only.yaml").read_text(encoding="utf-8")
+    path = tmp_path / "controller.yaml"
+    path.write_text(text + "filelists_dir: lists\n", encoding="utf-8")
+    (tmp_path / "matrix.csv").write_text(
+        (fixtures_dir / "matrix.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="filelists_dir"):
+        load_config(path)
+
+
+def test_desired_dir_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+    text = (fixtures_dir / "controller_matrix_only.yaml").read_text(encoding="utf-8")
+    path = tmp_path / "controller.yaml"
+    path.write_text(text + "\nloop:\n  desired_dir: room\n", encoding="utf-8")
+    (tmp_path / "matrix.csv").write_text(
+        (fixtures_dir / "matrix.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="desired_dir"):
+        load_config(path)
+
+
+def test_omitted_payload_uses_defaults(fixtures_dir: Path) -> None:
     config = load_config(fixtures_dir / "controller_matrix_only.yaml")
-    assert config.filelists_dir is None
     assert config.payload.binary is None
     assert config.payload.cache_dir is None
     assert config.payload.xrdhover_version == "latest"

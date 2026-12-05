@@ -43,8 +43,16 @@ def test_join_fixture_campaign(fixtures_dir: Path) -> None:
     assert fnal_kit.file_slices == ((0, 1),)
 
 
-def test_matrix_only_leaves_file_fields_blank(fixtures_dir: Path) -> None:
-    config = load_config(fixtures_dir / "controller_matrix_only.yaml")
+def test_matrix_only_leaves_file_fields_blank(fixtures_dir: Path, tmp_path: Path) -> None:
+    (tmp_path / "matrix.csv").write_text(
+        (fixtures_dir / "matrix.csv").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "controller.yaml").write_text(
+        (fixtures_dir / "controller_matrix_only.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    config = load_config(tmp_path / "controller.yaml")
     rows = build_plan(config)
     assert len(rows) == 6
     assert not has_missing(rows)
@@ -53,7 +61,7 @@ def test_matrix_only_leaves_file_fields_blank(fixtures_dir: Path) -> None:
 
 
 def test_missing_links_row(tmp_path: Path, fixtures_dir: Path) -> None:
-    campaign = tmp_path / "campaign"
+    campaign = tmp_path / "prepare"
     campaign.mkdir()
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n",

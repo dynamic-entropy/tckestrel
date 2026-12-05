@@ -24,7 +24,8 @@ from tckestrel.controller import (
     format_tick,
     plan_tick,
 )
-from tckestrel.desired import DesiredError, DesiredState, load_desired
+from tckestrel.desired import DesiredError, DesiredState, load_desired, seed_latest
+from tckestrel.home import HomeError, controlroom, prepare_dir, run_dir
 from tckestrel.matrix import MatrixError
 from tckestrel.metrics import write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
@@ -46,28 +47,12 @@ def _log_tick(actions: list[CellAction]) -> None:
         log.info("%s", line)
 
 
-def loop_runtime_dir(config: Config) -> Path:
-    """Per-campaign loop state, pid, and log.
-
-    Two campaigns can share ``filelists_dir``. The campaign id keeps their
-    loops from sharing one pid file.
-    """
-    name = config.campaign_id or "campaign"
-    if config.filelists_dir is not None:
-        return config.filelists_dir / ".tckestrel" / name
-    if config.source_path is not None:
-        return config.source_path.parent / ".tckestrel" / name
-    return Path.cwd() / ".tckestrel" / name
+def state_path(config: Config) -> Path:
+    return run_dir(config.home) / "loop_state.json"
 
 
-def state_path(config: Config) -> Path | None:
-    if config.filelists_dir is None:
-        return None
-    return loop_runtime_dir(config) / "loop_state.json"
-
-
-def load_state(path: Path | None, now: float) -> LoopState:
-    if path is None or not path.is_file():
+def load_state(path: Path, now: float) -> LoopState:
+    if not path.is_file():
         return LoopState(started_at=now)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -76,9 +61,7 @@ def load_state(path: Path | None, now: float) -> LoopState:
     return LoopState.from_json(raw, now)
 
 
-def save_state(path: Path | None, state: LoopState) -> None:
-    if path is None:
-        return
+def save_state(path: Path, state: LoopState) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(state.to_json(), indent=2) + "\n", encoding="utf-8")
@@ -204,7 +187,7 @@ def _one_pass(
             index=index,
         )
 
-    with _filelists_lock(active.filelists_dir):
+    with _filelists_lock(active.home):
         if desired is not None:
             cells = _running_cells(active, desired)
         else:
@@ -215,17 +198,13 @@ def _one_pass(
 
 
 @contextmanager
-def _filelists_lock(filelists_dir: Path | None) -> Iterator[None]:
-    """Hold the list directory until this pass has finished submitting.
+def _filelists_lock(home: Path) -> Iterator[None]:
+    """Hold this campaign until the pass has finished submitting.
 
-    Two campaigns that share ``filelists_dir`` take this lock. One cannot
-    delete ``job_N.csv`` while the other is still reading those files into
-    a submit.
+    One process cannot delete ``job_N.csv`` while another is still reading
+    those files into a submit.
     """
-    if filelists_dir is None:
-        yield
-        return
-    directory = filelists_dir / ".tckestrel"
+    directory = run_dir(home)
     directory.mkdir(parents=True, exist_ok=True)
     handle = (directory / "filelists.lock").open("a", encoding="utf-8")
     try:
@@ -240,74 +219,71 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     rows = [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells]
     selection: dict | None = None
     unresolved = False
-    if config.filelists_dir is None:
-        log.warning("prepare: filelists_dir is required")
-    else:
-        from tckestrel.prepare import (
-            drop_job_lists,
-            expand_dataset_selection,
-            guard_dataset_lists,
-            load_selection,
-            record_complete_links,
-            short_cells,
-        )
+    from tckestrel.prepare import (
+        drop_job_lists,
+        expand_dataset_selection,
+        guard_dataset_lists,
+        load_selection,
+        record_complete_links,
+        short_cells,
+    )
 
+    try:
+        resolved: dict[tuple[str, str], tuple[str, ...]] = {}
+        if config.prepare.datasets:
+            from tckestrel.matrix import MatrixError, load_cells
+
+            try:
+                universe = [
+                    (cell.source, cell.dest, cell.rate_gbps)
+                    for cell in load_cells(config.matrix)
+                ]
+            except MatrixError as exc:
+                raise PrepareError(str(exc)) from exc
+            resolved = load_selection(config, rows, universe=universe)
+        selection = expand_dataset_selection(rows, resolved)
+        guard_dataset_lists(prepare_dir(config.home), selection)
+    except PrepareError as exc:
+        log.warning("prepare: %s", exc)
+        if exc.pairs and selection:
+            drop_job_lists(prepare_dir(config.home), exc.pairs)
+        else:
+            selection = None
+            unresolved = True
+    if selection:
         try:
-            resolved: dict[tuple[str, str], tuple[str, ...]] = {}
-            if config.prepare.datasets:
-                from tckestrel.matrix import MatrixError, load_cells
-
-                try:
-                    universe = [
-                        (cell.source, cell.dest, cell.rate_gbps)
-                        for cell in load_cells(config.matrix)
-                    ]
-                except MatrixError as exc:
-                    raise PrepareError(str(exc)) from exc
-                resolved = load_selection(config, rows, universe=universe)
-            selection = expand_dataset_selection(rows, resolved)
-            guard_dataset_lists(config.filelists_dir, selection)
+            record_complete_links(
+                prepare_dir(config.home),
+                rows,
+                target_rate_gbps=config.plan.target_rate_gbps,
+                datasets=selection,
+            )
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
-            if exc.pairs and selection:
-                drop_job_lists(config.filelists_dir, exc.pairs)
-            else:
-                selection = None
-                unresolved = True
-        if selection:
+        try:
+            pending = short_cells(
+                prepare_dir(config.home),
+                rows,
+                target_rate_gbps=config.plan.target_rate_gbps,
+            )
+        except PrepareError as exc:
+            log.warning("prepare: %s", exc)
+            pending = []
+        if pending:
             try:
-                record_complete_links(
-                    config.filelists_dir,
-                    rows,
-                    target_rate_gbps=config.plan.target_rate_gbps,
-                    datasets=selection,
-                )
+                _prepare_short(config, pending, datasets=selection)
             except PrepareError as exc:
                 log.warning("prepare: %s", exc)
-            try:
-                pending = short_cells(
-                    config.filelists_dir,
-                    rows,
-                    target_rate_gbps=config.plan.target_rate_gbps,
-                )
-            except PrepareError as exc:
-                log.warning("prepare: %s", exc)
-                pending = []
-            if pending:
-                try:
-                    _prepare_short(config, pending, datasets=selection)
-                except PrepareError as exc:
-                    log.warning("prepare: %s", exc)
     planned = plan_for_cells(config, list(desired.cells))
     if unresolved:
         return [replace(cell, file_slices=()) for cell in planned]
-    if selection and config.filelists_dir is not None:
+    if selection:
         from tckestrel.prepare import dataset_column_matches
 
         planned = [
             cell
             if dataset_column_matches(
-                config.filelists_dir,
+                prepare_dir(config.home),
                 cell.source,
                 cell.dest,
                 selection.get((cell.source, cell.dest), ()),
@@ -318,79 +294,30 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
     return planned
 
 
-def _ensure_file_lists(config: Config, *, reuse_cache: bool) -> None:
-    """Write the matrix's job lists from the database.
+def _ensure_file_lists(config: Config) -> None:
+    """Replace job lists from the database.
 
-    Lists already on disk are removed without being opened. ``--reuse-cache``
-    keeps complete lists and queries only the cells that are still short.
+    Lists already on disk are removed without being opened.
     """
-    if config.filelists_dir is None:
-        return
     from tckestrel.matrix import load_cells
-    from tckestrel.prepare import log_step
+    from tckestrel.prepare import expand_dataset_selection, log_step
 
     rows = [
         (cell.source, cell.dest, cell.rate_gbps) for cell in load_cells(config.matrix)
     ]
-    config.filelists_dir.mkdir(parents=True, exist_ok=True)
-    if not reuse_cache:
-        from tckestrel.prepare import expand_dataset_selection
+    prepare_dir(config.home).mkdir(parents=True, exist_ok=True)
+    resolved: dict[tuple[str, str], tuple[str, ...]] = {}
+    if config.prepare.datasets:
+        from tckestrel.prepare import load_selection
 
-        resolved: dict[tuple[str, str], tuple[str, ...]] = {}
-        if config.prepare.datasets:
-            from tckestrel.prepare import load_selection
-
-            resolved = load_selection(config, rows)
-        selection = expand_dataset_selection(rows, resolved)
-        log_step(
-            f"querying the Rucio database; lists already in {config.filelists_dir} "
-            "are removed unread"
-        )
-        _discard_job_lists(config.filelists_dir, rows)
-        _prepare_short(config, rows, datasets=selection)
-        return
-    from tckestrel.campaign import load_links
-    from tckestrel.prepare import (
-        expand_dataset_selection,
-        guard_dataset_lists,
-        load_selection,
-        record_complete_links,
-        short_cells,
-    )
-
-    log_step(f"checking existing lists in {config.filelists_dir}")
-    resolved = load_selection(config, rows) if config.prepare.datasets else {}
+        resolved = load_selection(config, rows)
     selection = expand_dataset_selection(rows, resolved)
-    guard_dataset_lists(config.filelists_dir, selection)
-    try:
-        links = load_links(config.filelists_dir)
-    except CampaignError:
-        links = {}
-    pending = [
-        row
-        for row in short_cells(
-            config.filelists_dir,
-            rows,
-            target_rate_gbps=config.plan.target_rate_gbps,
-        )
-        if not _sidecar_ready(links, row[0], row[1])
-    ]
-    short = {(source, dest) for source, dest, _rate in pending}
-    unrecorded = [
-        row
-        for row in rows
-        if (row[0], row[1]) not in short and not _sidecar_ready(links, row[0], row[1])
-    ]
-    if unrecorded:
-        log_step("recording links.csv from lists already on disk")
-        record_complete_links(
-            config.filelists_dir,
-            unrecorded,
-            target_rate_gbps=config.plan.target_rate_gbps,
-            datasets=selection,
-        )
-    if pending:
-        _prepare_short(config, pending, datasets=selection)
+    log_step(
+        f"querying the Rucio database; lists already in {prepare_dir(config.home)} "
+        "are removed unread"
+    )
+    _discard_job_lists(prepare_dir(config.home), rows)
+    _prepare_short(config, rows, datasets=selection)
 
 
 def _discard_job_lists(
@@ -398,7 +325,7 @@ def _discard_job_lists(
 ) -> None:
     """Unlink job lists and links.csv. Directory names only; file bodies stay unread."""
     for source, dest, _rate in rows:
-        directory = filelists_dir / "filelists" / f"{source}__{dest}"
+        directory = filelists_dir / f"{source}__{dest}"
         if not directory.is_dir():
             continue
         for path in list(directory.glob("job_*.csv")) + list(directory.glob("*.csv.tmp")):
@@ -409,13 +336,6 @@ def _discard_job_lists(
             path.unlink()
 
 
-def _sidecar_ready(links: dict, source: str, dest: str) -> bool:
-    from tckestrel.campaign import sidecar_exists
-
-    link = links.get((source, dest))
-    return link is not None and sidecar_exists(link)
-
-
 def _prepare_short(
     config: Config,
     rows: list[tuple[str, str, float]],
@@ -424,7 +344,6 @@ def _prepare_short(
     from tckestrel.prepare import load_default_env, log_step, selection_for
     from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
 
-    assert config.filelists_dir is not None
     load_default_env(config.source_path or Path(config.matrix))
     log_step("connecting to the Rucio database")
     try:
@@ -436,7 +355,7 @@ def _prepare_short(
         catalog = OracleCatalog(connection, progress=log_step)
         chosen = datasets if datasets is not None else selection_for(config, catalog, rows)
         prepare_missing(
-            config.filelists_dir,
+            prepare_dir(config.home),
             rows,
             catalog,
             target_rate_gbps=config.plan.target_rate_gbps,
@@ -446,11 +365,12 @@ def _prepare_short(
         connection.close()
 
 
-def _stop_campaign(backend: JobBackend, campaign_id: str) -> None:
+def _stop_campaign(backend: JobBackend, campaign_id: str) -> int:
     remover = getattr(backend, "remove", None)
     if remover is None:
         raise LoopError("job backend cannot remove a campaign")
-    remover(campaign_id)
+    removed = remover(campaign_id)
+    return removed if isinstance(removed, int) else 0
 
 
 def _record(
@@ -487,10 +407,10 @@ def _fail(exc: BaseException, code: int) -> int:
     return code
 
 
-def _prepare_plan(config: Config, *, reuse_cache: bool) -> list[PlannedCell] | int:
-    """Write any missing lists and build the plan. An int is an exit code."""
+def _prepare_plan(config: Config) -> list[PlannedCell] | int:
+    """Replace the job lists and build the plan. An int is an exit code."""
     try:
-        _ensure_file_lists(config, reuse_cache=reuse_cache)
+        _ensure_file_lists(config)
         cells = build_plan(config)
     except (PlanError, MatrixError, CampaignError, PrepareError) as exc:
         return _fail(exc, 2)
@@ -503,29 +423,59 @@ def _prepare_plan(config: Config, *, reuse_cache: bool) -> list[PlannedCell] | i
     return cells
 
 
+def _adopt(config: Config) -> DesiredState | int:
+    """Seed ``latest`` when it is missing, then read it. An int is an exit code."""
+    try:
+        seed_latest(config)
+        return load_desired(controlroom(config.home), config)
+    except DesiredError as exc:
+        return _fail(exc, 2)
+
+
 def run_command(
-    config_path: str,
+    config_path: str | None,
     *,
     run_once: bool,
     dry_run: bool,
     validate: bool,
-    reuse_cache: bool = False,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.time,
 ) -> int:
     try:
-        config = load_config(config_path)
-    except ConfigError as exc:
+        from tckestrel.desired import open_campaign
+
+        config = open_campaign(config_path)
+    except (ConfigError, HomeError, DesiredError) as exc:
         return _fail(exc, 2)
     if run_once:
-        with _filelists_lock(config.filelists_dir):
-            prepared = _prepare_plan(config, reuse_cache=reuse_cache)
+        adopted_once = _adopt(config)
+        if isinstance(adopted_once, int):
+            return adopted_once
+        active = adopted_once.config if adopted_once.config is not None else config
+        if adopted_once.state == "paused":
+            log.info("paused %s %s", adopted_once.name, adopted_once.reason)
+            print("queued 0  written 0")
+            return 0
+        if adopted_once.state == "stopped":
+            if dry_run:
+                log.info("stopped %s %s", adopted_once.name, adopted_once.reason)
+                print("removed 0")
+                return 0
+            try:
+                removed = _stop_campaign(open_backend(active), active.campaign_id)
+            except (SchedulerError, LoopError, OSError) as exc:
+                return _fail(exc, 1)
+            log.info("stopped %s %s", adopted_once.name, adopted_once.reason)
+            print(f"removed {removed}")
+            return 0
+        with _filelists_lock(active.home):
+            prepared = _prepare_plan(active)
             if isinstance(prepared, int):
                 return prepared
             try:
-                condor = None if dry_run else open_backend(config)
+                condor = None if dry_run else open_backend(active)
                 jobs = submit_plan(
-                    config,
+                    active,
                     condor=condor,
                     validate=validate,
                     submit=not dry_run,
@@ -545,12 +495,6 @@ def run_command(
         return 0
 
     cells: list[PlannedCell] = []
-    if config.loop.desired_dir is None:
-        with _filelists_lock(config.filelists_dir):
-            prepared = _prepare_plan(config, reuse_cache=reuse_cache)
-        if isinstance(prepared, int):
-            return prepared
-        cells = prepared
 
     in_pass = False
     stop = False
@@ -569,19 +513,22 @@ def run_command(
         except _Stop:
             return 0
         adopted: DesiredState | None = None
+        try:
+            seed_latest(config)
+        except DesiredError as exc:
+            return _fail(exc, 2)
         while True:
-            if config.loop.desired_dir is not None:
-                try:
-                    loaded = load_desired(config.loop.desired_dir, config)
-                except DesiredError as exc:
-                    if adopted is None:
-                        log.error("desired state rejected: %s", exc)
-                        return 2
-                    log.warning("desired state rejected: %s", exc)
-                else:
-                    if adopted is None or loaded.name != adopted.name:
-                        adopted = loaded
-                        log.info("desired %s %s", adopted.name, adopted.state)
+            try:
+                loaded = load_desired(controlroom(config.home), config)
+            except DesiredError as exc:
+                if adopted is None:
+                    log.error("desired state rejected: %s", exc)
+                    return 2
+                log.warning("desired state rejected: %s", exc)
+            else:
+                if adopted is None or loaded.name != adopted.name:
+                    adopted = loaded
+                    log.info("desired %s %s", adopted.name, adopted.state)
             in_pass = True
             try:
                 _one_pass(

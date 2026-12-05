@@ -1,10 +1,42 @@
 # Controller YAML
 
-tckestrel reads one nested YAML file (`--config`). Keys live under the CLI command that uses them. Flat (unsectioned) keys and unknown keys in any section are rejected.
+`TCKESTREL_HOME` is the campaign directory. The process reads it once at start and keeps that absolute path. A later change is ignored. Unset or empty means the current directory at that first read. The directory must already exist. tckestrel does not create an empty home.
 
-Paths (`matrix`, `filelists_dir`, `site_map`, `payload.binary`, `payload.cache_dir`) are resolved relative to this file, then the current working directory. `$HOME` and `~` are expanded.
+```text
+$TCKESTREL_HOME/
+  controller.yaml
+  matrix.csv
+  controlroom/
+    latest -> YYYY-MM-DDTHHMMSSZ
+    draft -> YYYY-MM-DDTHHMMSSZ
+    <stamp>/{controller.yaml,matrix.csv}
+  prepare/
+    links.csv
+    prepare_summary.json
+    <source>__<dest>/job_<index>.csv
+  run/
+    loop_state.json
+    rse_prefix.json
+    filelists.lock
+    condor.log
+    jobs/<source>__<dest>/<index>/
+```
 
-`plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional (defaults apply). The live file is `examples/controller.yaml` on the submit laptop. Do not copy it to cmscon or vocms059.
+`-c` is optional. Omitted, the seed is `$TCKESTREL_HOME/controller.yaml`. Given, `-c` is only that seed file. The seed matrix is always `$TCKESTREL_HOME/matrix.csv`, and the controller's `matrix` key is `matrix.csv`. Relative paths, including paths inside a snapshot, resolve against the home. `$HOME` and `~` are expanded.
+
+`tckestrel run`, including `--run-once`, copies the seed into `controlroom/latest` when that link is missing. The copy gets `state: running` and `reason: start` when those keys are absent. A restart does not copy the seed again. `prepare`, `plan`, `resolve`, `render`, `jobs`, and `rm` follow `latest` when it exists and otherwise read the seed. They do not create a snapshot.
+
+`tckestrel desired new` copies the snapshot `latest` points at into a new `YYYY-MM-DDTHHMMSSZ` directory and points `draft` at it. `latest` stays. A second `new` while `draft` exists exits 2. `new` with no `latest` exits 2.
+
+`tckestrel desired commit` checks the draft: `state`, `reason`, the sibling `matrix.csv`, and `campaign_id`, `submit.condor_pool`, and `submit.condor_schedd` against `latest`. It then points `latest` at the draft and removes `draft`. A failed check leaves both links and exits 2. `commit` with no `draft` exits 2.
+
+`running` prepares and refills. `paused` leaves the queue. `stopped` removes the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
+
+`filelists_dir` and `loop.desired_dir` are rejected. The error names `TCKESTREL_HOME`.
+
+Prometheus textfiles stay at `submit.prom_path`. The payload cache and `secrets/` stay where they are. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
+
+Keys live under the CLI command that uses them. Flat keys and unknown keys in any section are rejected. `plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and the rate table into the home as `controller.yaml` and `matrix.csv`. Do not copy the home to cmscon or vocms059.
 
 ## Logging
 
@@ -12,8 +44,7 @@ The log level is not a YAML key. `tckestrel --log-level` overrides `TCKESTREL_LO
 
 ```yaml
 campaign_id: cern-fnal
-matrix: cern_fnal.csv
-filelists_dir: filelists/cern-fnal
+matrix: matrix.csv
 
 plan:
   target_rate_gbps: 0.1
@@ -52,9 +83,8 @@ loop:
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `campaign_id` | yes | | Name stamped on every Condor job (`TckestrelCampaign`) and used by `jobs` / `rm`. |
-| `matrix` | yes | | Path to the source×dest rate CSV (Gbps). Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. |
-| `filelists_dir` | no | | Directory `tckestrel run` and `tckestrel prepare` write (`links.csv` + `filelists/<source>__<dest>/job_N.csv`). `run` creates it and fills any cell that is still short before planning. |
-| `site_map` | no | `filelists_dir/site_map.csv` if that file exists | CMS site → Rucio RSE when a job list has no `rse` column. |
+| `matrix` | yes | | `matrix.csv` in the home. Source×dest rates in Gbps. Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. A snapshot's `matrix` key must name the sibling `matrix.csv`. |
+| `site_map` | no | | Path, resolved against the home, from a CMS site to the Rucio RSE when a job list has no `rse` column. |
 
 Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel prepare` reads those sources from the Rucio database and writes one LFN list per job. Resolve stamps those LFNs with pinned `root://` PFNs. Render and run hand each job its own list.
 
@@ -70,13 +100,13 @@ For each matrix pair, every rule whose source and dest sets contain that pair is
 
 Pairs that share a source and the same resolved data-tier list share one replica query. `links.csv` records the tiers in `datasets`. A data tier is the `types` value (`PREMIX`, `AOD`), one LFN path segment. It is not the CMS site attribute `tier=2` inside an RSE expression.
 
-A running pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again. A job already in the queue keeps the list it was submitted with. The new `job_N.csv` is what the next submit of that index reads. `tckestrel prepare` without `--reuse-cache` deletes the lists and writes them again. `--reuse-cache` still stops while `filelists/<source>__<dest>/` has job lists prepared for a different data-tier list.
+A running pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again. A job already in the queue keeps the list it was submitted with. The new `job_N.csv` is what the next submit of that index reads. `tckestrel prepare` and `tckestrel run --run-once` delete the lists already under `prepare/` and write them again from the database.
 
 ## `plan`
 
 Used by `tckestrel plan` and by `tckestrel run`, which walks the plan. The matrix cell rate `R` (Gbps) is the link size. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
 
-`tckestrel prepare` queries the Rucio database and writes `filelists/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. Plan reads those files. It does not slice a separate sidecar.
+`tckestrel prepare` queries the Rucio database and writes `prepare/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. Plan reads those files. It does not slice a separate sidecar.
 
 Paced (`target_rate_gbps` > 0):
 
@@ -213,9 +243,9 @@ Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even w
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
 
-`tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `{filelists_dir}/.tckestrel/<campaign_id>/loop_state.json`.
+`tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `run/loop_state.json`. The campaign event log is `run/condor.log`. A job directory is `run/jobs/<source>__<dest>/<index>/`.
 
-`loop.desired_dir` is the snapshot directory. Each pass follows `latest` to `matrix.csv` and `controller.yaml`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`. Paths other than `matrix` resolve against the process controller's directory. A snapshot whose `campaign_id`, `filelists_dir`, `submit.condor_pool`, `submit.condor_schedd`, or `loop.desired_dir` differs from the process controller is rejected. `running` refills a free index, prepares lists the adopted matrix is still short of, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2. Without `desired_dir`, each pass reads the job lists again and submits that plan. The process file is not re-read.
+Each pass follows `controlroom/latest`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`. Paths resolve against the home. A snapshot whose `campaign_id`, `submit.condor_pool`, or `submit.condor_schedd` differs from `latest` is rejected. The home is not a YAML key, so a snapshot cannot move it. `running` refills a free index, prepares lists the adopted matrix is still short of, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
 Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after `min_job_lifetime_s`. A completed index is free on the next tick.
 
@@ -224,6 +254,5 @@ Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Compl
 | `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay piles up Idle jobs if the whole deficit is queued in one tick. |
 | `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
 | `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |
-| `desired_dir` | no | unset | Snapshot directory. `latest` points at `matrix.csv` and `controller.yaml`. |
 
 These keys are rejected. The error says the key is deduced and names the replacement: `recycle_lfn_after_s` and `rate_deadband_frac` (refill stays inside `X`); `max_idle_jobs_per_cell` (`X - idle`); `max_idle_jobs_per_dest` and `max_jobs_per_dest` (the sum of `X` at that dest); `max_jobs_global` (the sum of `X` in the campaign).

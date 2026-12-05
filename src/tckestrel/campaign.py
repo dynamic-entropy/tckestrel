@@ -70,10 +70,10 @@ def _sidecar_ok(path: Path) -> bool:
     return tuple(name.strip() for name in header) == SIDECAR_COLUMNS
 
 
-def load_links(filelists_dir: str | Path) -> dict[tuple[str, str], Link]:
-    campaign = Path(filelists_dir)
+def load_links(prepare: str | Path) -> dict[tuple[str, str], Link]:
+    campaign = Path(prepare)
     if not campaign.is_dir():
-        raise CampaignError(f"filelists_dir not found: {campaign}")
+        raise CampaignError(f"prepare directory not found: {campaign}")
     links_path = campaign / "links.csv"
     if not links_path.is_file():
         raise CampaignError(f"links.csv not found: {links_path}")

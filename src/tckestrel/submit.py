@@ -15,6 +15,7 @@ from tckestrel.scheduler import (
     open_backend,
 )
 from tckestrel.config import Config, job_duration_s
+from tckestrel.home import run_dir
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.render import (
@@ -105,11 +106,7 @@ def make_spec(
         request_cpus=config.submit.requirements.cpus,
         request_memory_mb=config.submit.requirements.memory_mb,
         request_disk_mb=config.submit.requirements.disk_mb,
-        event_log=(
-            config.filelists_dir / ".tckestrel" / "condor.log"
-            if config.filelists_dir is not None
-            else None
-        ),
+        event_log=run_dir(config.home) / "condor.log",
         payload=payload.resolve(),
         cmssw=config.payload.cmssw,
         keep_claim_idle_s=config.submit.keep_claim_idle_s,

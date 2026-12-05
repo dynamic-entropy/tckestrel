@@ -43,6 +43,7 @@ def _writable_one_link(tmp_path: Path, fixtures_dir: Path) -> Path:
     """Copy the fixture campaign so a submit does not write into tests/fixtures."""
     campaign = tmp_path / "campaign"
     shutil.copytree(fixtures_dir / "campaign", campaign)
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     return dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="test-onelink",
@@ -82,6 +83,7 @@ def test_run_once_holds_the_list_lock_through_submit(
         return []
 
     monkeypatch.setattr("tckestrel.run._filelists_lock", counting)
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     monkeypatch.setattr("tckestrel.run.submit_plan", submit)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
     set_x509_proxy(tmp_path, monkeypatch)
@@ -90,7 +92,6 @@ def test_run_once_holds_the_list_lock_through_submit(
         run_once=True,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
     )
     assert code == 0
     assert held["depth"] == 0
@@ -119,8 +120,8 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
         assert held["depth"] == 0
         signal.raise_signal(signal.SIGTERM)
 
-    desired = tmp_path / "desired"
-    lists = tmp_path / "lists"
+    desired = tmp_path / "controlroom"
+    lists = tmp_path / "prepare"
     lists.mkdir()
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
@@ -184,7 +185,6 @@ def test_static_loop_locks_startup_prepare_and_releases_before_the_pass(
         run_once=False,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
         sleep=lambda seconds: None,
         clock=lambda: 0.0,
     )
@@ -229,13 +229,13 @@ def test_run_once_submits_and_does_not_sleep(
         ),
     )
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     set_x509_proxy(tmp_path, monkeypatch)
     code = run_command(
         str(_writable_one_link(tmp_path, fixtures_dir)),
         run_once=True,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
         sleep=lambda seconds: slept.append(seconds),
     )
     assert code == 0
@@ -257,13 +257,13 @@ def test_dry_run_does_not_open_the_schedd(
         raise AssertionError("dry-run contacted the schedd")
 
     monkeypatch.setattr("tckestrel.run.open_backend", fail_open)
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     set_x509_proxy(tmp_path, monkeypatch)
     code = run_command(
         str(_writable_one_link(tmp_path, fixtures_dir)),
         run_once=True,
         dry_run=True,
         validate=False,
-        reuse_cache=True,
         sleep=lambda seconds: None,
     )
     assert code == 0
@@ -292,7 +292,6 @@ def test_signal_during_a_pass_exits_zero(
         run_once=False,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
         sleep=lambda seconds: (_ for _ in ()).throw(AssertionError("slept after SIGTERM")),
     )
     assert code == 0
@@ -402,7 +401,6 @@ def test_pass_sleeps_sixty_seconds(
         run_once=False,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
         sleep=sleep,
         clock=lambda: 0.0,
     )
@@ -428,7 +426,6 @@ def test_a_long_pass_still_sleeps_sixty_seconds(
         run_once=False,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
         sleep=lambda seconds: slept.append(seconds),
         clock=lambda: 0.0,
     )
@@ -448,26 +445,27 @@ def test_run_once_ignores_a_broken_desired_dir(
     )
     monkeypatch.setattr("tckestrel.resolve.default_backend", _pfn_backend)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     set_x509_proxy(tmp_path, monkeypatch)
     campaign = tmp_path / "campaign"
     shutil.copytree(fixtures_dir / "campaign", campaign)
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="test-onelink",
         matrix=fixtures_dir / "one_link.csv",
         filelists_dir=campaign,
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
-        loop={"desired_dir": str(tmp_path / "missing-desired")},
     )
     code = run_command(
         str(yaml_path),
         run_once=True,
         dry_run=False,
         validate=False,
-        reuse_cache=True,
         sleep=lambda seconds: None,
     )
     assert code == 0
+    assert (tmp_path / "controlroom" / "latest").is_symlink()
 
 
 def test_a_paused_snapshot_applies_when_links_csv_is_missing(
@@ -475,8 +473,8 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
 ) -> None:
     from tckestrel.desired import publish_snapshot
 
-    desired = tmp_path / "desired"
-    lists = tmp_path / "lists"
+    desired = tmp_path / "controlroom"
+    lists = tmp_path / "prepare"
     lists.mkdir()
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
@@ -511,6 +509,106 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
     assert seen == ["paused"]
 
 
+def test_run_once_paused_does_not_prepare_or_submit(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.desired import publish_snapshot
+
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "one_link.csv",
+        submit={"prom_path": str(tmp_path / "prom")},
+    )
+    publish_snapshot(
+        tmp_path / "controlroom",
+        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
+        controller_text=snapshot_controller(yaml_path, state="paused", reason="hold"),
+        stamp="2026-12-05T120000Z",
+    )
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("prepared or submitted")
+
+    monkeypatch.setattr("tckestrel.run._prepare_plan", explode)
+    monkeypatch.setattr("tckestrel.run.submit_plan", explode)
+    monkeypatch.setattr("tckestrel.run.open_backend", explode)
+    code = run_command(
+        str(yaml_path),
+        run_once=True,
+        dry_run=True,
+        validate=False,
+    )
+    assert code == 0
+    assert not (tmp_path / "prepare").exists()
+
+
+def test_run_once_stopped_removes_the_campaign(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.desired import publish_snapshot
+
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="camp",
+        matrix=fixtures_dir / "one_link.csv",
+        submit={"prom_path": str(tmp_path / "prom")},
+    )
+    publish_snapshot(
+        tmp_path / "controlroom",
+        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
+        controller_text=snapshot_controller(yaml_path, state="stopped", reason="drain"),
+        stamp="2026-12-05T120000Z",
+    )
+    backend = _Backend()
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("prepared or submitted")
+
+    monkeypatch.setattr("tckestrel.run._prepare_plan", explode)
+    monkeypatch.setattr("tckestrel.run.submit_plan", explode)
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: backend)
+    code = run_command(
+        str(yaml_path),
+        run_once=True,
+        dry_run=False,
+        validate=False,
+    )
+    assert code == 0
+    assert backend.campaign_removes == [("camp", None, None)]
+    assert backend.submitted == []
+
+
+def test_run_once_stopped_dry_run_does_not_contact_the_schedd(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.desired import publish_snapshot
+
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "one_link.csv",
+        submit={"prom_path": str(tmp_path / "prom")},
+    )
+    publish_snapshot(
+        tmp_path / "controlroom",
+        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
+        controller_text=snapshot_controller(yaml_path, state="stopped", reason="drain"),
+        stamp="2026-12-05T120000Z",
+    )
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("contacted the schedd")
+
+    monkeypatch.setattr("tckestrel.run.open_backend", explode)
+    monkeypatch.setattr("tckestrel.run._prepare_plan", explode)
+    code = run_command(
+        str(yaml_path),
+        run_once=True,
+        dry_run=True,
+        validate=False,
+    )
+    assert code == 0
+
+
 def test_run_once_without_lists_needs_the_database(
     tmp_path: Path, fixtures_dir: Path, monkeypatch
 ) -> None:
@@ -521,7 +619,7 @@ def test_run_once_without_lists_needs_the_database(
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("tckestrel.prepare.load_default_env", lambda path: None)
-    lists = tmp_path / "lists"
+    lists = tmp_path / "prepare"
     lists.mkdir()
     code = run_command(
         str(
@@ -548,8 +646,12 @@ def test_first_desired_snapshot_failure_exits_2(
 ) -> None:
     configure("INFO")
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
+    yaml_path = _loop_yaml(tmp_path, fixtures_dir)
+    room = tmp_path / "controlroom"
+    room.mkdir()
+    (room / "latest").symlink_to("missing-stamp")
     code = run_command(
-        str(_loop_yaml(tmp_path, fixtures_dir, desired_dir=str(tmp_path / "desired"))),
+        str(yaml_path),
         run_once=False,
         dry_run=False,
         validate=False,
@@ -557,7 +659,7 @@ def test_first_desired_snapshot_failure_exits_2(
         clock=lambda: 0.0,
     )
     assert code == 2
-    assert "ERROR tckestrel.run: desired state rejected:" in capsys.readouterr().err
+    assert "latest must name a snapshot directory" in capsys.readouterr().err
 
 
 def test_paused_pass_does_not_submit_or_remove(
@@ -585,7 +687,7 @@ def test_stopped_then_paused_does_not_remove_again(
 ) -> None:
     from tckestrel.desired import publish_snapshot
 
-    desired = tmp_path / "desired"
+    desired = tmp_path / "controlroom"
     matrix = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
     yaml_path = _loop_yaml(
         tmp_path,
@@ -652,7 +754,7 @@ def test_stopped_pass_removes_the_campaign(
 def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatch) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
-    lists = tmp_path / "lists"
+    lists = tmp_path / "prepare"
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="from-config",
@@ -686,7 +788,7 @@ def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatc
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     monkeypatch.setattr("tckestrel.run.submit_plan", lambda *args, **kwargs: [])
     code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
-    job = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    job = lists / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
     assert code == 0
     assert "/store/mc/a.root" in job.read_text(encoding="utf-8")
 
@@ -694,8 +796,8 @@ def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatc
 def test_run_removes_existing_lists_without_reading_them(tmp_path: Path, monkeypatch) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
-    lists = tmp_path / "lists"
-    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    lists = tmp_path / "prepare"
+    directory = lists / "T2_CH_CERN__T1_US_FNAL"
     directory.mkdir(parents=True)
     old = directory / "job_0.csv"
     old.write_text(
@@ -740,7 +842,7 @@ def test_run_removes_existing_lists_without_reading_them(tmp_path: Path, monkeyp
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     from tckestrel.run import _ensure_file_lists
 
-    _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=False)
+    _ensure_file_lists(load_config(str(yaml_path)))
     assert opened_for_read == []
     text = real_open(directory / "job_0.csv", encoding="utf-8").read()
     assert "/store/mc/a.root" in text
@@ -752,8 +854,8 @@ def test_ensure_file_lists_rebuilds_a_tier_mismatch(
 ) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
-    lists = tmp_path / "lists"
-    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
+    lists = tmp_path / "prepare"
+    directory = lists / "T2_CH_CERN__T1_US_FNAL"
     directory.mkdir(parents=True)
     (directory / "job_0.csv").write_text(
         "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n",
@@ -763,7 +865,7 @@ def test_ensure_file_lists_rebuilds_a_tier_mismatch(
         "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
         "target_bytes,shortfall,n_files,file_list,datasets\n"
         "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
-        "filelists/T2_CH_CERN__T1_US_FNAL,AOD\n",
+        "T2_CH_CERN__T1_US_FNAL,AOD\n",
         encoding="utf-8",
     )
     yaml_path = dump_controller(
@@ -811,78 +913,11 @@ def test_ensure_file_lists_rebuilds_a_tier_mismatch(
     )
     from tckestrel.run import _ensure_file_lists
 
-    _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=False)
+    _ensure_file_lists(load_config(str(yaml_path)))
     text = (directory / "job_0.csv").read_text(encoding="utf-8")
     assert "/store/mc/PREMIX/a.root" in text
     assert "/store/mc/AOD/keep.root" not in text
     assert "PREMIX" in (lists / "links.csv").read_text(encoding="utf-8")
-
-
-def test_reuse_cache_without_rules_refuses_lists_labeled_aod(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tckestrel.prepare import PrepareError
-
-    matrix = tmp_path / "matrix.csv"
-    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
-    lists = tmp_path / "lists"
-    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
-    directory.mkdir(parents=True)
-    original = "lfn,bytes,rse\n/store/mc/AOD/keep.root,200,T2_CH_CERN_Disk\n"
-    (directory / "job_0.csv").write_text(original, encoding="utf-8")
-    (lists / "links.csv").write_text(
-        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
-        "target_bytes,shortfall,n_files,file_list,datasets\n"
-        "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,200,200,200,false,1,"
-        "filelists/T2_CH_CERN__T1_US_FNAL,AOD\n",
-        encoding="utf-8",
-    )
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        campaign_id="from-config",
-        matrix=matrix,
-        filelists_dir=lists,
-        plan={"target_rate_gbps": 0.1},
-    )
-
-    def fail_connect() -> object:
-        raise AssertionError("queried the database")
-
-    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", fail_connect)
-    from tckestrel.run import _ensure_file_lists
-
-    with pytest.raises(PrepareError, match="AOD"):
-        _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=True)
-    assert (directory / "job_0.csv").read_text(encoding="utf-8") == original
-
-
-def test_reuse_cache_keeps_lists_already_on_disk(tmp_path: Path, monkeypatch) -> None:
-    matrix = tmp_path / "matrix.csv"
-    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
-    lists = tmp_path / "lists"
-    directory = lists / "filelists" / "T2_CH_CERN__T1_US_FNAL"
-    directory.mkdir(parents=True)
-    (directory / "job_0.csv").write_text(
-        "lfn,bytes,rse\n/store/old.root,100000000000,T2_CH_CERN_Disk\n",
-        encoding="utf-8",
-    )
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        campaign_id="from-config",
-        matrix=matrix,
-        filelists_dir=lists,
-        plan={"target_rate_gbps": 0},
-    )
-
-    def fail_connect() -> object:
-        raise AssertionError("queried the database")
-
-    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", fail_connect)
-    from tckestrel.run import _ensure_file_lists
-
-    _ensure_file_lists(load_config(str(yaml_path)), reuse_cache=True)
-    assert "/store/old.root" in (directory / "job_0.csv").read_text(encoding="utf-8")
-    assert (lists / "links.csv").is_file()
 
 
 def _loop_yaml(

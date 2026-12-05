@@ -13,6 +13,7 @@ from tckestrel.campaign import (
     sidecar_exists,
 )
 from tckestrel.config import SLICE_BYTES, Config
+from tckestrel.home import prepare_dir
 from tckestrel.matrix import Cell, load_cells
 
 
@@ -191,12 +192,10 @@ def plan_for_cells(config: Config, cells: list[Cell]) -> list[PlannedCell]:
     ``lists_known`` tells the tick that an empty slice list is real.
     """
     links: dict[tuple[str, str], Link] = {}
-    if (
-        config.filelists_dir is not None
-        and (config.filelists_dir / "links.csv").is_file()
-    ):
+    lists = prepare_dir(config.home)
+    if (lists / "links.csv").is_file():
         try:
-            links = load_links(config.filelists_dir)
+            links = load_links(lists)
         except CampaignError as exc:
             raise PlanError(str(exc)) from exc
     planned: list[PlannedCell] = []
@@ -230,7 +229,8 @@ def plan_for_cells(config: Config, cells: list[Cell]) -> list[PlannedCell]:
 
 def build_plan(config: Config) -> list[PlannedCell]:
     cells = load_cells(config.matrix)
-    if config.filelists_dir is None:
+    lists = prepare_dir(config.home)
+    if not (lists / "links.csv").is_file():
         if config.plan.uncapped:
             raise PlanError(
                 "plan.target_rate_gbps 0 needs a sidecar for every cell; "
@@ -242,7 +242,7 @@ def build_plan(config: Config) -> list[PlannedCell]:
         ]
 
     try:
-        links = load_links(config.filelists_dir)
+        links = load_links(lists)
     except CampaignError as exc:
         raise PlanError(str(exc)) from exc
 

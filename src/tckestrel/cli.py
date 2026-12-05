@@ -14,7 +14,9 @@ from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.backends.condor import CondorError, campaign_constraint
 from tckestrel.scheduler import JobRecord, open_backend, worker_node
-from tckestrel.config import ConfigError, load_config
+from tckestrel.config import Config, ConfigError
+from tckestrel.desired import DesiredError, open_campaign
+from tckestrel.home import HomeError
 from tckestrel.run import run_command
 from tckestrel.matrix import MatrixError
 from tckestrel.prepare import PrepareError, format_prepare, prepare_campaign
@@ -104,14 +106,19 @@ def format_resolve(result: ResolvedSlice) -> str:
     return "\n".join(lines)
 
 
-def _cmd_resolve(config_path: str) -> int:
+def _campaign(config_path: str | None) -> Config:
+    """The snapshot ``latest`` names, or the seed when that link is absent."""
+    return open_campaign(config_path)
+
+
+def _cmd_resolve(config_path: str | None) -> int:
     try:
-        config = load_config(config_path)
+        config = _campaign(config_path)
         results = resolve_plan(
             config,
             cache=PrefixCache(cache_file(config)),
         )
-    except (ConfigError, MatrixError, CampaignError, PlanError, ResolveError) as exc:
+    except (ConfigError, HomeError, DesiredError, MatrixError, CampaignError, PlanError, ResolveError) as exc:
         _log_error("resolve", exc)
         return 1
     print("\n\n".join(format_resolve(result) for result in results))
@@ -129,11 +136,11 @@ def format_payload(result: Payload) -> str:
     )
 
 
-def _cmd_payload(config_path: str) -> int:
+def _cmd_payload(config_path: str | None) -> int:
     try:
-        config = load_config(config_path)
+        config = _campaign(config_path)
         result = ensure_payload(config)
-    except (ConfigError, PayloadError) as exc:
+    except (ConfigError, HomeError, DesiredError, PayloadError) as exc:
         _log_error("payload", exc)
         return 1
     print(format_payload(result))
@@ -155,9 +162,9 @@ def format_render(result: RenderedJob) -> str:
     )
 
 
-def _cmd_render(config_path: str, validate: bool) -> int:
+def _cmd_render(config_path: str | None, validate: bool) -> int:
     try:
-        config = load_config(config_path)
+        config = _campaign(config_path)
         rows = build_plan(config)
         if not rows:
             raise RenderError("plan has no cells to render")
@@ -194,6 +201,8 @@ def _cmd_render(config_path: str, validate: bool) -> int:
             )
     except (
         ConfigError,
+        HomeError,
+        DesiredError,
         MatrixError,
         CampaignError,
         PlanError,
@@ -289,11 +298,11 @@ def format_workers(rows: list[JobRecord]) -> str:
     return "\n".join(lines)
 
 
-def _cmd_jobs(config_path: str) -> int:
+def _cmd_jobs(config_path: str | None) -> int:
     try:
-        config = load_config(config_path)
+        config = _campaign(config_path)
         rows = open_backend(config).query(config.campaign_id)
-    except (ConfigError, CondorError) as exc:
+    except (ConfigError, HomeError, DesiredError, CondorError) as exc:
         _log_error("jobs", exc)
         return 1
     print(format_jobs(rows))
@@ -301,18 +310,31 @@ def _cmd_jobs(config_path: str) -> int:
     return 0
 
 
-def _cmd_rm(config_path: str) -> int:
+def _cmd_rm(config_path: str | None) -> int:
     try:
-        config = load_config(config_path)
+        config = _campaign(config_path)
         removed = open_backend(config).remove(config.campaign_id)
-    except (ConfigError, CondorError) as exc:
+    except (ConfigError, HomeError, DesiredError, CondorError) as exc:
         _log_error("rm", exc)
         return 1
     print(f"removed {removed}  {campaign_constraint(config.campaign_id)}")
     return 0
 
 
-def _cmd_prepare(config_path: str) -> int:
+def _cmd_desired(action: str, config_path: str | None) -> int:
+    from tckestrel.desired import commit_draft, open_draft
+
+    try:
+        config = open_campaign(config_path)
+        path = open_draft(config) if action == "new" else commit_draft(config)
+    except (ConfigError, HomeError, DesiredError) as exc:
+        _log_error("desired", exc)
+        return 2
+    print(path)
+    return 0
+
+
+def _cmd_prepare(config_path: str | None) -> int:
     try:
         result = prepare_campaign(config_path)
     except PrepareError as exc:
@@ -327,11 +349,11 @@ def _cmd_prepare(config_path: str) -> int:
     return 0
 
 
-def _cmd_plan(config_path: str) -> int:
+def _cmd_plan(config_path: str | None) -> int:
     try:
-        config = load_config(config_path)
+        config = _campaign(config_path)
         rows = build_plan(config)
-    except (ConfigError, MatrixError, CampaignError, PlanError) as exc:
+    except (ConfigError, HomeError, DesiredError, MatrixError, CampaignError, PlanError) as exc:
         _log_error("plan", exc)
         return 1
     print(format_table(rows, uncapped=config.plan.uncapped))
@@ -379,7 +401,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     config = argparse.ArgumentParser(add_help=False)
-    config.add_argument("-c", "--config", required=True, help="controller YAML")
+    config.add_argument(
+        "-c",
+        "--config",
+        default=None,
+        help="seed controller YAML (default: $TCKESTREL_HOME/controller.yaml)",
+    )
 
     sub.add_parser(
         "prepare",
@@ -427,11 +454,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="hold each cell at X until SIGTERM",
     )
     run.add_argument(
-        "--reuse-cache",
-        action="store_true",
-        help="use job lists already under filelists_dir instead of querying the database",
-    )
-    run.add_argument(
         "--run-once",
         action="store_true",
         help="submit the plan once and exit",
@@ -455,6 +477,21 @@ def build_parser() -> argparse.ArgumentParser:
         "rm",
         parents=[config, _log_level_parser()],
         help="condor_rm the campaign",
+    )
+    desired = sub.add_parser(
+        "desired",
+        help="open or publish a controller snapshot",
+    )
+    desired_sub = desired.add_subparsers(dest="desired_command", required=True)
+    desired_sub.add_parser(
+        "new",
+        parents=[config, _log_level_parser()],
+        help="copy latest into a draft you can edit",
+    )
+    desired_sub.add_parser(
+        "commit",
+        parents=[config, _log_level_parser()],
+        help="point latest at the draft",
     )
     return parser
 
@@ -492,11 +529,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_once=args.run_once,
             dry_run=args.dry_run,
             validate=args.validate,
-            reuse_cache=args.reuse_cache,
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config)
     if args.command == "rm":
         return _cmd_rm(args.config)
+    if args.command == "desired":
+        return _cmd_desired(args.desired_command, args.config)
     parser.error(f"unknown command: {args.command}")
     return 2

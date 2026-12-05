@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import yaml
+
+from tckestrel.home import ENV, forget_home
 
 
 def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
@@ -21,7 +25,6 @@ _LOOP_KEEP = frozenset(
         "submits_per_minute",
         "min_job_lifetime_s",
         "ramp_jobs_per_tick",
-        "desired_dir",
     }
 )
 
@@ -64,17 +67,23 @@ def dump_controller(
     loop: dict | None = None,
     prepare: dict | None = None,
 ) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    forget_home()
+    os.environ[ENV] = str(path.parent.resolve())
+    matrix_path = Path(matrix)
+    dest_matrix = path.parent / "matrix.csv"
+    if matrix_path.resolve() != dest_matrix.resolve():
+        shutil.copyfile(matrix_path, dest_matrix)
+    del filelists_dir
     body: dict = {
         "campaign_id": campaign_id,
-        "matrix": str(matrix),
+        "matrix": "matrix.csv",
         "plan": _plan_body(plan),
         "submit": {
             "prom_path": "/home/grid/rchauhan/prom/",
             **(submit or {}),
         },
     }
-    if filelists_dir is not None:
-        body["filelists_dir"] = str(filelists_dir)
     if site_map is not None:
         body["site_map"] = str(site_map)
     if payload:
@@ -119,11 +128,10 @@ def write_link_campaign(
     rse: str = "T2_CH_CERN_Disk",
     shortfall: bool = False,
 ) -> Path:
-    """Spark-shaped campaign dir with one cell and ``n_files`` LFNs."""
-    campaign = tmp_path / "campaign"
-    filelists = campaign / "filelists"
-    filelists.mkdir(parents=True)
-    rel = f"filelists/{source}__{dest}.csv"
+    """One prepare directory: ``links.csv`` and a single-file sidecar."""
+    campaign = tmp_path / "prepare"
+    campaign.mkdir(parents=True, exist_ok=True)
+    rel = f"{source}__{dest}.csv"
     rows = ["lfn,bytes,rse"]
     selected = 0
     for index in range(n_files):

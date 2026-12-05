@@ -1,6 +1,5 @@
 campaign_id: test-onelink
-matrix: one_link.csv
-filelists_dir: campaign
+matrix: matrix.csv
 
 plan:
   read_size_bytes: 8000000

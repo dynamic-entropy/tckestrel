@@ -16,11 +16,12 @@ _LINK = "T2_CH_CERN__T1_US_FNAL"
 def _copy_campaign(tmp_path: Path, fixtures_dir: Path) -> Path:
     dest = tmp_path / "campaign"
     shutil.copytree(fixtures_dir / "campaign", dest)
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     return dest
 
 
 def _job_dir(campaign: Path, link: str = _LINK) -> Path:
-    return campaign / ".tckestrel" / "jobs" / link / link
+    return campaign.parent / "run" / "jobs" / link / "0"
 
 
 def _one_link_yaml(
@@ -41,7 +42,10 @@ def _one_link_yaml(
     )
 
 
-def test_plan_cli_prints_six_cells(fixtures_dir: Path, capsys: object) -> None:
+def test_plan_cli_prints_six_cells(
+    fixtures_dir: Path, capsys: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TCKESTREL_HOME", str(fixtures_dir))
     code = main(["plan", "--config", str(fixtures_dir / "controller.yaml")])
     captured = capsys.readouterr()
     assert code == 0
@@ -56,7 +60,7 @@ def test_plan_cli_prints_six_cells(fixtures_dir: Path, capsys: object) -> None:
 def test_plan_cli_missing_links_exits_nonzero(
     tmp_path: Path, fixtures_dir: Path, capsys: object
 ) -> None:
-    campaign = tmp_path / "campaign"
+    campaign = tmp_path / "prepare"
     campaign.mkdir()
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n",
@@ -102,13 +106,12 @@ def test_resolve_cli_uses_mock_backend(
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
-    code = main(
-        [
-            "resolve",
-            "--config",
-            str(fixtures_dir / "one_link.yaml"),
-        ]
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "one_link.csv",
     )
+    code = main(["resolve", "--config", str(yaml_path)])
     captured = capsys.readouterr()
     assert code == 0
     assert "root://eoscms.cern.ch:1094/" in captured.out
@@ -170,6 +173,7 @@ def test_submit_cli_dry_run_writes_sub(
     campaign = _copy_campaign(tmp_path, fixtures_dir)
     yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
     out = _job_dir(campaign)
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     code = main(
         [
             "run",
@@ -224,6 +228,7 @@ def test_submit_cli_accounting_group_override(
         auth={"accounting_group": "group_CMS.yaml"},
     )
     out = _job_dir(campaign)
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     code = main(
         [
             "run",
@@ -270,6 +275,7 @@ def test_submit_cli_queues_with_mock(
     )
     campaign = _copy_campaign(tmp_path, fixtures_dir)
     yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     code = main(
         [
             "run",
@@ -343,6 +349,7 @@ def test_submit_cli_queues_plan(
         filelists_dir=campaign,
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
     )
+    monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     code = main(
         [
             "run",
@@ -375,6 +382,7 @@ def test_jobs_and_rm_cli(
     monkeypatch.setattr(
         "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder
     )
+    monkeypatch.setenv("TCKESTREL_HOME", str(fixtures_dir))
     code = main(["jobs", "--config", str(fixtures_dir / "controller.yaml")])
     captured = capsys.readouterr()
     assert code == 0
@@ -544,13 +552,12 @@ def test_resolve_cli_needs_database_credentials(
     monkeypatch.setattr(
         "tckestrel.cli.cache_file", lambda config: tmp_path / "rse_prefix.json"
     )
-    code = main(
-        [
-            "resolve",
-            "--config",
-            str(fixtures_dir / "one_link.yaml"),
-        ]
+    shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "one_link.csv",
     )
+    code = main(["resolve", "--config", str(yaml_path)])
     captured = capsys.readouterr()
     assert code == 1
     assert "Traceback" not in captured.err
@@ -610,6 +617,7 @@ def test_log_level_after_the_command(
     capsys: pytest.CaptureFixture[str],
     fixtures_dir: Path,
 ) -> None:
+    monkeypatch.setenv("TCKESTREL_HOME", str(fixtures_dir))
     monkeypatch.setenv("TCKESTREL_LOG_LEVEL", "ERROR")
     code = main(
         [
@@ -639,6 +647,7 @@ def test_log_level_flag_overrides_env(
     capsys: pytest.CaptureFixture[str],
     fixtures_dir: Path,
 ) -> None:
+    monkeypatch.setenv("TCKESTREL_HOME", str(fixtures_dir))
     monkeypatch.setenv("TCKESTREL_LOG_LEVEL", "ERROR")
     code = main(
         [
@@ -660,7 +669,7 @@ def test_log_level_flag_overrides_env(
 def test_plan_missing_sidecar_logs_without_prefix(
     tmp_path: Path, fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    campaign = tmp_path / "campaign"
+    campaign = tmp_path / "prepare"
     campaign.mkdir()
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n",
