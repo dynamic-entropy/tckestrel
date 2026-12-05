@@ -20,7 +20,7 @@ Development extras: pytest and `htcondor` (`htcondor2` bindings).
 
 On the schedd host, follow [## systemd](#systemd). Puppet installs the unit later. Until then, run the checkout as the login user. A bare `uv sync` in this section is for development on your laptop.
 
-A production install (`uv sync`) uses the site HTCondor binaries. File lists and the `root://` path come from the Rucio database through `oracledb`. The database credentials are `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD`, and `TCKESTREL_RUCIO_DB_DSN`. HTCondor is imported when `run`, `jobs`, or `rm` talks to a local schedd.
+A production install (`uv sync`) uses the site HTCondor binaries. File lists and the `root://` path come from the Rucio database through `oracledb`. The database credentials are `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD`, and `TCKESTREL_RUCIO_DB_DSN`. HTCondor is imported when `run`, `run --test`, or `jobs` talks to a local schedd.
 
 YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). `TCKESTREL_HOME` is the campaign directory. Relative paths resolve against that home. `$HOME` and `~` are expanded. `-c` / `--config` names the seed file. `tckestrel run --config seed.yaml` still reads `$TCKESTREL_HOME/matrix.csv`.
 
@@ -57,31 +57,24 @@ tckestrel COMMAND -c/--config YAML
 
 | Command | What it does |
 |---|---|
-| `plan` | Print cells, `X`, job rate, and prepared file-list counts |
-| `payload` | Fetch xrdhover into `$HOME/vendor/xrdhover/<version>/linux-amd64/` |
-| `resolve` | Stamp planned LFNs with pinned `root://` PFNs (rejects AAA) |
-| `render` | Write `job.json` + `files.txt` for every planned cell |
 | `run` | Hold the queue and write both `.prom` files (`tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom`) |
-| `run --run-once` | Resolve, render, and queue the plan |
 | `jobs` | Query the campaign on the schedd |
-| `rm` | `condor_rm` the campaign |
+| `desired new` / `desired commit` | Open a draft of `latest`, then publish it |
 
-`run --run-once` resolves and renders. `resolve` / `render` are preflight. The matrix selects cells.
+One `tckestrel run` holds `run/tckestrel.lock` until it exits. A second `tckestrel run` exits 2. The matrix selects cells.
 
 | Flag | Commands | Notes |
 |---|---|---|
-| `--dry-run` | run | With `--run-once`. Write files; do not contact the schedd |
-| `--validate` | render, run | `xrdhover validate job.json` |
+| `--dry-run` | run | Print cells, `X`, and file-list counts, then exit. No database query and no submit |
+| `--test` | run | Check the Rucio database and a condor query, then exit |
+| `--validate` | run | `xrdhover validate job.json` at submit |
 
 ```sh
 # $TCKESTREL_HOME contains controller.yaml and matrix.csv
-uv run tckestrel plan
-uv run tckestrel payload
-uv run tckestrel run --run-once --dry-run
-uv run tckestrel run --run-once
+uv run tckestrel run --dry-run
+uv run tckestrel run --test
 uv run tckestrel run
 uv run tckestrel jobs
-uv run tckestrel rm
 ```
 
 `tckestrel run` seeds `controlroom/latest` when that link is missing, then follows the snapshot. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. Edits go through `tckestrel desired new` and `tckestrel desired commit`. The contract is [docs/configuration.md](docs/configuration.md).
@@ -174,20 +167,13 @@ cd /home/grid/rchauhan/tckestrel
 TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel jobs
 ```
 
-A job that is holding the link is `Running`, `MachineAttrGLIDEIN_CMSSite0` is the destination in the matrix, and the byte count increases across two queries. `JobStatus` 5 is Condor Held, which means the job is stuck.
-
-To remove the queued campaign jobs from the schedd, from this checkout:
-
-```sh
-cd /home/grid/rchauhan/tckestrel
-TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel rm
-```
+A job that is holding the link is `Running`, `MachineAttrGLIDEIN_CMSSite0` is the destination in the matrix, and the byte count increases across two queries. `JobStatus` 5 is Condor Held, which means the job is stuck. Stopping the process leaves those jobs in the queue.
 
 Stderr lines in the log use the logging format above. The unit does not set a level. The default is `INFO`.
 
 ## payload
 
-Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/releases) if that file is missing. That artifact name means **el9 amd64** (glibc 2.34, OpenSSL 3). An el10-built tarball will fail on `rhel9` glideins (`GLIBC_` / `GLIBCXX_`). Condor transfers the file as input; `run_xrdhover.sh` is the executable. The WN glidein does not provide `libXrdCl.so.6`. The wrapper takes `LD_LIBRARY_PATH` from scram runtime of `cmssw` (default `CMSSW_20_1_0_pre2`, XRootD 6.0.2 on el9). 15.x–20.0 CMSSW still ship XRootD 5 and will not load the binary.
+`tckestrel run` fetches the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/releases) when it submits and that file is missing. That artifact name means **el9 amd64** (glibc 2.34, OpenSSL 3). An el10-built tarball will fail on `rhel9` glideins (`GLIBC_` / `GLIBCXX_`). Condor transfers the file as input; `run_xrdhover.sh` is the executable. The WN glidein does not provide `libXrdCl.so.6`. The wrapper takes `LD_LIBRARY_PATH` from scram runtime of `cmssw` (default `CMSSW_20_1_0_pre2`, XRootD 6.0.2 on el9). 15.x–20.0 CMSSW still ship XRootD 5 and will not load the binary.
 
 | YAML key | Default |
 |---|---|
@@ -206,7 +192,7 @@ Fetch the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/rele
 | `transfer_executable` | `true` |
 | `arguments` | `-C CMSSW_20_1_0_pre2 -- run job.json` (`payload.cmssw`) |
 | `transfer_input_files` | `job.json`, `files_{index}.txt`, `stamp_proc.py`, and the xrdhover binary. The wrapper copies `files_{index}.txt` to `files.txt`. |
-| `queue` | one job. `--run-once` and the replenish loop each call `condor_submit` once per index. `+TckestrelJobId` is `{run_id}__{index}`. |
+| `queue` | one job. The replenish loop calls `condor_submit` once per index. `+TckestrelJobId` is `{run_id}__{index}`. |
 | `should_transfer_output` | `YES` (`results/` and stdout/stderr back to the job dir) |
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |

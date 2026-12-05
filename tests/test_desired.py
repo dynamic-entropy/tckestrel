@@ -410,7 +410,7 @@ def test_latest_is_readable_after_the_seed_is_removed(
     seed_latest(load_config(yaml_path), stamp="2026-12-05T120000Z")
     yaml_path.write_text("campaign_id: [\n", encoding="utf-8")
     (tmp_path / "matrix.csv").unlink()
-    code = main(["plan"])
+    code = main(["run", "--dry-run"])
     captured = capsys.readouterr()
     assert code == 0
     assert "T2_CH_CERN" in captured.out
@@ -460,6 +460,143 @@ def test_open_draft_points_matrix_at_the_new_sibling(tmp_path: Path) -> None:
     assert absolute not in copied
     assert absolute in controller.read_text(encoding="utf-8")
     assert commit_draft(config) == draft
+
+
+def test_open_draft_rewrites_quoted_and_block_matrix_values(tmp_path: Path) -> None:
+    from tckestrel.desired import commit_draft, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    seeded = seed_latest(config, stamp="2026-12-05T120000Z")
+    assert seeded is not None
+    controller = seeded / "controller.yaml"
+    original = controller.read_text(encoding="utf-8")
+    absolute = str((seeded / "matrix.csv").resolve())
+    controller.write_text(
+        original.replace(
+            "matrix: matrix.csv",
+            f'"matrix": {absolute}  # pinned',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    draft = open_draft(config, stamp="2026-12-05T130000Z")
+    copied = (draft / "controller.yaml").read_text(encoding="utf-8")
+    assert '"matrix": matrix.csv  # pinned\n' in copied
+    assert absolute not in copied
+    assert commit_draft(config) == draft
+
+    published = draft / "controller.yaml"
+    own = str((draft / "matrix.csv").resolve())
+    published.write_text(
+        published.read_text(encoding="utf-8").replace(
+            '"matrix": matrix.csv  # pinned',
+            f"matrix: |-\n  {own}",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    second = open_draft(config, stamp="2026-12-05T140000Z")
+    block_copy = (second / "controller.yaml").read_text(encoding="utf-8")
+    assert "matrix: matrix.csv\n" in block_copy
+    assert own not in block_copy
+    assert own in published.read_text(encoding="utf-8")
+    assert commit_draft(config) == second
+
+
+def test_open_draft_removes_a_stamp_it_cannot_copy(tmp_path: Path) -> None:
+    from tckestrel.desired import open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    seeded = seed_latest(config, stamp="2026-12-05T120000Z")
+    assert seeded is not None
+    controller = seeded / "controller.yaml"
+    controller.write_text(
+        controller.read_text(encoding="utf-8").replace("matrix: matrix.csv\n", "", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(DesiredError, match="matrix must name matrix.csv"):
+        open_draft(config, stamp="2026-12-05T130000Z")
+    room = tmp_path / "controlroom"
+    assert not (room / "2026-12-05T130000Z").exists()
+    assert not (room / "draft").exists()
+
+
+def test_seed_latest_keeps_a_snapshot_published_while_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tckestrel.desired as desired
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    real_adopt = desired._adopt_snapshot
+
+    def publish_during_adopt(snapshot, bootstrap, home=None):
+        loaded = real_adopt(snapshot, bootstrap, home=home)
+        text = (snapshot / "controller.yaml").read_text(encoding="utf-8")
+        text = text.replace("state: running", "state: paused", 1)
+        text = text.replace("reason: start", "reason: hold", 1)
+        desired._write_snapshot(
+            snapshot.parent,
+            matrix_text=(snapshot / "matrix.csv").read_text(encoding="utf-8"),
+            controller_text=text,
+            stamp="2026-12-05T120100Z",
+        )
+        desired._point_latest(snapshot.parent, "2026-12-05T120100Z")
+        return loaded
+
+    monkeypatch.setattr(desired, "_adopt_snapshot", publish_during_adopt)
+    assert desired.seed_latest(config, stamp="2026-12-05T120000Z") is None
+    room = tmp_path / "controlroom"
+    assert room.joinpath("latest").readlink() == Path("2026-12-05T120100Z")
+    assert not (room / "2026-12-05T120000Z").exists()
+    assert "state: paused" in (room / "2026-12-05T120100Z" / "controller.yaml").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_concurrent_seeders_publish_one_snapshot(tmp_path: Path) -> None:
+    import threading
+
+    from tckestrel.desired import seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    stamp = "2026-12-05T120000Z"
+    barrier = threading.Barrier(2)
+    results: list[Path | None] = []
+    errors: list[BaseException] = []
+
+    def seed() -> None:
+        try:
+            barrier.wait()
+            results.append(seed_latest(config, stamp=stamp))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=seed) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert [result for result in results if result is not None] == [
+        tmp_path / "controlroom" / stamp
+    ]
+    assert (tmp_path / "controlroom" / "latest").readlink() == Path(stamp)
+
+
+def test_seed_latest_rejects_a_stamp_left_without_latest(tmp_path: Path) -> None:
+    from tckestrel.desired import seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    stamp = "2026-12-05T120000Z"
+    (tmp_path / "controlroom" / stamp).mkdir(parents=True)
+    with pytest.raises(DesiredError, match="snapshot exists"):
+        seed_latest(config, stamp=stamp)
+    assert not (tmp_path / "controlroom" / "latest").exists()
 
 
 def test_seed_latest_runs_only_when_latest_is_missing(tmp_path: Path) -> None:

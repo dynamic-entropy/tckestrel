@@ -10,36 +10,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tckestrel.log import LogConfigError, configure, resolve_level
-from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
-from tckestrel.backends.condor import CondorError, campaign_constraint
+from tckestrel.backends.condor import CondorError
 from tckestrel.scheduler import JobRecord, open_backend, worker_node
 from tckestrel.config import Config, ConfigError
 from tckestrel.desired import DesiredError, open_campaign
 from tckestrel.home import HomeError
 from tckestrel.run import run_command
 from tckestrel.matrix import MatrixError
-from tckestrel.prepare import PrepareError, format_prepare, prepare_campaign
-from tckestrel.payload import (
-    Payload,
-    PayloadError,
-    ensure_payload,
-)
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
-from tckestrel.render import (
-    RenderError,
-    RenderedJob,
-    render_cell,
-    validate_workload,
-)
-from tckestrel.resolve import (
-    ResolveError,
-    ResolvedSlice,
-    cache_file,
-    default_backend,
-    resolve_cell,
-    resolve_plan,
-)
 
 HEADERS = (
     "source",
@@ -93,127 +72,9 @@ def format_table(rows: list[PlannedCell], *, uncapped: bool = False) -> str:
     return "\n".join(lines)
 
 
-def format_resolve(result: ResolvedSlice) -> str:
-    lines = [
-        f"source    {result.source}",
-        f"dest      {result.dest}",
-        f"rse       {result.rse}",
-        f"endpoint  {result.endpoint}",
-        f"cache     {'hit' if result.cache_hit else 'miss'}",
-        "",
-    ]
-    lines.extend(pfn.path for pfn in result.pfns)
-    return "\n".join(lines)
-
-
 def _campaign(config_path: str | None) -> Config:
     """The snapshot ``latest`` names, or the seed when that link is absent."""
     return open_campaign(config_path)
-
-
-def _cmd_resolve(config_path: str | None) -> int:
-    try:
-        config = _campaign(config_path)
-        results = resolve_plan(
-            config,
-            cache=PrefixCache(cache_file(config)),
-        )
-    except (ConfigError, HomeError, DesiredError, MatrixError, CampaignError, PlanError, ResolveError) as exc:
-        _log_error("resolve", exc)
-        return 1
-    print("\n\n".join(format_resolve(result) for result in results))
-    return 0
-
-
-def format_payload(result: Payload) -> str:
-    return "\n".join(
-        [
-            f"arch      {result.arch}",
-            f"version   {result.version}",
-            f"path      {result.path}",
-            f"fetched   {'true' if result.fetched else 'false'}",
-        ]
-    )
-
-
-def _cmd_payload(config_path: str | None) -> int:
-    try:
-        config = _campaign(config_path)
-        result = ensure_payload(config)
-    except (ConfigError, HomeError, DesiredError, PayloadError) as exc:
-        _log_error("payload", exc)
-        return 1
-    print(format_payload(result))
-    return 0
-
-
-def format_render(result: RenderedJob) -> str:
-    return "\n".join(
-        [
-            f"source    {result.source}",
-            f"dest      {result.dest}",
-            f"rse       {result.rse}",
-            f"endpoint  {result.endpoint}",
-            f"run_id    {result.run_id}",
-            f"job_id    {result.job_id}",
-            f"job.json  {result.job_json}",
-            f"files.txt {result.files_txt}",
-        ]
-    )
-
-
-def _cmd_render(config_path: str | None, validate: bool) -> int:
-    try:
-        config = _campaign(config_path)
-        rows = build_plan(config)
-        if not rows:
-            raise RenderError("plan has no cells to render")
-        missing = [f"{row.source},{row.dest}" for row in rows if row.missing]
-        if missing:
-            raise RenderError(f"no links.csv row or sidecar for {', '.join(missing)}")
-        xrdhover = None
-        validator = None
-        if validate:
-            xrdhover = ensure_payload(config).path
-            validator = validate_workload
-        store = PrefixCache(cache_file(config))
-        results = []
-        for row in rows:
-            stamped = resolve_cell(
-                config,
-                row.source,
-                row.dest,
-                backend=default_backend(),
-                cache=store,
-            )
-            results.append(
-                render_cell(
-                    config,
-                    row.source,
-                    row.dest,
-                    backend=default_backend(),
-                    cache=store,
-                    validate=validator,
-                    xrdhover=xrdhover,
-                    cell=row,
-                    resolved=stamped,
-                )
-            )
-    except (
-        ConfigError,
-        HomeError,
-        DesiredError,
-        MatrixError,
-        CampaignError,
-        PlanError,
-        ResolveError,
-        RenderError,
-        PayloadError,
-    ) as exc:
-        _log_error("render", exc)
-        return 1
-    print("\n\n".join(format_render(result) for result in results))
-    return 0
 
 
 def _fmt_opt(value: float | int | None, spec: str) -> str:
@@ -310,17 +171,6 @@ def _cmd_jobs(config_path: str | None) -> int:
     return 0
 
 
-def _cmd_rm(config_path: str | None) -> int:
-    try:
-        config = _campaign(config_path)
-        removed = open_backend(config).remove(config.campaign_id)
-    except (ConfigError, HomeError, DesiredError, CondorError) as exc:
-        _log_error("rm", exc)
-        return 1
-    print(f"removed {removed}  {campaign_constraint(config.campaign_id)}")
-    return 0
-
-
 def _cmd_desired(action: str, config_path: str | None) -> int:
     from tckestrel.desired import commit_draft, open_draft
 
@@ -334,34 +184,51 @@ def _cmd_desired(action: str, config_path: str | None) -> int:
     return 0
 
 
-def _cmd_prepare(config_path: str | None) -> int:
+def _cmd_dry_run(config_path: str | None) -> int:
+    """Print the plan. Do not query the database, write lists, or submit."""
     try:
-        result = prepare_campaign(config_path)
-    except PrepareError as exc:
-        _log_error("prepare", exc)
+        config = _campaign(config_path)
+        rows = build_plan(config)
+    except (ConfigError, HomeError, DesiredError, MatrixError, CampaignError, PlanError) as exc:
+        _log_error("run", exc)
         return 1
-    print(format_prepare(result))
-    if not result.ok:
-        logging.getLogger("tckestrel.prepare").error(
-            "one or more cells do not have enough source files"
+    print(format_table(rows, uncapped=config.plan.uncapped))
+    if has_missing(rows):
+        logging.getLogger("tckestrel.run").error(
+            "one or more cells have no links.csv row or sidecar"
         )
         return 1
     return 0
 
 
-def _cmd_plan(config_path: str | None) -> int:
+def _cmd_test(config_path: str | None) -> int:
+    """Open the Rucio database and query the schedd. Do not submit."""
+    from tckestrel.rucio_db import RucioDbError, connect_rucio
+
     try:
         config = _campaign(config_path)
-        rows = build_plan(config)
-    except (ConfigError, HomeError, DesiredError, MatrixError, CampaignError, PlanError) as exc:
-        _log_error("plan", exc)
+    except (ConfigError, HomeError, DesiredError) as exc:
+        _log_error("run", exc)
         return 1
-    print(format_table(rows, uncapped=config.plan.uncapped))
-    if has_missing(rows):
-        logging.getLogger("tckestrel.plan").error(
-            "one or more cells have no links.csv row or sidecar"
-        )
+    try:
+        connection = connect_rucio()
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT 1 FROM dual")
+            row = cursor.fetchone()
+        finally:
+            connection.close()
+        if row is None or row[0] != 1:
+            raise RucioDbError("database query failed")
+    except (RucioDbError, OSError) as exc:
+        _log_error("run", exc)
         return 1
+    try:
+        jobs = open_backend(config).query(config.campaign_id)
+    except CondorError as exc:
+        _log_error("run", exc)
+        return 1
+    print(f"database ok\ncondor ok  {len(jobs)} jobs")
     return 0
 
 
@@ -390,11 +257,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="tckestrel",
         description="Fleet controller for xrdhover WAN-hold jobs on HTCondor.",
         epilog=(
-            "Workflow: prepare → plan → payload → resolve → render → run / jobs / rm. "
-            "prepare reads the Rucio database once and writes per-job file lists. "
-            "run --run-once resolves and renders, then queues; resolve/render are preflight. "
-            "run keeps X in flight per cell until SIGTERM. The matrix selects cells. "
-            "YAML holds pool/schedd/site_map."
+            "One tckestrel run holds the campaign until SIGTERM. "
+            "run --dry-run prints the plan and does not submit. "
+            "run --test checks the Rucio database and a condor query. "
+            "A second tckestrel run exits 2."
         ),
     )
     _add_log_level(parser)
@@ -408,60 +274,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="seed controller YAML (default: $TCKESTREL_HOME/controller.yaml)",
     )
 
-    sub.add_parser(
-        "prepare",
-        parents=[config, _log_level_parser()],
-        help="query Rucio and write a disjoint file list per job",
-        description=(
-            "Query cms_rucio_prod once and write filelists/<source>__<dest>/job_<k>.csv. "
-            "prepare.datasets selects data tiers with Rucio RSE expressions "
-            "(src_expression, dest_expression, types). "
-            "Each job gets its own 100 GB list. "
-            "Credentials are read from secrets/tckestrel.env: "
-            "TCKESTREL_RUCIO_DB_USER, TCKESTREL_RUCIO_DB_PASSWORD, "
-            "TCKESTREL_RUCIO_DB_DSN (host:port/service_name). "
-            "A variable already in the environment wins."
-        ),
-    )
-    sub.add_parser(
-        "plan",
-        parents=[config, _log_level_parser()],
-        help="print cells, N, job rate, and file counts",
-    )
-    sub.add_parser(
-        "resolve",
-        parents=[config, _log_level_parser()],
-        help="stamp planned LFNs with root:// PFNs",
-    )
-    sub.add_parser(
-        "payload",
-        parents=[config, _log_level_parser()],
-        help="fetch the xrdhover release binary if missing",
-    )
-    render = sub.add_parser(
-        "render",
-        parents=[config, _log_level_parser()],
-        help="write job.json and files.txt for every planned cell",
-    )
-    render.add_argument(
-        "--validate",
-        action="store_true",
-        help="run xrdhover validate on job.json",
-    )
     run = sub.add_parser(
         "run",
         parents=[config, _log_level_parser()],
         help="hold each cell at X until SIGTERM",
     )
     run.add_argument(
-        "--run-once",
-        action="store_true",
-        help="submit the plan once and exit",
-    )
-    run.add_argument(
         "--dry-run",
         action="store_true",
-        help="write job.sub without contacting the schedd (requires --run-once)",
+        help="print the plan and exit; do not query the database or submit",
+    )
+    run.add_argument(
+        "--test",
+        action="store_true",
+        help="check the Rucio database connection and a condor query, then exit",
     )
     run.add_argument(
         "--validate",
@@ -472,11 +298,6 @@ def build_parser() -> argparse.ArgumentParser:
         "jobs",
         parents=[config, _log_level_parser()],
         help="query campaign jobs on the schedd",
-    )
-    sub.add_parser(
-        "rm",
-        parents=[config, _log_level_parser()],
-        help="condor_rm the campaign",
     )
     desired = sub.add_parser(
         "desired",
@@ -511,29 +332,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     config_path = getattr(args, "config", None)
     if config_path:
         prepare_mod.load_project_secrets(Path(config_path))
-    if args.command == "run" and args.dry_run and not args.run_once:
-        parser.error("--dry-run requires --run-once")
-    if args.command == "prepare":
-        return _cmd_prepare(args.config)
-    if args.command == "plan":
-        return _cmd_plan(args.config)
-    if args.command == "resolve":
-        return _cmd_resolve(args.config)
-    if args.command == "payload":
-        return _cmd_payload(args.config)
-    if args.command == "render":
-        return _cmd_render(args.config, args.validate)
+    if args.command == "run" and args.dry_run and args.test:
+        parser.error("--dry-run and --test are separate checks")
+    if args.command == "run" and args.dry_run:
+        return _cmd_dry_run(args.config)
+    if args.command == "run" and args.test:
+        return _cmd_test(args.config)
     if args.command == "run":
         return run_command(
             args.config,
-            run_once=args.run_once,
-            dry_run=args.dry_run,
+            run_once=False,
+            dry_run=False,
             validate=args.validate,
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config)
-    if args.command == "rm":
-        return _cmd_rm(args.config)
     if args.command == "desired":
         return _cmd_desired(args.desired_command, args.config)
     parser.error(f"unknown command: {args.command}")

@@ -465,7 +465,7 @@ def test_prepare_cli_rejects_filelists_dir(tmp_path: Path, capsys: pytest.Captur
     yaml_path = dump_controller(tmp_path / "controller.yaml", matrix=matrix)
     text = yaml_path.read_text(encoding="utf-8")
     yaml_path.write_text(text + "filelists_dir: lists\n", encoding="utf-8")
-    assert main(["prepare", "--config", str(yaml_path)]) == 1
+    assert main(["run", "--dry-run", "--config", str(yaml_path)]) == 1
     assert "filelists_dir" in capsys.readouterr().err
 
 

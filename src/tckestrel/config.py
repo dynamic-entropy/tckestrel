@@ -147,7 +147,7 @@ class LoopConfig:
 
 @dataclass(frozen=True)
 class PrepareConfig:
-    """Dataset rules for ``tckestrel prepare``. No rules leaves every file eligible."""
+    """Dataset rules for the lists ``tckestrel run`` writes. No rules leaves every file eligible."""
 
     datasets: tuple[DatasetRule, ...] = ()
 

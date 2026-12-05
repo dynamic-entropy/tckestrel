@@ -7,6 +7,7 @@ $TCKESTREL_HOME/
   controller.yaml
   matrix.csv
   controlroom/
+    seed.lock
     latest -> YYYY-MM-DDTHHMMSSZ
     draft -> YYYY-MM-DDTHHMMSSZ
     <stamp>/{controller.yaml,matrix.csv}
@@ -18,13 +19,14 @@ $TCKESTREL_HOME/
     loop_state.json
     rse_prefix.json
     filelists.lock
+    tckestrel.lock
     condor.log
     jobs/<source>__<dest>/<index>/
 ```
 
-`-c` is optional. Omitted, the seed is `$TCKESTREL_HOME/controller.yaml`. Given, `-c` is only that seed file. The seed matrix is always `$TCKESTREL_HOME/matrix.csv`, and the controller's `matrix` key is `matrix.csv`. Relative paths, including paths inside a snapshot, resolve against the home. `$HOME` and `~` are expanded.
+`-c` is optional. Omitted, the seed is `$TCKESTREL_HOME/controller.yaml`. Given, `-c` is only that seed file. A relative `-c` is joined to the home. An absolute `-c` is that path. The seed matrix is always `$TCKESTREL_HOME/matrix.csv`, and the controller's `matrix` key is `matrix.csv`. Relative paths, including paths inside a snapshot, resolve against the home. `$HOME` and `~` are expanded.
 
-`tckestrel run`, including `--run-once`, copies the seed into `controlroom/latest` when that link is missing. The copy gets `state: running` and `reason: start` when those keys are absent. A restart does not copy the seed again. `prepare`, `plan`, `resolve`, `render`, `jobs`, and `rm` follow `latest` when it exists and otherwise read the seed. They do not create a snapshot.
+`tckestrel run` copies the home controller into `controlroom/latest` when that link is missing. The copy gets `state: running` and `reason: start` when those keys are absent. The process holds `run/tckestrel.lock` until it exits. A second `tckestrel run` exits 2. `run --dry-run` prints the plan and does not take the lock. `run --test` checks the Rucio database and a condor query, and does not take the lock. A restart does not copy the home controller again. `jobs` and `desired` follow `latest` when it exists and otherwise read the home controller. They do not create a snapshot.
 
 `tckestrel desired new` copies the snapshot `latest` points at into a new `YYYY-MM-DDTHHMMSSZ` directory and points `draft` at it. `latest` stays. A second `new` while `draft` exists exits 2. `new` with no `latest` exits 2.
 
@@ -86,7 +88,7 @@ loop:
 | `matrix` | yes | | `matrix.csv` in the home. Source×dest rates in Gbps. Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. A snapshot's `matrix` key must name the sibling `matrix.csv`. |
 | `site_map` | no | | Path, resolved against the home, from a CMS site to the Rucio RSE when a job list has no `rse` column. |
 
-Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel prepare` reads those sources from the Rucio database and writes one LFN list per job. Resolve stamps those LFNs with pinned `root://` PFNs. Render and run hand each job its own list.
+Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel run` reads those sources from the Rucio database and writes one LFN list per job. It stamps those LFNs with pinned `root://` PFNs and hands each job its own list.
 
 ## `prepare`
 
@@ -100,13 +102,13 @@ For each matrix pair, every rule whose source and dest sets contain that pair is
 
 Pairs that share a source and the same resolved data-tier list share one replica query. `links.csv` records the tiers in `datasets`. A data tier is the `types` value (`PREMIX`, `AOD`), one LFN path segment. It is not the CMS site attribute `tier=2` inside an RSE expression.
 
-A running pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again. A job already in the queue keeps the list it was submitted with. The new `job_N.csv` is what the next submit of that index reads. `tckestrel prepare` and `tckestrel run --run-once` delete the lists already under `prepare/` and write them again from the database.
+A running pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again. A job already in the queue keeps the list it was submitted with. The new `job_N.csv` is what the next submit of that index reads. A cell that is short is prepared again from the database.
 
 ## `plan`
 
-Used by `tckestrel plan` and by `tckestrel run`, which walks the plan. The matrix cell rate `R` (Gbps) is the link size. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
+Used by `tckestrel run`, which walks the plan. `run --dry-run` prints the same cells and exits. The matrix cell rate `R` (Gbps) is the link size. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
 
-`tckestrel prepare` queries the Rucio database and writes `prepare/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. Plan reads those files. It does not slice a separate sidecar.
+`tckestrel run` queries the Rucio database and writes `prepare/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. The plan reads those files. It does not slice a separate sidecar.
 
 Paced (`target_rate_gbps` > 0):
 
@@ -159,11 +161,11 @@ campaign_ceiling = sum of X in the campaign
 
 These keys are rejected. The error says the key is deduced and names the replacement: `min_jobs_per_cell` (`X`); `max_job_rate_gbps`, `overshoot_percent`, and `target_rate_sum_gbps` (`target_rate_gbps`); `uncapped` (`target_rate_gbps: 0`); `job_duration_s` (`wall_s`); `max_bytes_per_file` and `max_bytes_per_session` (`max_session_bytes`).
 
-Changing `target_rate_gbps` changes `X` and `wall_s`. Run `tckestrel prepare` again when the new `X` needs more files than the lists already on disk.
+Changing `target_rate_gbps` changes `X` and `wall_s`. The running process prepares a cell again when the new `X` needs more files than the lists already on disk.
 
 ## `payload`
 
-Used by `tckestrel payload` and by submit (which fetches if needed). The WN glidein does not provide `libXrdCl.so.6`; `run_xrdhover.sh` takes `LD_LIBRARY_PATH` from scram runtime of `cmssw`. Fetched `linux-amd64` is an AlmaLinux 9 binary — do not cache an el10 tarball under that name.
+`tckestrel run` fetches the binary when it submits. The WN glidein does not provide `libXrdCl.so.6`; `run_xrdhover.sh` takes `LD_LIBRARY_PATH` from scram runtime of `cmssw`. Fetched `linux-amd64` is an AlmaLinux 9 binary — do not cache an el10 tarball under that name.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -176,7 +178,7 @@ Used by `tckestrel payload` and by submit (which fetches if needed). The WN glid
 
 ## `submit`
 
-Used by `tckestrel run` and `tckestrel run --run-once` (and `jobs` / `rm` for the pool). `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
+Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool and schedd for its condor query. `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|

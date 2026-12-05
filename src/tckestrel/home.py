@@ -42,10 +42,16 @@ def remember_home(cwd: Path | None = None) -> Path:
 
 
 def controller_path(home: Path, config_arg: str | None) -> Path:
-    """``-c`` when it is passed, otherwise ``controller.yaml`` in the home."""
-    if config_arg:
-        return Path(os.path.expanduser(config_arg))
-    return home / "controller.yaml"
+    """``-c`` when it is passed, otherwise ``controller.yaml`` in the home.
+
+    A relative ``-c`` is joined to the home. An absolute ``-c`` is that path.
+    """
+    if not config_arg:
+        return home / "controller.yaml"
+    path = Path(os.path.expanduser(config_arg))
+    if path.is_absolute():
+        return path
+    return home / path
 
 
 def controlroom(home: Path) -> Path:

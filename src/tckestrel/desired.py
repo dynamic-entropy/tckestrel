@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import re
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,6 +181,15 @@ def _point_latest(root: Path, stamp: str) -> None:
     pending.replace(root / "latest")
 
 
+def _point_latest_if_absent(root: Path, stamp: str) -> bool:
+    """Point ``latest`` at ``stamp`` when nothing is published yet."""
+    try:
+        (root / "latest").symlink_to(stamp)
+    except FileExistsError:
+        return False
+    return True
+
+
 def utc_stamp(now: datetime | None = None) -> str:
     moment = now if now is not None else datetime.now(timezone.utc)
     return moment.strftime("%Y-%m-%dT%H%M%SZ")
@@ -197,9 +209,27 @@ def _controller_for_snapshot(text: str) -> str:
     return yaml.safe_dump(raw, sort_keys=False)
 
 
+@contextmanager
+def _seed_lock(root: Path) -> Iterator[None]:
+    """One seeder publishes ``latest``. The next waits, then sees that link."""
+    root.mkdir(parents=True, exist_ok=True)
+    handle = (root / "seed.lock").open("a", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 def seed_latest(config: Config, *, stamp: str | None = None) -> Path | None:
     """Copy the seed into ``controlroom`` when ``latest`` is missing."""
     root = controlroom(config.home)
+    with _seed_lock(root):
+        return _seed_latest(config, root, stamp)
+
+
+def _seed_latest(config: Config, root: Path, stamp: str | None) -> Path | None:
     latest = root / "latest"
     if latest.is_symlink():
         return None
@@ -211,20 +241,29 @@ def seed_latest(config: Config, *, stamp: str | None = None) -> Path | None:
     if not matrix_path.is_file():
         raise DesiredError(f"matrix.csv not found: {matrix_path}")
     issued = stamp or utc_stamp()
-    snapshot = _write_snapshot(
-        root,
-        matrix_text=matrix_path.read_text(encoding="utf-8"),
-        controller_text=_controller_for_snapshot(
-            config.source_path.read_text(encoding="utf-8")
-        ),
-        stamp=issued,
-    )
+    try:
+        snapshot = _write_snapshot(
+            root,
+            matrix_text=matrix_path.read_text(encoding="utf-8"),
+            controller_text=_controller_for_snapshot(
+                config.source_path.read_text(encoding="utf-8")
+            ),
+            stamp=issued,
+        )
+    except DesiredError:
+        if latest.is_symlink():
+            return None
+        raise
     try:
         _adopt_snapshot(snapshot, config)
     except DesiredError:
         shutil.rmtree(snapshot)
+        if latest.is_symlink():
+            return None
         raise
-    _point_latest(root, issued)
+    if not _point_latest_if_absent(root, issued):
+        shutil.rmtree(snapshot)
+        return None
     return snapshot
 
 
@@ -279,15 +318,21 @@ def open_draft(config: Config, *, stamp: str | None = None) -> Path:
     if dest.exists():
         raise DesiredError(f"snapshot exists: {issued}")
     dest.mkdir()
-    (dest / "controller.yaml").write_text(
-        _matrix_key_is_sibling((source / "controller.yaml").read_text(encoding="utf-8")),
-        encoding="utf-8",
-    )
-    (dest / "matrix.csv").write_text(
-        (source / "matrix.csv").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
-    draft.symlink_to(issued)
+    try:
+        (dest / "controller.yaml").write_text(
+            _matrix_key_is_sibling(
+                (source / "controller.yaml").read_text(encoding="utf-8")
+            ),
+            encoding="utf-8",
+        )
+        (dest / "matrix.csv").write_text(
+            (source / "matrix.csv").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        draft.symlink_to(issued)
+    except Exception:
+        shutil.rmtree(dest)
+        raise
     return dest
 
 
@@ -337,25 +382,40 @@ def _require_control(raw: dict) -> tuple[str, str]:
 
 
 def _matrix_key_is_sibling(text: str) -> str:
-    """Point the top-level ``matrix`` key at this snapshot's ``matrix.csv``.
+    """Point each top-level ``matrix`` value at this snapshot's ``matrix.csv``.
 
-    The rest of the file, including comments, stays as it was.
+    The replacement uses the value's source span, so quoted keys and block
+    values are covered. Comments outside that span stay as they were.
     """
-    lines = text.splitlines(keepends=True)
-    replaced = False
-    for index, line in enumerate(lines):
-        if line.startswith("matrix:"):
-            ending = ""
-            if line.endswith("\r\n"):
-                ending = "\r\n"
-            elif line.endswith("\n"):
-                ending = "\n"
-            lines[index] = f"matrix: matrix.csv{ending}"
-            replaced = True
-            break
-    if not replaced:
+    try:
+        loader = yaml.SafeLoader(text)
+        try:
+            node = loader.get_single_node()
+        finally:
+            loader.dispose()
+    except yaml.YAMLError as exc:
+        raise DesiredError(f"controller.yaml: {exc}") from exc
+    if not isinstance(node, yaml.MappingNode):
+        raise DesiredError("controller.yaml must be a mapping")
+    spans = [
+        (key, value)
+        for key, value in node.value
+        if isinstance(key, yaml.ScalarNode) and key.value == "matrix"
+    ]
+    if not spans or any(not isinstance(value, yaml.ScalarNode) for _key, value in spans):
         raise DesiredError("matrix must name matrix.csv in the snapshot")
-    return "".join(lines)
+    rewritten = text
+    for _key, value in sorted(spans, key=lambda pair: pair[1].start_mark.index, reverse=True):
+        start = value.start_mark.index
+        end = value.end_mark.index
+        chunk = rewritten[start:end]
+        replacement = "matrix.csv"
+        if chunk.endswith("\r\n"):
+            replacement += "\r\n"
+        elif chunk.endswith("\n"):
+            replacement += "\n"
+        rewritten = rewritten[:start] + replacement + rewritten[end:]
+    return rewritten
 
 
 def _require_sibling_matrix(raw_matrix: object, snapshot: Path) -> None:

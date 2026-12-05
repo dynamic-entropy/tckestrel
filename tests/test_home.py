@@ -65,11 +65,35 @@ def test_omitted_config_is_controller_yaml(
         campaign_id="from-home",
         plan={"target_rate_gbps": 0.1},
     )
-    code = main(["plan"])
+    code = main(["run", "--dry-run"])
     captured = capsys.readouterr()
     assert code == 0
     assert "T2_CH_CERN" in captured.out
     assert "T1_US_FNAL" in captured.out
+
+
+def test_relative_config_is_read_from_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path / "campaign"
+    home.mkdir()
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    matrix = home / "rates.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    dump_controller(
+        home / "seed.yaml",
+        matrix=matrix,
+        campaign_id="from-home",
+        plan={"target_rate_gbps": 0.1},
+    )
+    (checkout / "seed.yaml").write_text("campaign_id: [\n", encoding="utf-8")
+    monkeypatch.chdir(checkout)
+    code = main(["run", "--dry-run", "-c", "seed.yaml"])
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "T2_CH_CERN" in captured.out
+    assert "from-home" not in captured.err
 
 
 def test_config_flag_names_the_seed_file(
@@ -83,7 +107,7 @@ def test_config_flag_names_the_seed_file(
         campaign_id="from-seed",
         plan={"target_rate_gbps": 0.1},
     )
-    code = main(["plan", "-c", str(seed)])
+    code = main(["run", "--dry-run", "-c", str(seed)])
     assert code == 0
     assert "T2_CH_CERN" in capsys.readouterr().out
     loaded = open_seed(str(seed))

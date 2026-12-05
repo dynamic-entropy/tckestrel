@@ -198,6 +198,27 @@ def _one_pass(
 
 
 @contextmanager
+def _instance_lock(home: Path) -> Iterator[None]:
+    """Hold the run for the life of this process.
+
+    A second ``tckestrel run`` finds the lock busy and exits.
+    """
+    directory = run_dir(home)
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = (directory / "tckestrel.lock").open("a", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        handle.close()
+        raise LoopError("tckestrel run is already running") from exc
+    try:
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+@contextmanager
 def _filelists_lock(home: Path) -> Iterator[None]:
     """Hold this campaign until the pass has finished submitting.
 
@@ -496,6 +517,12 @@ def run_command(
 
     cells: list[PlannedCell] = []
 
+    try:
+        instance = _instance_lock(config.home)
+        instance.__enter__()
+    except LoopError as exc:
+        return _fail(exc, 2)
+
     in_pass = False
     stop = False
 
@@ -565,3 +592,4 @@ def run_command(
     finally:
         signal.signal(signal.SIGTERM, previous_term)
         signal.signal(signal.SIGINT, previous_int)
+        instance.__exit__(None, None, None)

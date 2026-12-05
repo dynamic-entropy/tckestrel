@@ -58,7 +58,9 @@ def test_python_is_pinned_below_3_15() -> None:
 def test_readme_names_run_and_drops_old_commands() -> None:
     readme = Path("README.md").read_text(encoding="utf-8")
     assert "tckestrel run --config" in readme
-    assert "tckestrel run --run-once" in readme or "--run-once" in readme
+    assert "tckestrel run --dry-run" in readme
+    assert "tckestrel run --test" in readme
+    assert "--run-once" not in readme
     assert "tckestrel loop" not in readme
     assert "tckestrel submit" not in readme
     config = Path("docs/configuration.md").read_text(encoding="utf-8")
@@ -83,10 +85,7 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
         "TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel jobs"
         in readme
     )
-    assert (
-        "TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel rm"
-        in readme
-    )
+    assert "tckestrel rm" not in readme
     assert "chmod 600 /home/grid/rchauhan/tckestrel/secrets/tckestrel.env" in readme
     assert "secrets/x509up" in readme
     assert "Puppet installs the unit." in readme
@@ -97,7 +96,7 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
     )
     assert "Stopping the process leaves the jobs in the queue." in readme
     assert "Stopping the service leaves the jobs in the queue." in readme
-    assert "tckestrel rm" in readme
+    assert "A second `tckestrel run` exits 2." in readme
     assert "voms-proxy-info -file secrets/x509up -timeleft" in readme
     assert "rucio/setup.sh" not in readme
     assert "/afs/cern.ch" not in readme
