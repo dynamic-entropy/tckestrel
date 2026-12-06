@@ -1,84 +1,116 @@
 import os
+import subprocess
 from pathlib import Path
 
-from tckestrel.prepare import load_secrets_dir
+import pytest
 
-REPO = Path(__file__).resolve().parents[1]
-ENV_FILE = REPO / "secrets" / "tckestrel.env"
-EMPTY_KEYS = (
-    "TCKESTREL_RUCIO_DB_USER",
-    "TCKESTREL_RUCIO_DB_PASSWORD",
-    "TCKESTREL_RUCIO_DB_DSN",
-)
+from tckestrel.home import forget_home
+from tckestrel.prepare import PrepareError, discover_user_proxy, load_project_secrets
 
 
-def test_committed_secrets_file_has_empty_values() -> None:
-    found = {key: False for key in EMPTY_KEYS}
-    for raw in ENV_FILE.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].strip()
-        key, sep, value = line.partition("=")
-        if not sep:
-            continue
-        key = key.strip()
-        if key in found:
-            found[key] = True
-            assert value.strip() == ""
-    assert all(found.values())
-
-
-def test_secrets_dir_fills_missing_values_and_the_proxy(tmp_path: Path, monkeypatch) -> None:
-    directory = tmp_path / "secrets"
-    directory.mkdir()
-    (directory / "tckestrel.env").write_text(
+def test_tckestrel_env_points_at_the_file(tmp_path: Path, monkeypatch) -> None:
+    env_file = tmp_path / "elsewhere.env"
+    env_file.write_text(
         "TCKESTREL_RUCIO_DB_USER=from-file\n"
-        "TCKESTREL_RUCIO_DB_PASSWORD=secret\n"
-        "TCKESTREL_RUCIO_DB_DSN=host:1521/service\n"
-        "_condor_SEC_CLIENT_AUTHENTICATION_METHODS=IDTOKENS\n",
+        "TCKESTREL_RUCIO_DB_PASSWORD=secret\n",
         encoding="utf-8",
     )
-    proxy = directory / "x509up"
-    proxy.write_text("proxy\n", encoding="utf-8")
-    (directory / "tokens").mkdir()
-    (directory / "tokens" / "schedd").write_text("token\n", encoding="utf-8")
-    monkeypatch.setenv("TCKESTREL_RUCIO_DB_USER", "already")
-    for name in (
-        "TCKESTREL_RUCIO_DB_PASSWORD",
-        "TCKESTREL_RUCIO_DB_DSN",
-        "X509_USER_PROXY",
-        "_condor_SEC_CLIENT_AUTHENTICATION_METHODS",
-        "_condor_SEC_TOKEN_DIRECTORY",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    load_secrets_dir(directory)
-    assert os.environ["TCKESTREL_RUCIO_DB_USER"] == "already"
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "tckestrel.env").write_text(
+        "TCKESTREL_RUCIO_DB_USER=from-home\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TCKESTREL_ENV", str(env_file))
+    monkeypatch.setenv("TCKESTREL_HOME", str(home))
+    monkeypatch.delenv("TCKESTREL_RUCIO_DB_USER", raising=False)
+    monkeypatch.delenv("TCKESTREL_RUCIO_DB_PASSWORD", raising=False)
+    monkeypatch.setattr("tckestrel.prepare.discover_user_proxy", lambda: None)
+    forget_home()
+    load_project_secrets()
+    assert os.environ["TCKESTREL_RUCIO_DB_USER"] == "from-file"
     assert os.environ["TCKESTREL_RUCIO_DB_PASSWORD"] == "secret"
-    assert os.environ["X509_USER_PROXY"] == str(proxy)
-    assert os.environ["_condor_SEC_TOKEN_DIRECTORY"] == str(directory / "tokens")
-    assert os.environ["_condor_SEC_CLIENT_AUTHENTICATION_METHODS"] == "IDTOKENS"
 
 
-def test_empty_token_dir_does_not_hide_condor_default(
-    tmp_path: Path, monkeypatch
-) -> None:
-    directory = tmp_path / "secrets"
-    directory.mkdir()
-    (directory / "tokens").mkdir()
+def test_env_file_is_discovered_in_the_home(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "tckestrel.env").write_text(
+        "TCKESTREL_RUCIO_DB_DSN=host:1521/service\n"
+        "_condor_SEC_TOKEN_DIRECTORY=/tokens\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".env").write_text(
+        "TCKESTREL_RUCIO_DB_DSN=from-dot-env\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("TCKESTREL_ENV", raising=False)
+    monkeypatch.setenv("TCKESTREL_HOME", str(home))
+    monkeypatch.delenv("TCKESTREL_RUCIO_DB_DSN", raising=False)
     monkeypatch.delenv("_condor_SEC_TOKEN_DIRECTORY", raising=False)
-    load_secrets_dir(directory)
-    assert "_condor_SEC_TOKEN_DIRECTORY" not in os.environ
+    monkeypatch.setattr("tckestrel.prepare.discover_user_proxy", lambda: None)
+    forget_home()
+    load_project_secrets()
+    assert os.environ["TCKESTREL_RUCIO_DB_DSN"] == "host:1521/service"
+    assert os.environ["_condor_SEC_TOKEN_DIRECTORY"] == "/tokens"
 
 
-def test_secrets_dir_does_not_override_an_existing_proxy(
+def test_a_set_variable_is_left_alone(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "tckestrel.env").write_text(
+        "TCKESTREL_RUCIO_DB_USER=from-file\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("TCKESTREL_ENV", raising=False)
+    monkeypatch.setenv("TCKESTREL_HOME", str(home))
+    monkeypatch.setenv("TCKESTREL_RUCIO_DB_USER", "already")
+    monkeypatch.setattr("tckestrel.prepare.discover_user_proxy", lambda: None)
+    forget_home()
+    load_project_secrets()
+    assert os.environ["TCKESTREL_RUCIO_DB_USER"] == "already"
+
+
+def test_missing_tckestrel_env_is_an_error(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("TCKESTREL_ENV", str(tmp_path / "missing.env"))
+    monkeypatch.setattr("tckestrel.prepare.discover_user_proxy", lambda: None)
+    with pytest.raises(PrepareError, match="TCKESTREL_ENV"):
+        load_project_secrets()
+
+
+def test_discover_user_proxy_uses_voms_proxy_info(
     tmp_path: Path, monkeypatch
 ) -> None:
-    directory = tmp_path / "secrets"
-    directory.mkdir()
-    proxy = directory / "x509up"
+    proxy = tmp_path / "x509up"
     proxy.write_text("proxy\n", encoding="utf-8")
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+
+    def run(argv, **kwargs):
+        assert argv == ["voms-proxy-info", "--path"]
+        return subprocess.CompletedProcess(argv, 0, stdout=f"{proxy}\n", stderr="")
+
+    monkeypatch.setattr("tckestrel.prepare.subprocess.run", run)
+    discover_user_proxy()
+    assert os.environ["X509_USER_PROXY"] == str(proxy)
+
+
+def test_discover_user_proxy_leaves_an_existing_value(monkeypatch) -> None:
     monkeypatch.setenv("X509_USER_PROXY", "/already/set")
-    load_secrets_dir(directory)
+
+    def run(*args, **kwargs):
+        raise AssertionError("voms-proxy-info should not run")
+
+    monkeypatch.setattr("tckestrel.prepare.subprocess.run", run)
+    discover_user_proxy()
     assert os.environ["X509_USER_PROXY"] == "/already/set"
+
+
+def test_discover_user_proxy_ignores_a_failed_lookup(monkeypatch) -> None:
+    monkeypatch.delenv("X509_USER_PROXY", raising=False)
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no proxy")
+
+    monkeypatch.setattr("tckestrel.prepare.subprocess.run", run)
+    discover_user_proxy()
+    assert "X509_USER_PROXY" not in os.environ

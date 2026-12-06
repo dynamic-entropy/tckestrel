@@ -1,40 +1,102 @@
-# CERN to FNAL. Jobs run at T1_US_FNAL and read the CERN disk RSE.
-# Each job holds 100 Mbps. The CSV cell is that source RSE's rate in Gbps.
-# T2_CH_CERN,10 is X = 10 / 0.1 = 100 lists, 100 GB each.
-# max_session_bytes is one Open..Close (512 MB). read_size_bytes is 16 MiB.
+# CERN to FNAL. Jobs run at the dest and read the source disk RSE.
+# Each job holds target_rate_gbps. The matrix cell is that link's rate in Gbps.
+# T2_CH_CERN,10 at 0.1 Gbps is X = 100 lists, 100 GB each.
+# max_session_bytes is one Open..Close. read_size_bytes is one XRootD Read().
 # Wall is 8000 s at 0.1 Gbps. Later indexes run up to 30 min longer.
 # auth.proxy.min_ttl_s must be at least wall + 1800 + 300.
-# On vocms059: condor_submit -pool vocms4100 -name crab3@vocms059.
-# submit.spool: true adds -spool when the job directory is not on that host.
 
 campaign_id: cern-fnal
-# Copy this file to $TCKESTREL_HOME/controller.yaml and the rate table to
-# $TCKESTREL_HOME/matrix.csv. Lists are written under prepare/.
+# matrix.csv beside this file. Rows are source CMS sites. Columns are dest
+# CMS sites and become DESIRED_Sites. A cell is the link rate in Gbps.
+# 0 or blank is no link.
 matrix: matrix.csv
+# site_map: site_map.csv
+# CMS site to Rucio RSE, used when a job list has no rse column.
+
+# state and reason belong on a desired snapshot: running, paused, or stopped.
+# The seed omits them. The first start writes state: running and reason: start.
 
 plan:
+  # Per-job token bucket, Gbps. 0 turns the bucket off. X is then the number
+  # of complete 100 GB lists.
   target_rate_gbps: 0.1
+  # One XRootD Read(). Default 8000000. Maximum 16777216.
   read_size_bytes: 16777216
+  # Bytes of one Open..Close. At least 1.
   max_session_bytes: 512000000
 
 payload:
   xrdhover_version: "0.6.1"
+  # cache_dir: ~/vendor/xrdhover
+  # binary: /path/to/xrdhover
+  # cmssw: CMSSW_20_1_0_pre2
+  # Release whose scram runtime supplies libXrdCl.so.6. 15.x through 20.0
+  # still ship XRootD 5.
+  # REQUIRED_OS. Must match that release and the payload ABI.
   required_os: rhel9
+  # XRD_LOGLEVEL on the worker: Dump, Debug, Info, Warning, or Error.
+  # xrd_loglevel: Info
+
+# Dataset rules. With this section omitted, every matrix pair keeps every file.
+# prepare:
+#   datasets:
+#     # src_expression and dest_expression are Rucio RSE expressions over the
+#     # matrix sites on that side. Each site stands for its disk RSE and that
+#     # RSE's attributes.
+#     # * is every matrix site on that side.
+#     # A bare token matches the CMS site, the disk RSE, the pnn attribute,
+#     # or a boolean attribute that is true.
+#     # key=value, key>value, and key<value compare the stored attribute.
+#     # | is union, & is intersection, \ is complement. They run left to
+#     # right. Parentheses group. Site, RSE, and pnn matches ignore case.
+#     # Attribute values are case-sensitive.
+#     # A side that matches no matrix site is an error.
+#     # types is a comma-separated list of data tiers, or a YAML list.
+#     # A tier is one whole LFN path segment, so AOD leaves AODSIM and
+#     # MINIAOD out.
+#     # Every rule whose source set and dest set contain the pair is a
+#     # candidate. The winner is the candidate whose set sits inside every
+#     # other candidate. Two candidates where neither contains the other
+#     # are an error. A pair that no rule covers keeps every file.
+#     - src_expression: "T2_CH_CERN"
+#       dest_expression: "T1_US_FNAL"
+#       types: AOD, MINIAOD
+#     - src_expression: "tier=2"
+#       dest_expression: "*"
+#       types:
+#         - AODSIM
 
 submit:
+  # node_exporter textfile directory on the schedd.
   prom_path: /home/grid/rchauhan/prom/
+  # How often the payload writes a metrics snapshot, in seconds.
   snapshot_interval_s: 30
+  # Scheduler. condor is the only value.
+  # backend: condor
+  # Collector. Passed as condor_submit -pool.
   condor_pool: vocms4100.cern.ch
+  # Schedd name. Submit, query, and remove use -name.
   condor_schedd: crab3@vocms059.cern.ch
+  # true adds condor_submit -spool. Set it when the submit host holds the
+  # job directory and the schedd cannot read that disk. Requires condor_schedd.
+  # spool: false
+  # Seconds the schedd keeps the claim after the job exits. 0 releases it.
   keep_claim_idle_s: 0
   requirements:
+    # Slot Arch the negotiator must match. Also selects the payload artifact.
     arch: X86_64
+    # Slot OpSys. The same expression requires GLIDEIN_CMSSite to equal
+    # DESIRED_Sites, so the slot is the matrix dest.
     opsys: LINUX
+    # request_cpus, request_memory, request_disk.
     cpus: 1
     memory_mb: 1024
     disk_mb: 1024
 
 auth:
+  # Condor accounting_group.
   accounting_group: highprio
   proxy:
+    # Remaining storage-proxy lifetime at execute, in seconds.
+    # At least wall + 1800 + 300.
     min_ttl_s: 25200

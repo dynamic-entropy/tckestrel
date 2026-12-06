@@ -70,8 +70,8 @@ def _xrdhover_proxy() -> Path:
     path = proxy_path()
     if path is None:
         raise SubmitError(
-            "xrdhover needs a proxy file at secrets/x509up, "
-            "or X509_USER_PROXY pointing at a file (storage reads); "
+            "xrdhover needs X509_USER_PROXY pointing at a file (storage reads). "
+            "Set it with X509_USER_PROXY=$(voms-proxy-info --path). "
             "Condor IDTOKENS do not provide this"
         )
     return path

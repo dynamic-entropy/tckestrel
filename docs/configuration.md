@@ -34,9 +34,9 @@ $TCKESTREL_HOME/
 
 `running` prepares and refills. `paused` leaves the queue. `stopped` removes the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
-Prometheus textfiles stay at `submit.prom_path`. The payload cache and `secrets/` stay where they are. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
+Prometheus textfiles stay at `submit.prom_path`. The payload cache stays at its path. The env file is `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home when that variable is unset. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
 
-Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and the rate table into the home as `controller.yaml` and `matrix.csv`. Do not copy the home to cmscon or vocms059.
+Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and [examples/matrix.csv](../examples/matrix.csv) into the home under those names. Do not copy the home to cmscon or vocms059.
 
 ## Logging
 
@@ -215,11 +215,11 @@ The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit
 
 Two independent credentials. Do not mix them.
 
-- **Condor client** (schedd / collector): `secrets/tokens`, or `_condor_SEC_TOKEN_DIRECTORY` when that directory is not the one to use. `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` is the method name. Not a YAML key. The token files are not committed.
-- **xrdhover / storage**: `secrets/x509up` when `X509_USER_PROXY` is unset. That path is written as JDL `x509userproxy` so the WN can read. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
-- **Rucio database**: `secrets/tckestrel.env`. The copy in git has empty values. The operator fills them in and does not commit the result. A variable already in the environment wins.
+- **Condor client** (schedd / collector): `_condor_SEC_TOKEN_DIRECTORY` and `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` in the env file. Not a YAML key. On the schedd host, leave them unset so the host Condor config authenticates the submit. Setting them forces IDTOKENS.
+- **xrdhover / storage**: `X509_USER_PROXY`, or `voms-proxy-info --path` when that variable is unset. That path is written as JDL `x509userproxy` so the worker can read it. The time-left check is `voms-proxy-info --file $X509_USER_PROXY`. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
+- **Rucio database**: `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home. The file is gitignored. [deploy/tckestrel.env.example](../deploy/tckestrel.env.example) lists the names. A variable already in the environment wins.
 
-Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
+Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
 
 | Key | Required | Default | What it does |
 |---|---|---|---|

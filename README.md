@@ -81,7 +81,7 @@ uv run tckestrel jobs
 
 `tckestrel run` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 
-`tckestrel run` reads `secrets/tckestrel.env` from this checkout and uses `secrets/x509up` as the storage proxy when `X509_USER_PROXY` is unset. Condor IDTOKENS are separate: the token files live in `secrets/tokens`, and `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` does not replace the proxy. Stamping a cell reads the RSE's root protocol from the database and applies `cmstfc` locally.
+`tckestrel run` reads the file `TCKESTREL_ENV` names. When that variable is unset, it reads `$TCKESTREL_HOME/tckestrel.env` if the file is there. A variable already in the environment wins. The storage proxy is only `X509_USER_PROXY`. When that is unset, the process sets it from `voms-proxy-info --path`. The time-left check is `voms-proxy-info --file $X509_USER_PROXY`. Condor client auth does not replace the proxy. Stamping a cell reads the RSE's root protocol from the database and applies `cmstfc` locally.
 
 ## Logging
 
@@ -116,23 +116,22 @@ That block is once, when the checkout is first created. Opening a new shell does
 
 `uv sync` without `--no-dev` installs the `dev` group, including `htcondor`, which has no wheel for Python 3.15. The checkout is pinned to 3.12.
 
-`secrets/tckestrel.env` is in git with empty values. Fill in the three database variables and restrict the file. Do not commit the filled values.
+`TCKESTREL_ENV` points at the env file. When it is unset, the process reads `$TCKESTREL_HOME/tckestrel.env`. [deploy/tckestrel.env.example](deploy/tckestrel.env.example) lists the names. The file is gitignored. Restrict it. Do not commit the filled values.
 
 ```sh
-chmod 600 /home/grid/rchauhan/tckestrel/secrets/tckestrel.env
+chmod 600 "$TCKESTREL_HOME/tckestrel.env"
 ```
 
-Create the storage proxy in this checkout. `voms-proxy-init` asks for a password, so renew it in a shell before the remaining time falls under 25200 seconds. The proxy file is not committed.
+The storage proxy is `X509_USER_PROXY`. When that is unset, the process runs `voms-proxy-info --path`. Renew the proxy before the remaining time falls under 25200 seconds. The time-left check uses that same file.
 
 ```sh
-cd /home/grid/rchauhan/tckestrel
-voms-proxy-init -voms cms -rfc -valid 24:00 -out secrets/x509up
-voms-proxy-info -file secrets/x509up -timeleft
+export X509_USER_PROXY=$(voms-proxy-info --path)
+voms-proxy-info --file "$X509_USER_PROXY" --timeleft
 ```
 
-Condor token files are not required on vocms059. Leave `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` and `_condor_SEC_TOKEN_DIRECTORY` unset there so the host Condor config authenticates the submit. Setting them forces IDTOKENS. On another machine, token files go in `secrets/tokens`, and the process uses that directory when it contains a token file.
+Condor token files are not required on vocms059. Leave `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` and `_condor_SEC_TOKEN_DIRECTORY` unset in the env file there so the host Condor config authenticates the submit. Setting them forces IDTOKENS. On another machine, set `_condor_SEC_TOKEN_DIRECTORY` to the directory that holds the token files.
 
-Start the controller from this checkout. One process only. Do not clone a second copy. `TCKESTREL_HOME` is the campaign directory. It holds `controller.yaml` and `matrix.csv`. Copy [examples/controller.yaml](examples/controller.yaml) and the rate table there under those names.
+Start the controller from this checkout. One process only. Do not clone a second copy. `TCKESTREL_HOME` is the campaign directory. It holds `controller.yaml` and `matrix.csv`. Copy [examples/controller.yaml](examples/controller.yaml) and [examples/matrix.csv](examples/matrix.csv) there under those names.
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
@@ -150,7 +149,7 @@ UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
   /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 ```
 
-Then start the run command again. `git pull` follows the branch that is checked out. `secrets/tckestrel.env` is tracked with empty values, so a pull that changes that template can conflict with the values you filled in; keep your values and do not commit them. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. Restarting leaves `controlroom/latest` where it is. A controller change opens a draft, edits it, and publishes it:
+Then start the run command again. `git pull` follows the branch that is checked out. `tckestrel.env` is gitignored, so a pull leaves it in place. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. Restarting leaves `controlroom/latest` where it is. A controller change opens a draft, edits it, and publishes it:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel

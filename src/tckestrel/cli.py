@@ -334,10 +334,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure(level)
     from tckestrel import prepare as prepare_mod
 
-    prepare_mod.load_project_secrets(Path.cwd())
-    config_path = getattr(args, "config", None)
-    if config_path:
-        prepare_mod.load_project_secrets(Path(config_path))
+    try:
+        prepare_mod.load_project_secrets()
+    except prepare_mod.PrepareError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if args.command == "run" and args.dry_run and args.test:
         parser.error("--dry-run and --test are separate checks")
     if args.command == "run" and args.dry_run:

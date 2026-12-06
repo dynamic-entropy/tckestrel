@@ -85,8 +85,8 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
         in readme
     )
     assert "tckestrel rm" not in readme
-    assert "chmod 600 /home/grid/rchauhan/tckestrel/secrets/tckestrel.env" in readme
-    assert "secrets/x509up" in readme
+    assert 'chmod 600 "$TCKESTREL_HOME/tckestrel.env"' in readme
+    assert "export X509_USER_PROXY=$(voms-proxy-info --path)" in readme
     assert "Puppet installs the unit." in readme
     assert "The operator does not install it" in readme
     assert (
@@ -96,6 +96,6 @@ def test_readme_tells_the_operator_how_to_run_and_stop() -> None:
     assert "Stopping the process leaves the jobs in the queue." in readme
     assert "Stopping the service leaves the jobs in the queue." in readme
     assert "A second `tckestrel run` exits 2." in readme
-    assert "voms-proxy-info -file secrets/x509up -timeleft" in readme
+    assert 'voms-proxy-info --file "$X509_USER_PROXY" --timeleft' in readme
     assert "rucio/setup.sh" not in readme
     assert "/afs/cern.ch" not in readme

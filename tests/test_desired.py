@@ -217,7 +217,7 @@ def test_absolute_sibling_matrix_is_accepted(tmp_path: Path) -> None:
 def test_matrix_must_name_the_sibling_file(tmp_path: Path) -> None:
     desired = tmp_path / "controlroom"
     boot = _bootstrap(tmp_path, desired=desired)
-    _publish(boot, desired, matrix="cern_fnal.csv")
+    _publish(boot, desired, matrix="other.csv")
     with pytest.raises(DesiredError, match="matrix.csv"):
         load_desired(desired, load_config(boot))
 

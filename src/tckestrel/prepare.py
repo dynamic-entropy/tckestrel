@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,7 @@ from tckestrel.config import (
     ConfigError,
 )
 from tckestrel.datasets import DatasetError, resolve_datasets, tier_regexp
+from tckestrel.home import HomeError, remember_home
 from tckestrel.matrix import Cell, MatrixError, load_cells
 from tckestrel.plan import PlanError, jobs_for_rate
 from tckestrel.replicas import FileRecord, ReplicaError
@@ -125,15 +127,28 @@ def load_env_file(path: Path) -> None:
         os.environ[key] = value
 
 
-def find_env_file(start: Path) -> Path | None:
-    """Walk parents of ``start`` for a ``.env`` file."""
-    current = start.resolve()
-    if current.is_file():
-        current = current.parent
-    for directory in (current, *current.parents):
-        candidate = directory / ".env"
-        if candidate.is_file():
-            return candidate
+ENV_FILE_NAME = "tckestrel.env"
+
+
+def resolve_env_file() -> Path | None:
+    """``TCKESTREL_ENV`` when it is set, otherwise ``tckestrel.env`` in the home.
+
+    A set ``TCKESTREL_ENV`` that is not a file is an error. A missing file in
+    the home is left unset.
+    """
+    raw = os.environ.get("TCKESTREL_ENV", "").strip()
+    if raw:
+        path = Path(os.path.expanduser(raw))
+        if not path.is_file():
+            raise PrepareError(f"TCKESTREL_ENV is not a file: {path}")
+        return path
+    try:
+        home = remember_home()
+    except HomeError as exc:
+        raise PrepareError(str(exc)) from exc
+    candidate = home / ENV_FILE_NAME
+    if candidate.is_file():
+        return candidate
     return None
 
 
@@ -148,46 +163,46 @@ def find_project_root(start: Path) -> Path | None:
     return None
 
 
-def load_secrets_dir(directory: Path) -> None:
-    """Load ``tckestrel.env`` and the proxy in ``directory``.
+def discover_user_proxy() -> None:
+    """Set ``X509_USER_PROXY`` from ``voms-proxy-info --path`` when it is unset.
 
-    A variable that is already set is left alone. ``secrets/x509up`` fills
-    ``X509_USER_PROXY`` when that variable is unset and the file exists.
-    ``secrets/tokens`` fills ``_condor_SEC_TOKEN_DIRECTORY`` when that
-    variable is unset and the directory contains a token file. An empty
-    directory is left unused so Condor's own token directory still applies.
+    A value already in the environment is left alone. A missing command or a
+    path that is not a file leaves the variable unset.
     """
-    env_file = directory / "tckestrel.env"
-    if env_file.is_file():
-        load_env_file(env_file)
-    proxy = directory / "x509up"
-    if not os.environ.get("X509_USER_PROXY") and proxy.is_file():
-        os.environ["X509_USER_PROXY"] = str(proxy)
-    tokens = directory / "tokens"
-    if (
-        not os.environ.get("_condor_SEC_TOKEN_DIRECTORY")
-        and tokens.is_dir()
-        and any(path.is_file() for path in tokens.iterdir())
-    ):
-        os.environ["_condor_SEC_TOKEN_DIRECTORY"] = str(tokens)
-
-
-def load_project_secrets(start: Path) -> None:
-    """Load ``secrets/`` from the project that contains ``start``."""
-    root = find_project_root(start)
-    if root is None:
+    if os.environ.get("X509_USER_PROXY"):
         return
-    directory = root / "secrets"
-    if directory.is_dir():
-        load_secrets_dir(directory)
+    try:
+        completed = subprocess.run(
+            ["voms-proxy-info", "--path"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if completed.returncode != 0:
+        return
+    path = completed.stdout.strip()
+    if path and Path(path).is_file():
+        os.environ["X509_USER_PROXY"] = path
+
+
+def load_project_secrets() -> None:
+    """Load ``TCKESTREL_ENV`` or ``$TCKESTREL_HOME/tckestrel.env``, then the proxy.
+
+    A variable that is already set is left alone. The storage proxy is only
+    ``X509_USER_PROXY``. When that is unset, ``voms-proxy-info --path`` fills it.
+    """
+    path = resolve_env_file()
+    if path is not None:
+        load_env_file(path)
+    discover_user_proxy()
 
 
 def load_default_env(config_path: Path) -> None:
-    load_project_secrets(Path.cwd())
-    load_project_secrets(config_path)
-    found = find_env_file(Path.cwd()) or find_env_file(config_path)
-    if found is not None:
-        load_env_file(found)
+    del config_path
+    load_project_secrets()
 
 
 def load_selection(

@@ -23,5 +23,5 @@ def _forget_campaign_home(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _do_not_load_checkout_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A filled secrets/tckestrel.env must not leak into the suite."""
-    monkeypatch.setattr("tckestrel.prepare.load_project_secrets", lambda start: None)
+    """A filled tckestrel.env must not leak into the suite."""
+    monkeypatch.setattr("tckestrel.prepare.load_project_secrets", lambda *args, **kwargs: None)
