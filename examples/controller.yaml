@@ -4,7 +4,8 @@
 # max_session_bytes is one Open..Close (512 MB). read_size_bytes is 16 MiB.
 # Wall is 8000 s at 0.1 Gbps. Later indexes run up to 30 min longer.
 # auth.proxy.min_ttl_s must be at least wall + 1800 + 300.
-# Submit: condor_submit -pool vocms4100 -remote crab3@vocms059 -spool.
+# On vocms059: condor_submit -pool vocms4100 -name crab3@vocms059.
+# submit.spool: true adds -spool when the job directory is not on that host.
 
 campaign_id: cern-fnal
 # Copy this file to $TCKESTREL_HOME/controller.yaml and the rate table to

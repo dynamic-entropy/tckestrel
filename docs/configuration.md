@@ -177,7 +177,8 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 | `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. A set path turns ClassAds on. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
 | `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds and `.prom` puts share this clock. The loop writes its own `.prom` files at the end of each pass, then sleeps 60 seconds. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
-| `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
+| `condor_schedd` | no | unset | Schedd name. Submit, query, and remove use `-name`. |
+| `spool` | no | `false` | `condor_submit -spool`. Set it when the job directory is on another machine. The schedd cannot read that disk. On vocms059 the directory is `/home/grid/rchauhan` and this stays false. Requires `condor_schedd`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
 | `requirements` | no | defaults below | Mapping of matchmaking pins. |
 
@@ -208,7 +209,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 
 `JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Suspended, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-remote` / `-name`.
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`. `-remote` is not used: HTCondor defines it as `-name` and `-spool` together.
 
 ## `auth`
 

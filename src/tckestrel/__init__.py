@@ -1,3 +1,3 @@
 """tckestrel: campaign ingest, PFN resolve, and fleet control for xrdhover."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

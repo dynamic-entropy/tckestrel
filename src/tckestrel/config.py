@@ -116,6 +116,7 @@ class SubmitConfig:
     backend: str = "condor"
     condor_pool: str | None = None
     condor_schedd: str | None = None
+    spool: bool = False
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
     prom_path: str = ""
     requirements: RequirementsConfig = field(default_factory=RequirementsConfig)
@@ -238,6 +239,16 @@ def _optional_host(value: object) -> str | None:
     return _optional_text(value)
 
 
+def _require_spool(submit: dict) -> bool:
+    """Copy the job directory to the schedd. Off when the process is on vocms059."""
+    value = _opt(submit, "spool", False)
+    if not isinstance(value, bool):
+        raise ConfigError("submit.spool must be true or false")
+    if value and _optional_host(_opt(submit, "condor_schedd")) is None:
+        raise ConfigError("submit.spool requires submit.condor_schedd")
+    return value
+
+
 def _optional_text(value: object) -> str | None:
     if value in (None, ""):
         return None
@@ -355,6 +366,7 @@ SUBMIT_KEYS = frozenset(
         "backend",
         "condor_pool",
         "condor_schedd",
+        "spool",
         "keep_claim_idle_s",
         "prom_path",
         "requirements",
@@ -602,6 +614,7 @@ def load_config(
             backend=_require_backend(_opt(submit, "backend", "condor")),
             condor_pool=_optional_host(_opt(submit, "condor_pool")),
             condor_schedd=_optional_host(_opt(submit, "condor_schedd")),
+            spool=_require_spool(submit),
             keep_claim_idle_s=_require_int(
                 "submit.keep_claim_idle_s",
                 _opt(submit, "keep_claim_idle_s", DEFAULT_KEEP_CLAIM_IDLE_S),

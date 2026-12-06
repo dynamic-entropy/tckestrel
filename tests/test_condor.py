@@ -274,7 +274,21 @@ def test_condor_argv_remote_pool() -> None:
         "condor_submit",
         "-pool",
         "vocms4100.cern.ch",
-        "-remote",
+        "-name",
+        "schedd.cern.ch",
+        "job.sub",
+    ]
+    assert condor_argv(
+        "condor_submit",
+        "job.sub",
+        pool="vocms4100.cern.ch",
+        schedd="schedd.cern.ch",
+        spool=True,
+    ) == [
+        "condor_submit",
+        "-pool",
+        "vocms4100.cern.ch",
+        "-name",
         "schedd.cern.ch",
         "-spool",
         "job.sub",

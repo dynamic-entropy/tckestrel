@@ -240,6 +240,44 @@ def test_auth_proxy_requires_min_ttl_s(tmp_path: Path, fixtures_dir: Path) -> No
         load_config(path)
 
 
+def test_spool_defaults_off(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"condor_schedd": "crab3@vocms059.cern.ch"},
+    )
+    assert load_config(path).submit.spool is False
+
+
+def test_spool_copies_a_remote_initialdir(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"condor_schedd": "crab3@vocms059.cern.ch", "spool": True},
+    )
+    assert load_config(path).submit.spool is True
+
+
+def test_spool_requires_a_schedd(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"spool": True},
+    )
+    with pytest.raises(ConfigError, match="submit.spool requires submit.condor_schedd"):
+        load_config(path)
+
+
+def test_spool_must_be_a_bool(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "bad.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        submit={"condor_schedd": "crab3@vocms059.cern.ch", "spool": "yes"},
+    )
+    with pytest.raises(ConfigError, match="submit.spool must be true or false"):
+        load_config(path)
+
+
 def test_submit_backend_diracx_is_an_unknown_backend(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:

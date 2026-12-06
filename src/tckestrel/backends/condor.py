@@ -60,17 +60,23 @@ def condor_argv(
     *args: str,
     pool: str | None = None,
     schedd: str | None = None,
+    spool: bool = False,
 ) -> list[str]:
+    """Build a site Condor command.
+
+    ``schedd`` selects ``crab3@vocms059`` with ``-name``. ``-remote`` is
+    ``-name`` plus ``-spool``, so submit never uses it. ``spool`` copies the
+    job directory when the schedd cannot read a laptop initialdir. On
+    vocms059 the directory is already ``/home/grid/rchauhan`` and ``spool``
+    stays false.
+    """
     cmd = [tool]
     if pool:
         cmd.extend(["-pool", pool])
     if schedd:
-        if tool == "condor_submit":
-            # Remote schedd cannot see this laptop's initialdir. -spool sends
-            # the IWD (job.json, files.txt, wrapper, binary) to vocms059.
-            cmd.extend(["-remote", schedd, "-spool"])
-        else:
-            cmd.extend(["-name", schedd])
+        cmd.extend(["-name", schedd])
+        if tool == "condor_submit" and spool:
+            cmd.append("-spool")
     cmd.extend(args)
     return cmd
 
@@ -214,21 +220,33 @@ def _job_from_ad(ad: object) -> JobRecord:
 
 
 class LiveCondor:
-    def __init__(self, pool: str | None = None, schedd: str | None = None) -> None:
+    def __init__(
+        self,
+        pool: str | None = None,
+        schedd: str | None = None,
+        spool: bool = False,
+    ) -> None:
         self.pool = pool or None
         self.schedd = schedd or None
+        self.spool = spool
 
     def submit(self, spec: JobSpec) -> SubmitResult:
         # Site condor_submit: the PyPI htcondor2 Submit() API injects a
         # CondorVersion >= 25.12 requirement that CMS glideins do not satisfy.
-        # condor_pool is -pool only; -remote/-name need an explicit schedd.
+        # condor_pool is -pool only; -name needs an explicit schedd.
         sub = spec.job_dir / "job.sub"
         if not sub.is_file():
             sub.write_text(submit_text(spec), encoding="utf-8")
         where = self.schedd or "the local schedd"
         log.info("submitting %s to %s", sub, where)
         proc = _run_condor(
-            condor_argv("condor_submit", str(sub), pool=self.pool, schedd=self.schedd)
+            condor_argv(
+                "condor_submit",
+                str(sub),
+                pool=self.pool,
+                schedd=self.schedd,
+                spool=self.spool,
+            )
         )
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()

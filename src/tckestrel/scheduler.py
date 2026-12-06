@@ -168,4 +168,5 @@ def open_backend(
 
     chosen_pool = pool or (config.submit.condor_pool if config else None)
     chosen_schedd = schedd or (config.submit.condor_schedd if config else None)
-    return LiveCondor(pool=chosen_pool, schedd=chosen_schedd)
+    spool = config.submit.spool if config is not None else False
+    return LiveCondor(pool=chosen_pool, schedd=chosen_schedd, spool=spool)
