@@ -48,12 +48,6 @@ def _usage_labels(campaign_id: str, job: JobRecord) -> str:
     )
 
 
-def _dest_mismatch(job: JobRecord) -> bool:
-    if job.status != "Running" or not job.glidein_site or not job.dest:
-        return False
-    return job.glidein_site != job.dest
-
-
 def encode_metrics(jobs: list[JobRecord], campaign_id: str) -> str:
     """Prometheus text for one campaign scrape.
 
@@ -72,23 +66,6 @@ def encode_metrics(jobs: list[JobRecord], campaign_id: str) -> str:
             campaign_id=campaign_id, source=source, dest=dest, status=status
         )
         lines.append(f"tckestrel_jobs{labels} {counts[(source, dest, status)]}")
-
-    lines.append(
-        "# HELP tckestrel_job_dest_mismatch Running jobs whose "
-        "MachineAttrGLIDEIN_CMSSite0 differs from DESIRED_Sites."
-    )
-    lines.append("# TYPE tckestrel_job_dest_mismatch gauge")
-    mismatches: Counter[tuple[str, str]] = Counter()
-    for job in jobs:
-        if _dest_mismatch(job) and job.glidein_site is not None:
-            mismatches[(job.dest, job.glidein_site)] += 1
-    for dest, glidein_site in sorted(mismatches):
-        labels = _labels(
-            campaign_id=campaign_id, dest=dest, glidein_site=glidein_site
-        )
-        lines.append(
-            f"tckestrel_job_dest_mismatch{labels} {mismatches[(dest, glidein_site)]}"
-        )
 
     lines.append(
         "# HELP tckestrel_job_holds Held jobs by Condor HoldReason."

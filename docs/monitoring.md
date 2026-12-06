@@ -70,7 +70,7 @@ with N = 200 looks like this:
 | File | Who writes it | Scraped |
 | --- | --- | --- |
 | `xrdhover_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. `job_id` is `{run_id}__{index}`. |
-| `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, dest mismatch, slot CPU, memory, disk. |
+| `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, worker nodes, slot CPU, memory, disk, holds. |
 | `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. `/` in the campaign id becomes `_`. |
 | `*.prom.tmp`, `*.pid`, `*.log` | Local writers beside the prom file | No. The collector only reads names ending in `.prom`. |
 

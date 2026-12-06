@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "tckestrel campaign ClassAds from the schedd (job status, dest match, worker nodes, slot CPU/memory/disk vs request). Series are tckestrel_*. CMS monitoring stamps job=si on the vocms059 scrape. Not xrdhover payload panels.",
+  "description": "tckestrel campaign ClassAds from the schedd (job status, worker nodes, slot CPU/memory/disk vs request). Series are tckestrel_*. CMS monitoring stamps job=si on the vocms059 scrape. Not xrdhover payload panels.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -103,51 +103,8 @@
       "type": "table"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Running jobs where MachineAttrGLIDEIN_CMSSite0 != DESIRED_Sites. Idle is never a mismatch.",
-      "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] }, "unit": "short" }
-      },
-      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 9 },
-      "id": 3,
-      "options": { "colorMode": "background", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "sum(tckestrel_job_dest_mismatch{job=~\"$job\", campaign_id=~\"$campaign_id\"}) or vector(0)",
-          "refId": "A"
-        }
-      ],
-      "title": "Dest mismatch",
-      "type": "stat"
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Asked dest vs landed GLIDEIN_CMSSite.",
-      "fieldConfig": {
-        "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" }
-      },
-      "gridPos": { "h": 6, "w": 18, "x": 6, "y": 9 },
-      "id": 4,
-      "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "tckestrel_job_dest_mismatch{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "format": "table",
-          "instant": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Dest mismatch detail",
-      "transformations": [
-        { "id": "organize", "options": { "excludeByName": { "Time": true, "__name__": true, "job": true, "instance": true, "campaign_id": true }, "renameByName": { "dest": "asked dest", "glidein_site": "glidein site", "Value": "jobs" } } }
-      ],
-      "type": "table"
-    },
-    {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 15 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
       "id": 104,
       "title": "Worker nodes",
       "type": "row"
@@ -158,7 +115,7 @@
       "fieldConfig": {
         "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] }, "unit": "short" }
       },
-      "gridPos": { "h": 4, "w": 8, "x": 0, "y": 16 },
+      "gridPos": { "h": 4, "w": 8, "x": 0, "y": 10 },
       "id": 14,
       "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
       "targets": [
@@ -177,7 +134,7 @@
       "fieldConfig": {
         "defaults": { "color": { "mode": "thresholds" }, "decimals": 1, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] }, "unit": "short" }
       },
-      "gridPos": { "h": 4, "w": 8, "x": 8, "y": 16 },
+      "gridPos": { "h": 4, "w": 8, "x": 8, "y": 10 },
       "id": 15,
       "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
       "targets": [
@@ -196,7 +153,7 @@
       "fieldConfig": {
         "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] }, "unit": "short" }
       },
-      "gridPos": { "h": 4, "w": 8, "x": 16, "y": 16 },
+      "gridPos": { "h": 4, "w": 8, "x": 16, "y": 10 },
       "id": 16,
       "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
       "targets": [
@@ -219,7 +176,7 @@
           "unit": "short"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
       "id": 17,
       "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
       "targets": [
@@ -245,7 +202,7 @@
       "fieldConfig": {
         "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
       "id": 18,
       "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true, "sortBy": [{ "desc": true, "displayName": "jobs" }] },
       "targets": [
@@ -265,7 +222,7 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 28 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
       "id": 101,
       "title": "Slot resources",
       "type": "row"
@@ -298,7 +255,7 @@
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 29 },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 23 },
       "id": 5,
       "options": {
         "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
@@ -329,7 +286,7 @@
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "MemoryUsage of each Running job vs one RequestMemory line. Slot/cgroup, not xrdhover process RSS. Warn near 80% of request (YAML submit.requirements.memory_mb on cmscon).",
+      "description": "Slot cgroup MemoryUsage of each Running job against one RequestMemory line.",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
@@ -355,7 +312,7 @@
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 29 },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 23 },
       "id": 6,
       "options": {
         "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
@@ -412,7 +369,7 @@
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 29 },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 23 },
       "id": 7,
       "options": {
         "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
@@ -443,7 +400,7 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 37 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 },
       "id": 102,
       "title": "Holds",
       "type": "row"
@@ -454,7 +411,7 @@
       "fieldConfig": {
         "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" }
       },
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 38 },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 32 },
       "id": 8,
       "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true },
       "targets": [
@@ -474,14 +431,14 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 46 },
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 40 },
       "id": 103,
       "title": "Control loop",
       "type": "row"
     },
     {
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Requested cell rate, fresh achieved rate, and credited rate (achieved plus Idle or not-yet-reporting jobs). From tckestrel loop, file tckestrel_loop.prom.",
+      "description": "Requested cell rate, fresh achieved rate, and credited rate (achieved plus Idle or not-yet-reporting jobs). tckestrel run writes tckestrel_loop_<campaign_id>.prom.",
       "fieldConfig": {
         "defaults": {
           "color": { "mode": "palette-classic" },
@@ -489,7 +446,7 @@
           "unit": "Gbps"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 47 },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 41 },
       "id": 9,
       "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
       "targets": [
@@ -510,7 +467,7 @@
           "unit": "short"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 47 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 41 },
       "id": 10,
       "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
       "targets": [
@@ -532,7 +489,7 @@
           "unit": "short"
         }
       },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 55 },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 49 },
       "id": 11,
       "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
       "targets": [
@@ -546,7 +503,7 @@
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "description": "Submits recorded in the last 60 seconds.",
       "fieldConfig": { "defaults": { "unit": "short" } },
-      "gridPos": { "h": 8, "w": 4, "x": 8, "y": 55 },
+      "gridPos": { "h": 8, "w": 4, "x": 8, "y": 49 },
       "id": 12,
       "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
       "targets": [
@@ -559,7 +516,7 @@
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "description": "Reason for the last tick. stopped is 1 when the cell circuit breaker has fired.",
       "fieldConfig": { "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" } },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 55 },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 49 },
       "id": 13,
       "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true },
       "targets": [

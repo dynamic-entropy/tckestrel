@@ -25,28 +25,24 @@ def _job(**kwargs: object) -> JobRecord:
     return JobRecord(**fields)  # type: ignore[arg-type]
 
 
-def test_encode_idle_is_not_mismatch_and_skips_usage() -> None:
-    text = encode_metrics(
-        [_job(glidein_site="T2_IT_Rome")],
-        "camp",
-    )
+def test_encode_idle_skips_usage() -> None:
+    text = encode_metrics([_job()], "camp")
     assert (
         'tckestrel_jobs{campaign_id="camp",source="T2_CH_CERN",dest="T2_ES_CIEMAT",status="Idle"} 1'
         in text
     )
-    assert "tckestrel_job_dest_mismatch{" not in text
+    assert "tckestrel_job_dest_mismatch" not in text
     assert "tckestrel_memory_usage_bytes{" not in text
     assert f'tckestrel_memory_requested_bytes{{campaign_id="camp"}} {1024 * MIB:.0f}' in text
     assert 'tckestrel_cpus_requested{campaign_id="camp"} 1.0' in text
     assert "tckestrel_cpus_usage{" not in text
 
 
-def test_encode_running_mismatch_and_per_job_usage() -> None:
+def test_encode_running_per_job_usage() -> None:
     jobs = [
         _job(
             id="1.0",
             status="Running",
-            glidein_site="T2_ES_CIEMAT",
             memory_usage_mb=200,
             cpus_usage=0.2,
             disk_usage_kb=1000,
@@ -57,7 +53,6 @@ def test_encode_running_mismatch_and_per_job_usage() -> None:
             dest="T2_IT_Rome",
             run_id="T2_CH_CERN__T2_IT_Rome",
             job_id="b",
-            glidein_site="T1_IT_CNAF",
             memory_usage_mb=412,
             cpus_usage=0.9,
             disk_usage_kb=5000,
@@ -66,11 +61,7 @@ def test_encode_running_mismatch_and_per_job_usage() -> None:
     ]
     text = encode_metrics(jobs, "camp")
     assert 'status="Running"} 1' in text
-    assert (
-        'tckestrel_job_dest_mismatch{campaign_id="camp",dest="T2_IT_Rome",'
-        'glidein_site="T1_IT_CNAF"} 1'
-    ) in text
-    assert "T2_ES_CIEMAT" in text and 'glidein_site="T2_ES_CIEMAT"' not in text
+    assert "tckestrel_job_dest_mismatch" not in text
     assert (
         f'tckestrel_memory_usage_bytes{{campaign_id="camp",dest="T2_ES_CIEMAT",'
         f'cluster="1.0"}} {200 * MIB:.0f}'
