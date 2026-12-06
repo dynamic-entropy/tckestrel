@@ -142,8 +142,8 @@ Import the JSON, then pick the Prometheus that scrapes the schedd `:9100`.
 
 | Dashboard | Series |
 | --- | --- |
-| [xrdhover-dc27-chirp.json](../../xrdhover/dashboards/xrdhover-dc27-chirp.json) | Link hold: achieved vs target, errors, latency, CMS site. Sums `job_id` away. |
-| [xrdhover-dc27-chirp-per-job.json](../../xrdhover/dashboards/xrdhover-dc27-chirp-per-job.json) | One series per `job_id`. |
+| [xrdhover-dc27.json](../../xrdhover/dashboards/xrdhover-dc27.json) | Link hold: achieved vs target, errors, latency, CMS site. Sums `job_id` away. |
+| [xrdhover-dc27-per-job.json](../../xrdhover/dashboards/xrdhover-dc27-per-job.json) | One series per `job_id`. |
 | [tckestrel-dc27.json](../dashboards/tckestrel-dc27.json) | `tckestrel_*` inventory and `tckestrel_loop_*` decisions. |
 
 Gauge panels keep a group whose `xrdhover_push_time_seconds` is younger

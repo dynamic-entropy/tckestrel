@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "tckestrel campaign ClassAds from the schedd (job status, worker nodes, slot CPU/memory/disk vs request). Series are tckestrel_*. CMS monitoring stamps job=si on the vocms059 scrape. Not xrdhover payload panels.",
+  "description": "Campaign queue, where Running jobs landed, and whether slot CPU, memory, and disk stay inside the Condor request. Payload rate and errors are on the xrdhover board.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -28,27 +28,37 @@
       "keepTime": true,
       "tags": [],
       "targetBlank": false,
-      "title": "xrdhover payload",
+      "title": "XrdHover: DC27 Dashboard",
       "tooltip": "",
       "type": "link",
-      "url": "/d/xrdhover-dc27-chirp"
+      "url": "/d/xrdhover-dc27"
     }
   ],
   "liveNow": false,
   "panels": [
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
       "id": 100,
       "title": "Jobs",
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Campaign totals by Condor JobStatus. Idle counts as inflight at zero rate. Grouping is asked dest (DESIRED_Sites), not the glidein site.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Jobs by Condor status**\n\nCount of campaign jobs in each Condor `JobStatus`. Idle jobs are in the cell and transfer nothing until they match. A Held job keeps its index.",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
+          "color": {
+            "mode": "palette-classic"
+          },
           "custom": {
             "axisSoftMin": 0,
             "drawStyle": "line",
@@ -60,15 +70,33 @@
           "unit": "short"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 1 },
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 0,
+        "y": 1
+      },
       "id": 1,
       "options": {
-        "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "sum by (status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
           "legendFormat": "{{status}}",
           "refId": "A"
@@ -78,49 +106,135 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Asked dest (DESIRED_Sites / TckestrelDest) \u00d7 JobStatus. Idle jobs have no MachineAttr yet.",
-      "fieldConfig": {
-        "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" }
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 1 },
+      "description": "**Jobs by asked site and status**\n\nInstant count of jobs for each asked dest (`DESIRED_Sites`) and Condor status. Idle rows have no worker yet.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "unit": "short"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
       "id": 2,
-      "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true },
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true,
+        "zebraStriping": true
+      },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "sum by (dest, status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
           "format": "table",
           "instant": true,
           "refId": "A"
         }
       ],
-      "title": "Dest \u00d7 status",
+      "title": "Dest × status",
       "transformations": [
-        { "id": "labelsToFields", "options": { "mode": "columns" } },
-        { "id": "organize", "options": { "excludeByName": { "Time": true, "__name__": true, "job": true, "campaign_id": true, "instance": true } } }
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "campaign_id": true,
+              "instance": true
+            }
+          }
+        }
       ],
       "type": "table"
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
       "id": 104,
       "title": "Worker nodes",
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Distinct hostnames with Running jobs. RemoteHost is slotN@host; slots on one machine count as one node. Idle jobs have no RemoteHost.",
-      "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] }, "unit": "short" }
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
       },
-      "gridPos": { "h": 4, "w": 8, "x": 0, "y": 10 },
+      "description": "**Workers running campaign jobs**\n\nDistinct hostnames with at least one Running job. Slots on one machine count as one node. Idle jobs are left out.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 0,
+        "y": 10
+      },
       "id": 14,
-      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "count(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
           "refId": "A"
         }
@@ -129,17 +243,56 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Mean Running jobs per worker node.",
-      "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "decimals": 1, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] }, "unit": "short" }
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
       },
-      "gridPos": { "h": 4, "w": 8, "x": 8, "y": 10 },
+      "description": "**Mean Running jobs per worker**\n\nAverage number of Running campaign jobs on each worker hostname.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      },
       "id": 15,
-      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "avg(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
           "refId": "A"
         }
@@ -148,17 +301,55 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Busiest worker node: most Running jobs on one hostname.",
-      "fieldConfig": {
-        "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }] }, "unit": "short" }
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
       },
-      "gridPos": { "h": 4, "w": 8, "x": 16, "y": 10 },
+      "description": "**Busiest worker**\n\nMost Running campaign jobs on a single hostname.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 8,
+        "x": 16,
+        "y": 10
+      },
       "id": 16,
-      "options": { "colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "max(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
           "refId": "A"
         }
@@ -167,27 +358,63 @@
       "type": "stat"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Worker nodes and Running jobs on each asked dest.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Workers and Running jobs by site**\n\nNode count and Running-job count for each asked dest. Idle jobs are left out.\n\nLegend: dest series",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never", "spanNulls": false },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
           "unit": "short"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 14 },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 14
+      },
       "id": 17,
-      "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "options": {
+        "legend": {
+          "calcs": [
+            "last"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "tckestrel_worker_nodes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
           "legendFormat": "{{dest}} nodes",
           "refId": "A"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "sum by (dest) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
           "legendFormat": "{{dest}} jobs",
           "refId": "B"
@@ -197,17 +424,50 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Running jobs on each worker. machine is the hostname from RemoteHost.",
-      "fieldConfig": {
-        "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" }
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 14 },
+      "description": "**Running jobs on each host**\n\nCurrent Running jobs per worker. `machine` is the hostname from Condor `RemoteHost`.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false
+          },
+          "unit": "short"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 14
+      },
       "id": 18,
-      "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true, "sortBy": [{ "desc": true, "displayName": "jobs" }] },
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true,
+        "sortBy": [
+          {
+            "desc": true,
+            "displayName": "jobs"
+          }
+        ],
+        "zebraStriping": true
+      },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
           "format": "table",
           "instant": true,
@@ -216,66 +476,128 @@
       ],
       "title": "Jobs per worker",
       "transformations": [
-        { "id": "organize", "options": { "excludeByName": { "Time": true, "__name__": true, "job": true, "instance": true, "campaign_id": true }, "renameByName": { "Value": "jobs" } } }
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "job": true,
+              "instance": true,
+              "campaign_id": true
+            },
+            "renameByName": {
+              "Value": "jobs"
+            }
+          }
+        }
       ],
       "type": "table"
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 },
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
       "id": 101,
       "title": "Slot resources",
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "CpusUsage of each Running job vs one RequestCpus line. Avg is mean across those jobs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Mean CPU use against the request**\n\nMean `CpusUsage` of Running jobs on each asked dest, and `RequestCpus`. Cores.\n\nLegend: dest",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 0, "lineWidth": 1, "showPoints": "never" },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
           "unit": "short"
         },
         "overrides": [
           {
-            "matcher": { "id": "byRegexp", "options": "/^avg used$/" },
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^requested$/"
+            },
             "properties": [
-              { "id": "custom.lineWidth", "value": 3 },
-              { "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }
-            ]
-          },
-          {
-            "matcher": { "id": "byRegexp", "options": "/requested/" },
-            "properties": [
-              { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
-              { "id": "custom.lineWidth", "value": 2 },
-              { "id": "custom.fillOpacity", "value": 0 },
-              { "id": "color", "value": { "fixedColor": "text", "mode": "fixed" } }
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
             ]
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 23 },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 23
+      },
       "id": 5,
       "options": {
-        "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "legendFormat": "{{dest}} {{cluster}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (dest) (tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{dest}}",
           "refId": "A"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "avg(tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
-          "legendFormat": "avg used",
-          "refId": "C"
-        },
-        {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "tckestrel_cpus_requested{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
           "legendFormat": "requested",
           "refId": "B"
@@ -285,54 +607,97 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Slot cgroup MemoryUsage of each Running job against one RequestMemory line.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Mean memory use against the request**\n\nMean cgroup `MemoryUsage` of Running jobs on each asked dest, and `RequestMemory`. Bytes.\n\nLegend: dest",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 0, "lineWidth": 1, "showPoints": "never" },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
           "unit": "bytes"
         },
         "overrides": [
           {
-            "matcher": { "id": "byRegexp", "options": "/^avg used$/" },
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^requested$/"
+            },
             "properties": [
-              { "id": "custom.lineWidth", "value": 3 },
-              { "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }
-            ]
-          },
-          {
-            "matcher": { "id": "byRegexp", "options": "/requested/" },
-            "properties": [
-              { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
-              { "id": "custom.lineWidth", "value": 2 },
-              { "id": "custom.fillOpacity", "value": 0 },
-              { "id": "color", "value": { "fixedColor": "text", "mode": "fixed" } }
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
             ]
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 23 },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 23
+      },
       "id": 6,
       "options": {
-        "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "legendFormat": "{{dest}} {{cluster}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (dest) (tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{dest}}",
           "refId": "A"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "avg(tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
-          "legendFormat": "avg used",
-          "refId": "C"
-        },
-        {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "tckestrel_memory_requested_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
           "legendFormat": "requested",
           "refId": "B"
@@ -342,54 +707,97 @@
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "DiskUsage of each Running job vs one RequestDisk line. Avg is mean across those jobs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Mean disk use against the request**\n\nMean `DiskUsage` of Running jobs on each asked dest, and `RequestDisk`. Bytes.\n\nLegend: dest",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 0, "lineWidth": 1, "showPoints": "never" },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
           "unit": "bytes"
         },
         "overrides": [
           {
-            "matcher": { "id": "byRegexp", "options": "/^avg used$/" },
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^requested$/"
+            },
             "properties": [
-              { "id": "custom.lineWidth", "value": 3 },
-              { "id": "color", "value": { "fixedColor": "orange", "mode": "fixed" } }
-            ]
-          },
-          {
-            "matcher": { "id": "byRegexp", "options": "/requested/" },
-            "properties": [
-              { "id": "custom.lineStyle", "value": { "dash": [10, 10], "fill": "dash" } },
-              { "id": "custom.lineWidth", "value": 2 },
-              { "id": "custom.fillOpacity", "value": 0 },
-              { "id": "color", "value": { "fixedColor": "text", "mode": "fixed" } }
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": "dash"
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 2
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "text",
+                  "mode": "fixed"
+                }
+              }
             ]
           }
         ]
       },
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 23 },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 23
+      },
       "id": 7,
       "options": {
-        "legend": { "calcs": ["last", "max"], "displayMode": "table", "placement": "bottom", "showLegend": true },
-        "tooltip": { "mode": "multi", "sort": "desc" }
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "legendFormat": "{{dest}} {{cluster}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "avg by (dest) (tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{dest}}",
           "refId": "A"
         },
         {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "avg(tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
-          "legendFormat": "avg used",
-          "refId": "C"
-        },
-        {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
           "expr": "tckestrel_disk_requested_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
           "legendFormat": "requested",
           "refId": "B"
@@ -400,136 +808,164 @@
     },
     {
       "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 31 },
-      "id": 102,
-      "title": "Holds",
-      "type": "row"
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Held jobs by Condor HoldReason.",
-      "fieldConfig": {
-        "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" }
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 31
       },
-      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 32 },
-      "id": 8,
-      "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true },
-      "targets": [
-        {
-          "datasource": { "type": "prometheus", "uid": "${datasource}" },
-          "expr": "tckestrel_job_holds{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
-          "format": "table",
-          "instant": true,
-          "refId": "A"
-        }
-      ],
-      "title": "Hold reason",
-      "transformations": [
-        { "id": "organize", "options": { "excludeByName": { "Time": true, "__name__": true, "job": true, "instance": true, "campaign_id": true }, "renameByName": { "reason": "HoldReason", "Value": "jobs" } } }
-      ],
-      "type": "table"
-    },
-    {
-      "collapsed": false,
-      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 40 },
       "id": 103,
-      "title": "Control loop",
+      "title": "Controller",
       "type": "row"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Requested cell rate, fresh achieved rate, and credited rate (achieved plus Idle or not-yet-reporting jobs). tckestrel run writes tckestrel_loop_<campaign_id>.prom.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Target, achieved, and credited rate**\n\nPer source and dest, in Gbps. Target is the matrix rate. Achieved is bytes actually read. Credited is achieved plus one job's share for each job in the cell that has not reported a chirp yet.\n\nLegend: src dest series",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never", "spanNulls": false },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "lineWidth": 2,
+            "showPoints": "never",
+            "spanNulls": false
+          },
           "unit": "Gbps"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 41 },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
       "id": 9,
-      "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_target_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} target", "refId": "A" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_achieved_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} achieved", "refId": "B" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_credited_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} credited", "refId": "C" }
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, dest) (tckestrel_loop_target_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{source}} {{dest}} target",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, dest) (tckestrel_loop_achieved_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{source}} {{dest}} achieved",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, dest) (tckestrel_loop_credited_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{source}} {{dest}} credited",
+          "refId": "C"
+        }
       ],
       "title": "Rate hold",
       "type": "timeseries"
     },
     {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Planned N, in-flight (Idle + Running), Idle, and Running. Idle is in-flight and produces zero rate.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "description": "**Jobs submitted or removed on this pass**\n\nJobs the latest tick submitted or removed, per source and dest. A full cell stays at zero.\n\nLegend: src dest series",
       "fieldConfig": {
         "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "line", "fillOpacity": 10, "lineWidth": 2, "showPoints": "never", "spanNulls": false },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "drawStyle": "bars",
+            "fillOpacity": 40,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "spanNulls": false
+          },
           "unit": "short"
         }
       },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 41 },
-      "id": 10,
-      "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
-      "targets": [
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_n_target{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} N", "refId": "A" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_inflight{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} inflight", "refId": "B" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_idle{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} idle", "refId": "C" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_running{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} running", "refId": "D" }
-      ],
-      "title": "In-flight",
-      "type": "timeseries"
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Jobs the tick submitted or removed. A hold with Idle jobs stays at zero submits.",
-      "fieldConfig": {
-        "defaults": {
-          "color": { "mode": "palette-classic" },
-          "custom": { "axisSoftMin": 0, "drawStyle": "bars", "fillOpacity": 40, "lineWidth": 1, "showPoints": "never", "spanNulls": false },
-          "unit": "short"
-        }
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 40
       },
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 49 },
       "id": 11,
-      "options": { "legend": { "calcs": ["last"], "displayMode": "table", "placement": "bottom", "showLegend": true }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "options": {
+        "legend": {
+          "calcs": [
+            "mean"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
       "targets": [
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_submit{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} submit", "refId": "A" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum by (source, dest) (tckestrel_loop_remove{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "legendFormat": "{{source}} \u2192 {{dest}} remove", "refId": "B" }
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, dest) (tckestrel_loop_submit{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{source}} {{dest}} submit",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (source, dest) (tckestrel_loop_remove{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "legendFormat": "{{source}} {{dest}} remove",
+          "refId": "B"
+        }
       ],
       "title": "Actuation",
       "type": "timeseries"
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Submits recorded in the last 60 seconds.",
-      "fieldConfig": { "defaults": { "unit": "short" } },
-      "gridPos": { "h": 8, "w": 4, "x": 8, "y": 49 },
-      "id": 12,
-      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
-      "targets": [
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "sum(tckestrel_loop_submits_per_minute{job=~\"$job\", campaign_id=~\"$campaign_id\"})", "refId": "A" }
-      ],
-      "title": "Submits / min",
-      "type": "stat"
-    },
-    {
-      "datasource": { "type": "prometheus", "uid": "${datasource}" },
-      "description": "Reason for the last tick. stopped is 1 when the cell circuit breaker has fired.",
-      "fieldConfig": { "defaults": { "custom": { "align": "auto", "cellOptions": { "type": "auto" }, "inspect": false }, "unit": "short" } },
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 49 },
-      "id": 13,
-      "options": { "cellHeight": "sm", "footer": { "show": false }, "showHeader": true },
-      "targets": [
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "tckestrel_loop_reason{job=~\"$job\", campaign_id=~\"$campaign_id\"}", "format": "table", "instant": true, "refId": "A" },
-        { "datasource": { "type": "prometheus", "uid": "${datasource}" }, "expr": "tckestrel_loop_stopped{job=~\"$job\", campaign_id=~\"$campaign_id\"}", "format": "table", "instant": true, "refId": "B" }
-      ],
-      "title": "Tick reason",
-      "type": "table"
     }
   ],
   "refresh": "30s",
   "schemaVersion": 39,
-  "tags": ["tckestrel", "condor"],
+  "tags": [
+    "tckestrel",
+    "condor"
+  ],
   "templating": {
     "list": [
       {
@@ -551,7 +987,10 @@
           "text": "si",
           "value": "si"
         },
-        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
         "definition": "label_values(tckestrel_jobs, job)",
         "includeAll": false,
         "label": "job",
@@ -566,8 +1005,15 @@
       },
       {
         "allValue": ".*",
-        "current": { "selected": true, "text": "All", "value": "$__all" },
-        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
         "definition": "label_values(tckestrel_jobs{job=~\"$job\"}, campaign_id)",
         "includeAll": true,
         "label": "campaign",
@@ -583,11 +1029,14 @@
       }
     ]
   },
-  "time": { "from": "now-6h", "to": "now" },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
   "timepicker": {},
   "timezone": "browser",
-  "title": "tckestrel / Condor",
+  "title": "TCKestrel: DC27 Controller",
   "uid": "tckestrel-dc27",
-  "version": 1,
+  "version": 6,
   "weekStart": ""
 }
