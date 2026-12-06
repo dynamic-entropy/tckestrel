@@ -261,7 +261,13 @@ def _seed_latest(config: Config, root: Path, stamp: str | None) -> Path | None:
         if latest.is_symlink():
             return None
         raise
+    try:
+        _freeze_snapshot(snapshot)
+    except OSError as exc:
+        shutil.rmtree(snapshot)
+        raise DesiredError(f"snapshot could not be made read-only: {exc}") from exc
     if not _point_latest_if_absent(root, issued):
+        _thaw_snapshot(snapshot)
         shutil.rmtree(snapshot)
         return None
     return snapshot
@@ -304,6 +310,11 @@ def active_config(seed: Config) -> Config:
 def open_draft(config: Config, *, stamp: str | None = None) -> Path:
     """Copy ``latest`` into a new stamp and point ``draft`` at it."""
     root = controlroom(config.home)
+    with _draft_lock(root):
+        return _open_draft(config, root, stamp)
+
+
+def _open_draft(config: Config, root: Path, stamp: str | None) -> Path:
     latest = root / "latest"
     if not latest.is_symlink():
         raise DesiredError("latest is missing")
@@ -339,6 +350,11 @@ def open_draft(config: Config, *, stamp: str | None = None) -> Path:
 def commit_draft(config: Config) -> Path:
     """Point ``latest`` at ``draft`` after the draft parses. Leave both on failure."""
     root = controlroom(config.home)
+    with _draft_lock(root):
+        return _commit_draft(config, root)
+
+
+def _commit_draft(config: Config, root: Path) -> Path:
     draft = root / "draft"
     if not draft.is_symlink():
         raise DesiredError("draft is missing")
@@ -347,6 +363,10 @@ def commit_draft(config: Config) -> Path:
     if current.config is None:
         raise DesiredError("snapshot has no controller")
     _adopt_snapshot(root / name, current.config)
+    try:
+        _freeze_history(root)
+    except OSError as exc:
+        raise DesiredError(f"snapshot could not be made read-only: {exc}") from exc
     pending = root / "latest.new"
     if pending.is_symlink() or pending.exists():
         pending.unlink()
@@ -355,6 +375,48 @@ def commit_draft(config: Config) -> Path:
     if draft.is_symlink() or draft.exists():
         draft.unlink()
     return root / name
+
+
+@contextmanager
+def _draft_lock(root: Path) -> Iterator[None]:
+    """One process creates or publishes a draft. The other waits.
+
+    Commit clears the write bits on every snapshot directory before it
+    moves ``latest``. The next ``desired new`` waits until that scan
+    finishes. A draft link that is already present still fails with
+    ``draft already exists``.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    handle = (root / "draft.lock").open("a", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def _thaw_snapshot(snapshot: Path) -> None:
+    if snapshot.exists():
+        snapshot.chmod(snapshot.stat().st_mode | 0o200)
+
+
+def _freeze_snapshot(snapshot: Path) -> None:
+    """Clear the write bits on a published snapshot.
+
+    The directory is history. The next change is a new draft, which
+    ``desired new`` writes as a fresh copy.
+    """
+    for path in (snapshot / "controller.yaml", snapshot / "matrix.csv", snapshot):
+        if not path.exists():
+            continue
+        path.chmod(path.stat().st_mode & ~0o222)
+
+
+def _freeze_history(root: Path) -> None:
+    for child in root.iterdir():
+        if child.is_dir() and _STAMP.match(child.name):
+            _freeze_snapshot(child)
 
 
 def _read_controller(path: Path) -> dict:

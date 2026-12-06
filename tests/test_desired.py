@@ -18,6 +18,11 @@ from tckestrel.run import run_command
 MATRIX = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
 
 
+def _thaw(path: Path) -> None:
+    path.parent.chmod(path.parent.stat().st_mode | 0o200)
+    path.chmod(path.stat().st_mode | 0o200)
+
+
 def _bootstrap(tmp_path: Path, *, desired: Path, target_rate: float = 0.1) -> Path:
     lists = tmp_path / "prepare"
     lists.mkdir(exist_ok=True)
@@ -446,6 +451,7 @@ def test_open_draft_points_matrix_at_the_new_sibling(tmp_path: Path) -> None:
     controller = seeded / "controller.yaml"
     original = controller.read_text(encoding="utf-8")
     absolute = str((seeded / "matrix.csv").resolve())
+    _thaw(controller)
     controller.write_text(
         original.replace("matrix: matrix.csv", f"matrix: {absolute}", 1),
         encoding="utf-8",
@@ -468,6 +474,7 @@ def test_open_draft_rewrites_quoted_and_block_matrix_values(tmp_path: Path) -> N
     controller = seeded / "controller.yaml"
     original = controller.read_text(encoding="utf-8")
     absolute = str((seeded / "matrix.csv").resolve())
+    _thaw(controller)
     controller.write_text(
         original.replace(
             "matrix: matrix.csv",
@@ -484,6 +491,7 @@ def test_open_draft_rewrites_quoted_and_block_matrix_values(tmp_path: Path) -> N
 
     published = draft / "controller.yaml"
     own = str((draft / "matrix.csv").resolve())
+    _thaw(published)
     published.write_text(
         published.read_text(encoding="utf-8").replace(
             '"matrix": matrix.csv  # pinned',
@@ -510,6 +518,7 @@ def test_open_draft_rewrites_an_aliased_matrix_where_it_is_written(tmp_path: Pat
     controller = seeded / "controller.yaml"
     original = controller.read_text(encoding="utf-8")
     absolute = str((seeded / "matrix.csv").resolve())
+    _thaw(controller)
     controller.write_text(
         original.replace(
             "matrix: matrix.csv",
@@ -527,6 +536,7 @@ def test_open_draft_rewrites_an_aliased_matrix_where_it_is_written(tmp_path: Pat
 
     published = draft / "controller.yaml"
     own = str((draft / "matrix.csv").resolve())
+    _thaw(published)
     published.write_text(
         published.read_text(encoding="utf-8").replace(
             "matrix: matrix.csv",
@@ -550,6 +560,7 @@ def test_open_draft_removes_a_stamp_it_cannot_copy(tmp_path: Path) -> None:
     seeded = seed_latest(config, stamp="2026-12-05T120000Z")
     assert seeded is not None
     controller = seeded / "controller.yaml"
+    _thaw(controller)
     controller.write_text(
         controller.read_text(encoding="utf-8").replace("matrix: matrix.csv\n", "", 1),
         encoding="utf-8",
@@ -676,6 +687,154 @@ def test_desired_new_refuses_a_second_draft(tmp_path: Path) -> None:
     room = tmp_path / "controlroom"
     assert room.joinpath("latest").readlink() == Path("2026-12-05T120000Z")
     assert room.joinpath("draft").readlink() == Path("2026-12-05T130000Z")
+
+
+def _hold_draft_lock(root: str, ready: str, release: str) -> None:
+    import time
+    from pathlib import Path
+
+    from tckestrel.desired import _draft_lock
+
+    with _draft_lock(Path(root)):
+        Path(ready).write_text("1", encoding="utf-8")
+        deadline = time.monotonic() + 10
+        while not Path(release).exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
+def _open_draft_when_free(
+    controller: str, stamp: str, done: str, contended: str
+) -> None:
+    import fcntl
+    from contextlib import contextmanager
+    from pathlib import Path
+
+    import tckestrel.desired as desired
+    from tckestrel.config import load_config
+
+    real_lock = desired._draft_lock
+
+    @contextmanager
+    def _lock_after_probe(root: Path):
+        handle = (root / "draft.lock").open("a", encoding="utf-8")
+        try:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                Path(contended).write_text("blocked", encoding="utf-8")
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                Path(contended).write_text("free", encoding="utf-8")
+        finally:
+            handle.close()
+        with real_lock(root):
+            yield
+
+    desired._draft_lock = _lock_after_probe
+    config = load_config(Path(controller))
+    draft = desired.open_draft(config, stamp=stamp)
+    (draft / "matrix.csv").write_text(
+        "source,T1_US_FNAL\nT2_CH_CERN,0.4\n", encoding="utf-8"
+    )
+    Path(done).write_text(str(draft), encoding="utf-8")
+
+
+def test_desired_new_waits_until_the_draft_lock_is_free(tmp_path: Path) -> None:
+    import multiprocessing
+    import time
+
+    from tckestrel.desired import seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    assert seed_latest(config, stamp="2026-12-05T120000Z") is not None
+    root = tmp_path / "controlroom"
+    ready = tmp_path / "ready"
+    release = tmp_path / "release"
+    done = tmp_path / "done"
+    contended = tmp_path / "contended"
+    ctx = multiprocessing.get_context("fork")
+    holder = ctx.Process(
+        target=_hold_draft_lock,
+        args=(str(root), str(ready), str(release)),
+    )
+    opener = ctx.Process(
+        target=_open_draft_when_free,
+        args=(str(yaml_path), "2026-12-05T130000Z", str(done), str(contended)),
+    )
+    holder.start()
+    opener_started = False
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists()
+        opener.start()
+        opener_started = True
+        while time.monotonic() < deadline:
+            if (
+                contended.exists()
+                and contended.read_text(encoding="utf-8") == "blocked"
+            ):
+                break
+            time.sleep(0.02)
+        assert contended.read_text(encoding="utf-8") == "blocked"
+        opener.join(0.3)
+        assert opener.is_alive()
+        assert not done.exists()
+        release.write_text("1", encoding="utf-8")
+        opener.join(5)
+        holder.join(5)
+    finally:
+        if not release.exists():
+            release.write_text("1", encoding="utf-8")
+        if opener_started:
+            opener.join(5)
+        holder.join(5)
+    assert opener.exitcode == 0
+    text = (root / "2026-12-05T130000Z" / "matrix.csv").read_text(encoding="utf-8")
+    assert "0.4" in text
+
+
+def test_a_freeze_failure_leaves_the_draft_unpublished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tckestrel.desired import DesiredError, commit_draft, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    assert seed_latest(config, stamp="2026-12-05T120000Z") is not None
+    root = tmp_path / "controlroom"
+    open_draft(config, stamp="2026-12-05T130000Z")
+
+    def _deny(snapshot: Path) -> None:
+        raise PermissionError(f"chmod: {snapshot}")
+
+    monkeypatch.setattr("tckestrel.desired._freeze_snapshot", _deny)
+    with pytest.raises(DesiredError, match="read-only"):
+        commit_draft(config)
+    assert (root / "draft").readlink() == Path("2026-12-05T130000Z")
+    assert (root / "latest").readlink() == Path("2026-12-05T120000Z")
+    monkeypatch.undo()
+    assert commit_draft(config) == root / "2026-12-05T130000Z"
+
+
+def test_commit_makes_the_snapshot_read_only(tmp_path: Path) -> None:
+    from tckestrel.desired import commit_draft, open_draft, seed_latest
+
+    yaml_path = _seed_home(tmp_path)
+    config = load_config(yaml_path)
+    seeded = seed_latest(config, stamp="2026-12-05T120000Z")
+    assert seeded is not None
+    with pytest.raises(OSError):
+        (seeded / "matrix.csv").write_text("source,T1_US_FNAL\nT2_CH_CERN,1\n", encoding="utf-8")
+    draft = open_draft(config, stamp="2026-12-05T130000Z")
+    (draft / "matrix.csv").write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
+    assert commit_draft(config) == draft
+    with pytest.raises(OSError):
+        (draft / "controller.yaml").write_text("campaign_id: nope\n", encoding="utf-8")
+    with pytest.raises(OSError):
+        (seeded / "controller.yaml").write_text("campaign_id: nope\n", encoding="utf-8")
+    again = open_draft(config, stamp="2026-12-05T140000Z")
+    (again / "matrix.csv").write_text("source,T1_US_FNAL\nT2_CH_CERN,0.3\n", encoding="utf-8")
 
 
 def test_desired_commit_keeps_latest_when_the_draft_is_rejected(tmp_path: Path) -> None:

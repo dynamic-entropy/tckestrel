@@ -31,7 +31,7 @@ $TCKESTREL_HOME/
 
 `tckestrel desired new` copies the snapshot `latest` points at into a new `YYYY-MM-DDTHHMMSSZ` directory and points `draft` at it. `latest` stays. A second `new` while `draft` exists exits 2. `new` with no `latest` exits 2.
 
-`tckestrel desired commit` checks the draft: `state`, `reason`, the sibling `matrix.csv`, and `campaign_id`, `submit.condor_pool`, and `submit.condor_schedd` against `latest`. It then points `latest` at the draft and removes `draft`. A failed check leaves both links and exits 2. `commit` with no `draft` exits 2.
+`tckestrel desired commit` checks the draft: `state`, `reason`, the sibling `matrix.csv`, and `campaign_id`, `submit.condor_pool`, and `submit.condor_schedd` against `latest`. It then clears the write bits on every snapshot directory, points `latest` at the draft, and removes `draft`. A failed check or a failed freeze leaves both links and exits 2. `commit` with no `draft` exits 2. The scan finishes before another draft can be created. `desired new` waits for that, then reads one snapshot and writes a new directory. A draft link that is already present still exits 2 (`draft already exists`). An editor save in a committed directory fails. The first `tckestrel run` clears those bits on the snapshot it creates.
 
 `running` prepares and refills. `paused` leaves the queue. `stopped` removes the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
