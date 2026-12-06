@@ -1069,7 +1069,46 @@ def test_recording_query_and_remove() -> None:
     assert condor.query("camp") == []
 
 
-def test_live_remove_of_an_empty_queue_returns_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_submit_logs_pool_and_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    import shlex
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    job = tmp_path / "job"
+    job.mkdir()
+    sub = job / "job.sub"
+    sub.write_text("universe = vanilla\n", encoding="utf-8")
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        return CompletedProcess(cmd, 0, "1 job(s) submitted to cluster 10.\n", "")
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    spec = JobSpec(
+        executable=tmp_path / "xrdhover",
+        job_dir=job,
+        dest="T1_US_FNAL",
+        campaign_id="cern-fnal",
+        source="T2_CH_CERN",
+        run_id="cern-fnal/T2_CH_CERN__T1_US_FNAL",
+        job_id="cern-fnal/T2_CH_CERN__T1_US_FNAL__0",
+    )
+    with caplog.at_level(logging.INFO, logger="tckestrel.backends.condor"):
+        assert condor.submit(spec).id == "10.0"
+    assert (
+        "condor_submit -pool vocms4100.cern.ch -name crab3@vocms059.cern.ch "
+        + shlex.quote(str(sub))
+    ) in caplog.text
+
+
+def test_live_remove_of_an_empty_queue_returns_zero(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
     from subprocess import CompletedProcess
 
     from tckestrel.backends.condor import LiveCondor
@@ -1089,9 +1128,15 @@ def test_live_remove_of_an_empty_queue_returns_zero(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
     condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
-    assert condor.remove("cern-fnal") == 0
+    with caplog.at_level(logging.INFO, logger="tckestrel.backends.condor"):
+        assert condor.remove("cern-fnal") == 0
     assert [cmd[0] for cmd in calls] == ["condor_rm", "condor_q"]
     assert 'TckestrelCampaign == "cern-fnal"' in calls[1]
+    assert (
+        "condor_rm -pool vocms4100.cern.ch -name crab3@vocms059.cern.ch "
+        "-constraint"
+    ) in caplog.text
+    assert 'TckestrelCampaign == "cern-fnal"' in caplog.text
 
 
 def test_live_remove_still_raises_when_the_diagnostic_leaves_a_job(

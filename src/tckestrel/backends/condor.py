@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,10 @@ def campaign_constraint(
     if dest:
         parts.append(f"TckestrelDest == {ad_string(dest)}")
     return " && ".join(parts)
+
+
+def _log_command(argv: list[str]) -> None:
+    log.info("%s", shlex.join(argv))
 
 
 def _import_htcondor():
@@ -250,17 +255,15 @@ class LiveCondor:
         sub = spec.job_dir / "job.sub"
         if not sub.is_file():
             sub.write_text(submit_text(spec), encoding="utf-8")
-        where = self.schedd or "the local schedd"
-        log.info("submitting %s to %s", sub, where)
-        proc = _run_condor(
-            condor_argv(
-                "condor_submit",
-                str(sub),
-                pool=self.pool,
-                schedd=self.schedd,
-                spool=self.spool,
-            )
+        argv = condor_argv(
+            "condor_submit",
+            str(sub),
+            pool=self.pool,
+            schedd=self.schedd,
+            spool=self.spool,
         )
+        _log_command(argv)
+        proc = _run_condor(argv)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise CondorError(f"condor_submit failed ({proc.returncode}): {err}")
@@ -340,15 +343,15 @@ class LiveCondor:
     ) -> int:
         constraint = campaign_constraint(campaign_id, source, dest)
         if self.pool or self.schedd:
-            proc = _run_condor(
-                condor_argv(
-                    "condor_rm",
-                    "-constraint",
-                    constraint,
-                    pool=self.pool,
-                    schedd=self.schedd,
-                )
+            argv = condor_argv(
+                "condor_rm",
+                "-constraint",
+                constraint,
+                pool=self.pool,
+                schedd=self.schedd,
             )
+            _log_command(argv)
+            proc = _run_condor(argv)
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()
                 stdout = proc.stdout or ""
@@ -358,6 +361,7 @@ class LiveCondor:
                     return 0
                 raise CondorError(f"condor_rm failed ({proc.returncode}): {err}")
             return sum(1 for line in proc.stdout.splitlines() if "marked for removal" in line)
+        log.info("removing constraint %s on the local schedd", constraint)
         htcondor = _import_htcondor()
         try:
             result = htcondor.Schedd().act(htcondor.JobAction.Remove, constraint)
@@ -405,14 +409,14 @@ class LiveCondor:
         """``condor_rm`` specific ``cluster.proc`` ids. ``remove`` stays campaign-wide."""
         if not ids:
             return 0
-        proc = _run_condor(
-            condor_argv(
-                "condor_rm",
-                *ids,
-                pool=self.pool,
-                schedd=self.schedd,
-            )
+        argv = condor_argv(
+            "condor_rm",
+            *ids,
+            pool=self.pool,
+            schedd=self.schedd,
         )
+        _log_command(argv)
+        proc = _run_condor(argv)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise CondorError(f"condor_rm failed ({proc.returncode}): {err}")
