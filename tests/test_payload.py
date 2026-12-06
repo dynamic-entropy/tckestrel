@@ -64,20 +64,20 @@ def test_payload_arch_follows_submit_arch(tmp_path: Path, fixtures_dir: Path) ->
 
 
 def test_release_url() -> None:
-    assert release_url("0.2.0", "linux-amd64").endswith(
-        "/v0.2.0/xrdhover-0.2.0-linux-amd64.tar.gz"
+    assert release_url("0.6.1", "linux-amd64").endswith(
+        "/v0.6.1/xrdhover-0.6.1-linux-amd64.tar.gz"
     )
 
 
 def test_resolve_release_version_passthrough() -> None:
-    assert resolve_release_version("0.2.0") == "0.2.0"
-    assert resolve_release_version("v0.3.0") == "0.3.0"
+    assert resolve_release_version("0.6.1") == "0.6.1"
+    assert resolve_release_version("v0.6.1") == "0.6.1"
 
 
 def test_resolve_latest_uses_github_tag(monkeypatch: object) -> None:
     class _Resp:
         def read(self) -> bytes:
-            return b'{"tag_name": "v0.3.1"}'
+            return b'{"tag_name": "v0.6.1"}'
 
         def __enter__(self) -> "_Resp":
             return self
@@ -88,7 +88,29 @@ def test_resolve_latest_uses_github_tag(monkeypatch: object) -> None:
     monkeypatch.setattr(
         "tckestrel.payload.urllib.request.urlopen", lambda request: _Resp()
     )
-    assert resolve_release_version("latest") == "0.3.1"
+    assert resolve_release_version("latest") == "0.6.1"
+
+
+def test_unset_cache_dir_uses_the_campaign_home(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    afs = tmp_path / "afs-home"
+    afs.mkdir()
+    monkeypatch.setenv("HOME", str(afs))
+    monkeypatch.setattr(Path, "home", lambda: afs)
+    config = load_config(
+        _write_config(tmp_path, fixtures_dir, {"xrdhover_version": "0.6.1"})
+    )
+    dest = cached_binary(config, DEFAULT_ARCH, "0.6.1")
+    assert dest == (
+        tmp_path.resolve()
+        / "vendor"
+        / "xrdhover"
+        / "0.6.1"
+        / DEFAULT_ARCH
+        / "xrdhover"
+    )
+    assert afs not in dest.parents
 
 
 def test_ensure_uses_existing_cache(
@@ -100,10 +122,10 @@ def test_ensure_uses_existing_cache(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
-    dest = cached_binary(config, DEFAULT_ARCH, "0.2.0")
+    dest = cached_binary(config, DEFAULT_ARCH, "0.6.1")
     dest.parent.mkdir(parents=True)
     dest.write_bytes(b"#!/bin/sh\n")
     dest.chmod(0o755)
@@ -120,12 +142,12 @@ def test_ensure_uses_existing_cache(
 def test_ensure_downloads_missing_binary(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-amd64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-amd64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 
@@ -143,12 +165,12 @@ def test_ensure_downloads_missing_binary(
 def test_ensure_second_arch(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-aarch64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-aarch64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 
@@ -158,19 +180,19 @@ def test_ensure_second_arch(
 
     result = ensure_payload(config, "linux-aarch64", download=copy_tarball)
     assert result.arch == "linux-aarch64"
-    assert result.path == cached_binary(config, "linux-aarch64", "0.2.0")
+    assert result.path == cached_binary(config, "linux-aarch64", "0.6.1")
     assert result.path.is_file()
 
 
 def test_ensure_canonicalizes_condor_arch(
     tmp_path: Path, fixtures_dir: Path
 ) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-amd64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-amd64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 
@@ -180,30 +202,7 @@ def test_ensure_canonicalizes_condor_arch(
 
     result = ensure_payload(config, "X86_64", download=copy_tarball)
     assert result.arch == DEFAULT_ARCH
-    assert result.path == cached_binary(config, DEFAULT_ARCH, "0.2.0")
-
-
-def test_pinned_file_skips_download(
-    tmp_path: Path, fixtures_dir: Path
-) -> None:
-    pin = tmp_path / "pinned"
-    pin.write_bytes(b"#!/bin/sh\n")
-    pin.chmod(0o755)
-    config = load_config(_write_config(tmp_path, fixtures_dir, {"binary": str(pin)}))
-
-    def fail(url: str, path: Path) -> None:
-        raise AssertionError(f"should not download {url}")
-
-    result = ensure_payload(config, download=fail)
-    assert result.path == pin
-    assert result.fetched is False
-
-
-def test_missing_pin_fails(tmp_path: Path, fixtures_dir: Path) -> None:
-    pin = tmp_path / "missing-bin"
-    config = load_config(_write_config(tmp_path, fixtures_dir, {"binary": str(pin)}))
-    with pytest.raises(PayloadError, match="pinned"):
-        ensure_payload(config, download=lambda url, dest: None)
+    assert result.path == cached_binary(config, DEFAULT_ARCH, "0.6.1")
 
 
 def test_cache_root_file_conflicts(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -211,42 +210,38 @@ def test_cache_root_file_conflicts(tmp_path: Path, fixtures_dir: Path) -> None:
     root.parent.mkdir(parents=True)
     root.write_text("legacy", encoding="utf-8")
     config = load_config(
-        _write_config(
-            tmp_path,
-            fixtures_dir,
-            {"cache_dir": str(root), "xrdhover_version": "0.2.0"},
-        )
+        _write_config(tmp_path, fixtures_dir, {"xrdhover_version": "0.6.1"})
     )
     with pytest.raises(PayloadError, match="cache root is a file"):
         ensure_payload(config, download=lambda url, dest: None)
 
 
 def test_ensure_latest_uses_resolved_tag(tmp_path: Path, fixtures_dir: Path) -> None:
-    tarball = _make_tarball(tmp_path, "0.3.1", "linux-amd64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-amd64")
     config = load_config(
-        _write_config(tmp_path, fixtures_dir, {"cache_dir": str(tmp_path / "vendor")})
+        _write_config(tmp_path, fixtures_dir)
     )
     assert config.payload.xrdhover_version == "latest"
 
     def copy_tarball(url: str, dest: Path) -> None:
-        assert "/v0.3.1/xrdhover-0.3.1-linux-amd64.tar.gz" in url
+        assert "/v0.6.1/xrdhover-0.6.1-linux-amd64.tar.gz" in url
         dest.write_bytes(tarball.read_bytes())
 
     result = ensure_payload(
-        config, download=copy_tarball, resolve=lambda requested: "0.3.1"
+        config, download=copy_tarball, resolve=lambda requested: "0.6.1"
     )
     assert result.fetched is True
-    assert result.version == "0.3.1"
-    assert result.path == cached_binary(config, DEFAULT_ARCH, "0.3.1")
+    assert result.version == "0.6.1"
+    assert result.path == cached_binary(config, DEFAULT_ARCH, "0.6.1")
 
 
 def test_el9_build_os_is_accepted(tmp_path: Path, fixtures_dir: Path) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-amd64", build_os="el9-amd64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-amd64", build_os="el9-amd64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 
@@ -259,12 +254,12 @@ def test_el9_build_os_is_accepted(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 def test_el10_build_os_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-amd64", build_os="el10-amd64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-amd64", build_os="el10-amd64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 
@@ -276,12 +271,12 @@ def test_el10_build_os_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
 
 
 def test_aarch64_el9_build_os_is_accepted(tmp_path: Path, fixtures_dir: Path) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-aarch64", build_os="el9-aarch64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-aarch64", build_os="el9-aarch64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 
@@ -294,12 +289,12 @@ def test_aarch64_el9_build_os_is_accepted(tmp_path: Path, fixtures_dir: Path) ->
 
 
 def test_aarch64_el10_build_os_is_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
-    tarball = _make_tarball(tmp_path, "0.2.0", "linux-aarch64", build_os="el10-aarch64")
+    tarball = _make_tarball(tmp_path, "0.6.1", "linux-aarch64", build_os="el10-aarch64")
     config = load_config(
         _write_config(
             tmp_path,
             fixtures_dir,
-            {"cache_dir": str(tmp_path / "vendor"), "xrdhover_version": "0.2.0"},
+            {"xrdhover_version": "0.6.1"},
         )
     )
 

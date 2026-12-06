@@ -112,7 +112,7 @@ def test_submit_cli_dry_run_writes_sub(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
             lambda config, arch=None: Payload(
-            path=binary, version="0.2.0", arch=arch, fetched=False
+            path=binary, version="0.6.1", arch=arch, fetched=False
         ),
     )
     campaign = _copy_campaign(tmp_path, fixtures_dir)
@@ -153,7 +153,7 @@ def test_submit_cli_accounting_group_override(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
             lambda config, arch=None: Payload(
-            path=binary, version="0.2.0", arch=arch, fetched=False
+            path=binary, version="0.6.1", arch=arch, fetched=False
         ),
     )
     campaign = _copy_campaign(tmp_path, fixtures_dir)
@@ -199,7 +199,7 @@ def test_submit_cli_queues_with_mock(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
             lambda config, arch=None: Payload(
-            path=binary, version="0.2.0", arch=arch, fetched=False
+            path=binary, version="0.6.1", arch=arch, fetched=False
         ),
     )
     campaign = _copy_campaign(tmp_path, fixtures_dir)
@@ -260,7 +260,7 @@ def test_submit_cli_queues_plan(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
             lambda config, arch=None: Payload(
-            path=binary, version="0.2.0", arch=arch, fetched=False
+            path=binary, version="0.6.1", arch=arch, fetched=False
         ),
     )
     campaign = _copy_campaign(tmp_path, fixtures_dir)

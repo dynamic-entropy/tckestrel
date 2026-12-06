@@ -27,8 +27,8 @@ plan:
 
 payload:
   xrdhover_version: "0.6.1"
-  # cache_dir: ~/vendor/xrdhover
-  # binary: /path/to/xrdhover
+  # Fetched to $TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover
+  # before submit. The schedd reads that path.
   # cmssw: CMSSW_20_1_0_pre2
   # Release whose scram runtime supplies libXrdCl.so.6. 15.x through 20.0
   # still ship XRootD 5.

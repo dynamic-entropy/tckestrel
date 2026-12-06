@@ -220,7 +220,7 @@ def test_run_once_submits_and_does_not_sleep(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
         lambda config, arch=None: Payload(
-            path=_binary(tmp_path), version="0.2.0", arch=arch, fetched=False
+            path=_binary(tmp_path), version="0.6.1", arch=arch, fetched=False
         ),
     )
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
@@ -244,7 +244,7 @@ def test_dry_run_does_not_open_the_schedd(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
         lambda config, arch=None: Payload(
-            path=_binary(tmp_path), version="0.2.0", arch=arch, fetched=False
+            path=_binary(tmp_path), version="0.6.1", arch=arch, fetched=False
         ),
     )
 
@@ -434,7 +434,7 @@ def test_run_once_starts_from_the_seed(
     monkeypatch.setattr(
         "tckestrel.submit.ensure_payload",
         lambda config, arch=None: Payload(
-            path=_binary(tmp_path), version="0.2.0", arch=arch, fetched=False
+            path=_binary(tmp_path), version="0.6.1", arch=arch, fetched=False
         ),
     )
     monkeypatch.setattr("tckestrel.resolve.default_backend", _pfn_backend)

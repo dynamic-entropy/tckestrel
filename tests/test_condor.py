@@ -2,6 +2,7 @@ from dataclasses import replace
 import json
 import os
 import shutil
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ def _payload(tmp_path: Path) -> Payload:
     binary = tmp_path / "xrdhover"
     binary.write_text("#!/bin/sh\n", encoding="utf-8")
     binary.chmod(0o755)
-    return Payload(path=binary, version="0.2.0", arch="linux-amd64", fetched=False)
+    return Payload(path=binary, version="0.6.1", arch="linux-amd64", fetched=False)
 
 
 def _spec(tmp_path: Path) -> JobSpec:
@@ -855,6 +856,148 @@ def test_submit_plan_proxy_failure_does_not_write_jobs(
             payload=_payload(tmp_path),
             submit=True,
         )
+
+
+def test_submit_downloads_the_binary_before_condor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_x509_proxy(tmp_path, monkeypatch)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    write_link_campaign(tmp_path, n_files=1, rate_gbps=0.1)
+    config = load_config(
+        dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=matrix,
+            plan={"read_size_bytes": 1},
+            payload={"xrdhover_version": "0.6.1"},
+        )
+    )
+    order: list[str] = []
+
+    def download(url: str, dest: Path) -> None:
+        order.append("download")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload_dir = dest.parent / "pkg" / "bin"
+        payload_dir.mkdir(parents=True)
+        binary = payload_dir / "xrdhover"
+        binary.write_bytes(b"fetched-binary")
+        binary.chmod(0o755)
+        with tarfile.open(dest, "w:gz") as archive:
+            archive.add(binary, arcname="xrdhover-0.6.1-linux-amd64/bin/xrdhover")
+
+    real = submit.ensure_payload
+
+    def wrapped(config_arg: object, arch: str | None = None) -> Payload:
+        found = real(config_arg, arch, download=download, resolve=lambda requested: "0.6.1")
+        order.append("fetched")
+        return found
+
+    monkeypatch.setattr(submit, "ensure_payload", wrapped)
+    recorder = RecordingCondor()
+
+    def record(spec: JobSpec):
+        order.append("submit")
+        assert spec.payload is not None
+        assert spec.payload.read_bytes() == b"fetched-binary"
+        assert tmp_path.resolve() in spec.payload.resolve().parents
+        return RecordingCondor.submit(recorder, spec)
+
+    recorder.submit = record  # type: ignore[method-assign]
+    submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="fetch.0",
+        backend=MappingBackend(
+            {"/store/mc/PREMIX/f0.root": "root://eoscms.cern.ch:1094//eos/cms/store/mc/PREMIX/f0.root"}
+        ),
+        cache=PrefixCache(tmp_path / "cache.json"),
+        condor=recorder,
+        submit=True,
+    )
+    assert order == ["download", "fetched", "submit"]
+
+
+def test_submit_copies_an_outside_binary_under_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_x509_proxy(tmp_path, monkeypatch)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    write_link_campaign(tmp_path, n_files=1, rate_gbps=0.1)
+    config = load_config(
+        dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=matrix,
+            plan={"read_size_bytes": 1},
+        )
+    )
+    outside = tmp_path.parent / f"outside-{tmp_path.name}" / "xrdhover"
+    outside.parent.mkdir()
+    outside.write_bytes(b"outside-binary")
+    outside.chmod(0o755)
+    recorder = RecordingCondor()
+    result = submit_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="stage.0",
+        backend=MappingBackend(
+            {"/store/mc/PREMIX/f0.root": "root://eoscms.cern.ch:1094//eos/cms/store/mc/PREMIX/f0.root"}
+        ),
+        cache=PrefixCache(tmp_path / "cache.json"),
+        condor=recorder,
+        payload=Payload(path=outside, version="0.6.1", arch="linux-amd64", fetched=False),
+        submit=True,
+    )
+    staged = result.spec.payload
+    assert staged is not None
+    assert staged.resolve() != outside.resolve()
+    assert tmp_path.resolve() in staged.resolve().parents
+    assert staged.read_bytes() == b"outside-binary"
+    text = result.submit_file.read_text(encoding="utf-8")
+    assert str(outside) not in text
+    assert str(staged) in text
+    assert len(recorder.submitted) == 1
+
+
+def test_submit_does_not_call_condor_when_the_binary_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can read a mode 000 file")
+    set_x509_proxy(tmp_path, monkeypatch)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    write_link_campaign(tmp_path, n_files=1, rate_gbps=0.1)
+    config = load_config(
+        dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=matrix,
+            plan={"read_size_bytes": 1},
+        )
+    )
+    binary = tmp_path / "vendor" / "xrdhover" / "0.6.1" / "linux-amd64" / "xrdhover"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"hidden")
+    binary.chmod(0)
+    recorder = RecordingCondor()
+    with pytest.raises(submit.PayloadError, match="campaign home"):
+        submit_cell(
+            config,
+            "T2_CH_CERN",
+            "T1_US_FNAL",
+            job_id="hidden.0",
+            backend=MappingBackend(
+                {"/store/mc/PREMIX/f0.root": "root://eoscms.cern.ch:1094//eos/cms/store/mc/PREMIX/f0.root"}
+            ),
+            cache=PrefixCache(tmp_path / "cache.json"),
+            condor=recorder,
+            payload=Payload(path=binary, version="0.6.1", arch="linux-amd64", fetched=False),
+            submit=True,
+        )
+    assert recorder.submitted == []
 
 
 def test_submit_plan_fetches_payload_once(

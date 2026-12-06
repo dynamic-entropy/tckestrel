@@ -52,8 +52,9 @@ class Payload:
     fetched: bool
 
 
-def default_payload_dir() -> Path:
-    return Path.home() / DEFAULT_DIR
+def default_payload_dir(home: Path) -> Path:
+    """Release cache under the campaign home, which the schedd can read."""
+    return home / DEFAULT_DIR
 
 
 def artifact_arch(raw: str) -> str:
@@ -104,18 +105,59 @@ def resolve_release_version(requested: str) -> str:
 
 
 def payload_root(config: Config) -> Path:
-    if config.payload.cache_dir is not None:
-        return config.payload.cache_dir
-    return default_payload_dir()
+    return default_payload_dir(config.home)
 
 
 def cached_binary(config: Config, arch: str, version: str) -> Path:
     return payload_root(config) / version / arch / "xrdhover"
 
 
+def _inside_home(path: Path, home: Path) -> bool:
+    try:
+        path.resolve().relative_to(home.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def payload_for_schedd(config: Config, payload: Payload) -> Payload:
+    """Return a binary under the campaign home that this process can read.
+
+    ``condor_submit`` hands that path to the schedd. A file outside the home
+    is copied in first. The read runs before submit.
+    """
+    home = config.home.resolve()
+    path = payload.path
+    if not _inside_home(path, home):
+        dest = default_payload_dir(home) / payload.version / payload.arch / "xrdhover"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(path, dest)
+        except OSError as exc:
+            raise PayloadError(f"could not copy xrdhover into {home}: {exc}") from exc
+        dest.chmod(0o755)
+        path = dest
+        if not _inside_home(path, home):
+            raise PayloadError(
+                f"xrdhover at {path} resolves outside the campaign home {home}"
+            )
+    path = path.resolve()
+    try:
+        with path.open("rb") as handle:
+            handle.read(1)
+    except OSError as exc:
+        raise PayloadError(
+            f"xrdhover must be readable under the campaign home before submit: {path}: {exc}"
+        ) from exc
+    return Payload(
+        path=path,
+        version=payload.version,
+        arch=payload.arch,
+        fetched=payload.fetched,
+    )
+
+
 def payload_path(config: Config, arch: str, version: str) -> Path:
-    if config.payload.binary is not None and arch == DEFAULT_ARCH:
-        return config.payload.binary
     return cached_binary(config, arch, version)
 
 
@@ -187,27 +229,18 @@ def ensure_payload(
     resolve: VersionResolver = resolve_release_version,
 ) -> Payload:
     chosen = artifact_arch(arch) if arch else payload_arch(config)
-    pinned = config.payload.binary is not None and chosen == DEFAULT_ARCH
-    version = (
-        config.payload.xrdhover_version
-        if pinned
-        else resolve(config.payload.xrdhover_version)
-    )
+    version = resolve(config.payload.xrdhover_version)
     dest = payload_path(config, chosen, version)
     root = payload_root(config)
-    if dest != config.payload.binary and root.exists() and root.is_file():
+    if root.exists() and root.is_file():
         raise PayloadError(
-            f"payload cache root is a file: {root}. "
-            f"Pin it with payload.binary or replace it with a directory"
+            f"payload cache root is a file: {root}. Replace it with a directory"
         )
     if dest.is_file() and os.access(dest, os.X_OK):
         return Payload(path=dest, version=version, arch=chosen, fetched=False)
     if dest.is_file():
         dest.chmod(0o755)
         return Payload(path=dest, version=version, arch=chosen, fetched=False)
-
-    if pinned:
-        raise PayloadError(f"pinned xrdhover is missing: {dest}")
 
     url = release_url(version, chosen)
     try:

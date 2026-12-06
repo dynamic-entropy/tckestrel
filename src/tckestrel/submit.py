@@ -16,7 +16,7 @@ from tckestrel.scheduler import (
 )
 from tckestrel.config import Config, job_duration_s
 from tckestrel.home import run_dir
-from tckestrel.payload import Payload, PayloadError, ensure_payload
+from tckestrel.payload import Payload, PayloadError, ensure_payload, payload_for_schedd
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.render import (
     RenderError,
@@ -143,7 +143,7 @@ def submit_cell(
     _xrdhover_proxy()
     planned = cell if cell is not None else find_planned_cell(config, source, dest)
     try:
-        binary = payload or ensure_payload(config)
+        binary = payload_for_schedd(config, payload or ensure_payload(config))
         rendered = render_cell(
             config,
             source,
@@ -218,7 +218,7 @@ def submit_plan(
     if missing:
         raise SubmitError(f"no links.csv row or job list for {', '.join(missing)}")
 
-    binary = payload or ensure_payload(config)
+    binary = payload_for_schedd(config, payload or ensure_payload(config))
     jobs: list[SubmittedJob] = []
     for row in rows:
         resolved = resolve_cell(

@@ -92,8 +92,6 @@ class PlanConfig:
 @dataclass(frozen=True)
 class PayloadConfig:
     xrdhover_version: str = DEFAULT_XRDHOVER_VERSION
-    cache_dir: Path | None = None
-    binary: Path | None = None
     cmssw: str = DEFAULT_CMSSW
     required_os: str = "rhel9"
     xrd_loglevel: str | None = None
@@ -358,7 +356,7 @@ TOP_LEVEL_KEYS = frozenset(
 )
 PLAN_KEYS = frozenset({"target_rate_gbps", "read_size_bytes", "max_session_bytes"})
 PAYLOAD_KEYS = frozenset(
-    {"xrdhover_version", "cache_dir", "binary", "cmssw", "required_os", "xrd_loglevel"}
+    {"xrdhover_version", "cmssw", "required_os", "xrd_loglevel"}
 )
 SUBMIT_KEYS = frozenset(
     {
@@ -603,8 +601,6 @@ def load_config(
             xrdhover_version=_xrdhover_version(
                 _opt(payload, "xrdhover_version", DEFAULT_XRDHOVER_VERSION)
             ),
-            cache_dir=_optional_path(payload, "cache_dir", config_dir),
-            binary=_optional_path(payload, "binary", config_dir),
             cmssw=_require_cmssw(_opt(payload, "cmssw", DEFAULT_CMSSW)),
             required_os=_require_os(_opt(payload, "required_os", "rhel9")),
             xrd_loglevel=_optional_xrd_loglevel(_opt(payload, "xrd_loglevel")),

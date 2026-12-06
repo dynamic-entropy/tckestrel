@@ -34,29 +34,25 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.submit.backend == "condor"
 
 
-def test_xrdhover_expands_home(tmp_path: Path, fixtures_dir: Path, monkeypatch: object) -> None:
-    home = tmp_path / "home"
-    binary = home / "vendor" / "xrdhover"
-    binary.parent.mkdir(parents=True)
-    binary.write_text("", encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
-    yaml_path = dump_controller(
-        tmp_path / "controller.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        payload={"binary": "$HOME/vendor/xrdhover"},
-    )
-    config = load_config(yaml_path)
-    assert config.payload.binary == binary
+def test_payload_location_keys_are_rejected(tmp_path: Path, fixtures_dir: Path) -> None:
+    for key in ("binary", "cache_dir"):
+        path = dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=fixtures_dir / "matrix.csv",
+            payload={key: "/tmp/xrdhover"},
+        )
+        with pytest.raises(ConfigError, match=key):
+            load_config(path)
 
 
 def test_xrdhover_version_strips_v(tmp_path: Path, fixtures_dir: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        payload={"xrdhover_version": "v0.2.0", "cache_dir": "$HOME/vendor/xrdhover"},
+        payload={"xrdhover_version": "v0.6.1"},
     )
     config = load_config(yaml_path)
-    assert config.payload.xrdhover_version == "0.2.0"
+    assert config.payload.xrdhover_version == "0.6.1"
 
 
 def test_load_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -67,25 +63,6 @@ def test_load_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
     )
     config = load_config(yaml_path)
     assert config.payload.xrd_loglevel == "Debug"
-
-
-def test_relative_binary_does_not_use_the_working_directory(
-    tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    checkout = tmp_path / "checkout"
-    (checkout / "bin").mkdir(parents=True)
-    (checkout / "bin" / "xrdhover").write_text("decoy", encoding="utf-8")
-    monkeypatch.chdir(checkout)
-    home = tmp_path / "campaign"
-    home.mkdir()
-    path = dump_controller(
-        home / "controller.yaml",
-        matrix=fixtures_dir / "matrix.csv",
-        payload={"binary": "bin/xrdhover"},
-    )
-    config = load_config(path)
-    assert config.payload.binary == (home / "bin" / "xrdhover").resolve()
-    assert config.payload.binary.is_file() is False
 
 
 def test_rejects_unknown_xrd_loglevel(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -124,8 +101,6 @@ def test_unknown_nested_key_is_rejected(tmp_path: Path, fixtures_dir: Path) -> N
 
 def test_omitted_payload_uses_defaults(fixtures_dir: Path) -> None:
     config = load_config(fixtures_dir / "controller_matrix_only.yaml")
-    assert config.payload.binary is None
-    assert config.payload.cache_dir is None
     assert config.payload.xrdhover_version == "latest"
 
 

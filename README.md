@@ -34,7 +34,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.3.0"
+  xrdhover_version: "0.6.1"
   required_os: rhel9
 
 submit:
@@ -172,13 +172,11 @@ Stderr lines in the log use the logging format above. The unit does not set a le
 
 ## payload
 
-`tckestrel run` fetches the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/releases) when it submits and that file is missing. That artifact name means **el9 amd64** (glibc 2.34, OpenSSL 3). An el10-built tarball will fail on `rhel9` glideins (`GLIBC_` / `GLIBCXX_`). Condor transfers the file as input; `run_xrdhover.sh` is the executable. The WN glidein does not provide `libXrdCl.so.6`. The wrapper takes `LD_LIBRARY_PATH` from scram runtime of `cmssw` (default `CMSSW_20_1_0_pre2`, XRootD 6.0.2 on el9). 15.x–20.0 CMSSW still ship XRootD 5 and will not load the binary.
+`tckestrel run` fetches the [linux-amd64 release](https://github.com/dynamic-entropy/xrdhover/releases) to `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover` before `condor_submit` when that file is missing, and reads it before submit. The schedd transfers that path. That artifact name means **el9 amd64** (glibc 2.34, OpenSSL 3). An el10-built tarball will fail on `rhel9` glideins (`GLIBC_` / `GLIBCXX_`). Condor transfers the file as input; `run_xrdhover.sh` is the executable. The WN glidein does not provide `libXrdCl.so.6`. The wrapper takes `LD_LIBRARY_PATH` from scram runtime of `cmssw` (default `CMSSW_20_1_0_pre2`, XRootD 6.0.2 on el9). 15.x–20.0 CMSSW still ship XRootD 5 and will not load the binary.
 
 | YAML key | Default |
 |---|---|
 | `payload.xrdhover_version` | `latest` |
-| `payload.cache_dir` | `$HOME/vendor/xrdhover` |
-| `payload.binary` | (unset; pin a file) |
 | `payload.cmssw` | `CMSSW_20_1_0_pre2` (XRootD 6.0.2; must stay 6.x) |
 | `payload.required_os` | `rhel9` (must match `cmssw` arch) |
 | `payload.xrd_loglevel` | unset; `Debug` sets JDL `XRD_LOGLEVEL` (XrdCl) |

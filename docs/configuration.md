@@ -22,6 +22,7 @@ $TCKESTREL_HOME/
     tckestrel.lock
     condor.log
     jobs/<source>__<dest>/<index>/
+  vendor/xrdhover/<version>/<arch>/xrdhover
 ```
 
 `-c` is optional. Omitted, the seed is `$TCKESTREL_HOME/controller.yaml`. Given, `-c` is only that seed file. A relative `-c` is joined to the home. An absolute `-c` is that path. The seed matrix is always `$TCKESTREL_HOME/matrix.csv`, and the controller's `matrix` key is `matrix.csv`. Relative paths resolve against the home. A snapshot's `matrix` key resolves against that snapshot directory and must name its sibling `matrix.csv`. `$HOME` and `~` are expanded.
@@ -34,7 +35,7 @@ $TCKESTREL_HOME/
 
 `running` prepares and refills. `paused` leaves the queue. `stopped` removes the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
-Prometheus textfiles stay at `submit.prom_path`. The payload cache stays at its path. The env file is `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home when that variable is unset. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
+Prometheus textfiles stay at `submit.prom_path`. Before `condor_submit`, the process fetches the xrdhover binary when `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover` is missing, and reads that file. `transfer_input_files` names it. The env file is `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home when that variable is unset. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
 
 Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and [examples/matrix.csv](../examples/matrix.csv) into the home under those names. Do not copy the home to cmscon or vocms059.
 
@@ -52,7 +53,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.3.0"
+  xrdhover_version: "0.6.1"
   required_os: rhel9
 
 submit:
@@ -160,9 +161,7 @@ Changing `target_rate_gbps` changes `X` and `wall_s`. The running process prepar
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or `0.3.0`; a leading `v` is stripped). |
-| `cache_dir` | no | `$HOME/vendor/xrdhover` | Cache root: `<cache_dir>/<version>/<arch>/xrdhover`. |
-| `binary` | no | unset | Pin a file; skips fetch for `linux-amd64`. Other arches still use `cache_dir`. Pin an el9 binary. |
+| `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or `0.6.1`; a leading `v` is stripped). The file is `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover`. |
 | `cmssw` | no | `CMSSW_20_1_0_pre2` | CVMFS release whose scram `LD_LIBRARY_PATH` supplies `libXrdCl.so.6`. 15.x–20.0 still ship XRootD 5. |
 | `required_os` | no | `rhel9` | Condor `+REQUIRED_OS`. Must match `cmssw` (`el9_*` → `rhel9`) and the payload ABI. |
 | `xrd_loglevel` | no | unset (XrdCl default) | JDL `environment` `XRD_LOGLEVEL` (`Dump` / `Debug` / `Info` / `Warning` / `Error`). `Debug` for FNAL Auth failed. Wrapper also prints `voms-proxy-info --all` on the WN. |

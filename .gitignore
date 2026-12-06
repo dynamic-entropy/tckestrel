@@ -230,6 +230,7 @@ __marimo__/
 
 # Job files written when a test loads tests/fixtures/controller.yaml
 /tests/fixtures/run/
+/tests/fixtures/vendor/
 
 # Payload binary
 /vendor/
