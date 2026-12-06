@@ -105,6 +105,41 @@ def test_tick_metrics_use_the_live_queue_only(tmp_path: Path) -> None:
     assert decision.is_file()
 
 
+def test_removed_is_not_a_job(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    config = _config(
+        tmp_path,
+        0.4,
+        plan={"target_rate_gbps": 0.1},
+        submit={"prom_path": str(prom)},
+    )
+    running = _job(0, status="Running")
+    gone = _job(1, status="Removed")
+    condor = RecordingCondor()
+    condor.jobs = [running, gone]
+    state = LoopState(started_at=NOW)
+    tick = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda *_args: None,
+    )
+    assert [job.status for job in tick.live_jobs] == ["Running"]
+    assert gone.id not in tick.actions[0].remove
+    assert 1 in tick.actions[0].job_indexes
+    inventory, _decision = write_tick_metrics(
+        config, tick.live_jobs, tick.actions, state, NOW
+    )
+    text = inventory.read_text(encoding="utf-8")
+    assert 'status="Removed"' not in text
+    assert 'status="Completed"' not in text
+    assert 'status="Running"} 1' in text
+    assert 'status="Idle"} 0' in text
+    assert 'status="Held"} 0' in text
+
+
 def test_saved_stop_clears_when_the_queue_is_empty(tmp_path: Path) -> None:
     config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
     state = LoopState(started_at=NOW)

@@ -22,6 +22,7 @@ from tckestrel.controller import (
     absent_links,
     commit_state,
     format_tick,
+    jobs_in_queue,
     plan_tick,
     stopped_actions,
 )
@@ -109,11 +110,15 @@ def _remove_absent(
 
 
 def _reconcile(condor: object, campaign_id: str) -> list[JobRecord]:
-    """Return the live queue. A job that has left ``condor_q`` is not a slot."""
+    """Return jobs that still hold a slot, plus a Completed job not yet in history.
+
+    ``condor_q`` can still list a job as Removed while the schedd finishes
+    ``condor_rm``. That job is already gone.
+    """
     query = getattr(condor, "query", None)
     if query is None:
         raise LoopError("job backend has no query")
-    return list(query(campaign_id))
+    return jobs_in_queue(list(query(campaign_id)))
 
 
 def _apply(
@@ -160,7 +165,13 @@ def _one_pass(
         except (SchedulerError, LoopError, OSError) as exc:
             removed = _stop_campaign(backend, active.campaign_id)
             log.warning("queue query failed (%s); removed %s jobs", exc, removed)
+            actions = stopped_actions(
+                [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells],
+                [],
+                stop_reason=desired.reason,
+            )
             save_state(path, state)
+            _write_queue_metrics(active, [], actions, state, now)
             return
         actions = stopped_actions(
             [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells],
@@ -169,6 +180,11 @@ def _one_pass(
         )
         if live:
             _stop_campaign(backend, active.campaign_id)
+            try:
+                live = _reconcile(backend, active.campaign_id)
+            except (SchedulerError, LoopError, OSError) as exc:
+                log.warning("queue query failed after remove (%s)", exc)
+                live = []
         save_state(path, state)
         _emit(active, live, actions, state, now)
         return
@@ -421,13 +437,18 @@ def _record(
     _emit(config, live, actions, state, now)
 
 
-def _emit(
+def _write_queue_metrics(
     config: Config,
     live: list[JobRecord],
     actions: list[CellAction],
     state: LoopState,
     now: float,
 ) -> None:
+    """Write the queue gauges without a cell line.
+
+    A failed query has no per-cell counts to log. The file still has to drop
+    the statuses those jobs no longer hold.
+    """
     try:
         inventory, decision = write_tick_metrics(config, live, actions, state, now)
     except OSError as exc:
@@ -435,6 +456,16 @@ def _emit(
     else:
         log.info("metrics %s", inventory)
         log.info("metrics %s", decision)
+
+
+def _emit(
+    config: Config,
+    live: list[JobRecord],
+    actions: list[CellAction],
+    state: LoopState,
+    now: float,
+) -> None:
+    _write_queue_metrics(config, live, actions, state, now)
     _log_tick(actions)
 
 

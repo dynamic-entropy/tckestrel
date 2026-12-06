@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from tckestrel.config import Config
-from tckestrel.controller import CellAction, LoopState
+from tckestrel.controller import QUEUE_STATUS, CellAction, LoopState
 from tckestrel.scheduler import JobRecord, worker_node
 
 
@@ -15,6 +15,9 @@ class MetricsError(RuntimeError):
 
 MIB = 1024 * 1024
 KIB = 1024
+_QUEUE_STATUS = tuple(sorted(QUEUE_STATUS))
+
+
 def _escape_label(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
@@ -48,19 +51,30 @@ def _usage_labels(campaign_id: str, job: JobRecord) -> str:
     )
 
 
-def encode_metrics(jobs: list[JobRecord], campaign_id: str) -> str:
+def encode_metrics(
+    jobs: list[JobRecord],
+    campaign_id: str,
+    cells: tuple[tuple[str, str], ...] = (),
+) -> str:
     """Prometheus text for one campaign scrape.
 
     Usage gauges are one series per Running job (``dest`` + ``cluster``).
-    Requested gauges stay one series per campaign.
+    Requested gauges stay one series per campaign. ``cells`` are the pairs
+    this tick is reporting. Each is written at 0 for every queue status the
+    jobs do not currently hold, so a stop does not leave the previous count.
     """
     lines: list[str] = [
-        "# HELP tckestrel_jobs Campaign jobs by asked dest and Condor JobStatus.",
+        "# HELP tckestrel_jobs Jobs still in the queue, by asked dest and Condor status.",
         "# TYPE tckestrel_jobs gauge",
     ]
     counts: Counter[tuple[str, str, str]] = Counter()
     for job in jobs:
+        if job.status not in QUEUE_STATUS:
+            continue
         counts[(job.source or "unknown", job.dest or "unknown", job.status)] += 1
+    for source, dest in cells:
+        for status in _QUEUE_STATUS:
+            counts.setdefault((source, dest, status), 0)
     for source, dest, status in sorted(counts):
         labels = _labels(
             campaign_id=campaign_id, source=source, dest=dest, status=status
@@ -278,7 +292,8 @@ def write_tick_metrics(
     inventory = directory / "tckestrel.prom"
     decision = loop_metrics_path(config)
     recent = sum(1 for stamp in state.submit_times if now - stamp < 60.0)
-    write_metrics_file(inventory, encode_metrics(live_jobs, config.campaign_id))
+    cells = tuple((action.source, action.dest) for action in actions)
+    write_metrics_file(inventory, encode_metrics(live_jobs, config.campaign_id, cells))
     write_metrics_file(
         decision,
         encode_loop_metrics(

@@ -16,7 +16,12 @@ from tckestrel.scheduler import JobRecord
 # Requested Gbps → bytes/s. Chirp gauges are bytes/s.
 _BPS_PER_GBPS = 1e9 / 8.0
 _SETUP_EXIT = frozenset({2, 127})
-_INFLIGHT = frozenset({"Idle", "Running", "Transferring", "Suspended"})
+# A job still in the queue. Held keeps its index and is not in flight.
+# Condor JobStatus 3 (Removed) is the schedd finishing a delete, so it is
+# not a job here. JobStatus 4 (Completed) is not a slot either; the setup
+# check reads it only while condor_q has not moved it to history.
+QUEUE_STATUS = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
+_INFLIGHT = QUEUE_STATUS - {"Held"}
 _SETUP_WALL_S = 90.0
 _SETUP_TOKENS = ("libXrdCl", "GLIBC_", "GLIBCXX_", "libssl")
 
@@ -95,6 +100,20 @@ class CellAction:
 
 def bps_to_gbps(bps: float) -> float:
     return bps / _BPS_PER_GBPS
+
+
+def jobs_in_queue(jobs: list[JobRecord]) -> list[JobRecord]:
+    """Drop jobs that have already left.
+
+    ``Removed`` is not a state this loop holds. ``Completed`` stays, because
+    a job that finished in a few seconds with no bytes is the setup check,
+    and it does not occupy an index.
+    """
+    return [
+        job
+        for job in jobs
+        if job.status in QUEUE_STATUS or job.status == "Completed"
+    ]
 
 
 def cell_key(source: str, dest: str) -> str:
@@ -379,7 +398,7 @@ def _plan_cell(
     )
 
 
-_OCCUPIED = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
+_OCCUPIED = QUEUE_STATUS
 
 
 def absent_links(

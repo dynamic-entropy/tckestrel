@@ -53,7 +53,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "**Jobs by Condor status**\n\nCount of campaign jobs in each Condor `JobStatus`. Idle jobs are in the cell and transfer nothing until they match. A Held job keeps its index.",
+      "description": "**Jobs by status**\n\nEvery `tckestrel_jobs` series, one line per status the loop wrote. Idle jobs are in the cell and transfer nothing until they match. A Held job keeps its index.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -110,7 +110,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "**Jobs by asked site and status**\n\nInstant count of jobs for each asked dest (`DESIRED_Sites`) and Condor status. Idle rows have no worker yet.",
+      "description": "**Jobs by asked site and status**\n\nInstant count of `tckestrel_jobs` for each asked dest (`DESIRED_Sites`) and status. Idle rows have no worker yet.",
       "fieldConfig": {
         "defaults": {
           "custom": {

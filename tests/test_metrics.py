@@ -122,6 +122,24 @@ def test_encode_holds_by_reason() -> None:
     assert 'tckestrel_job_holds{campaign_id="camp",reason="unknown"} 1' in text
 
 
+def test_encode_omits_jobs_that_left_and_zeros_an_empty_cell() -> None:
+    text = encode_metrics(
+        [
+            _job(status="Removed"),
+            _job(id="2.0", status="Completed"),
+        ],
+        "camp",
+        cells=(("T2_CH_CERN", "T1_US_FNAL"),),
+    )
+    assert 'status="Removed"' not in text
+    assert 'status="Completed"' not in text
+    for status in ("Held", "Idle", "Running", "Suspended", "Transferring"):
+        assert (
+            'tckestrel_jobs{campaign_id="camp",source="T2_CH_CERN",dest="T1_US_FNAL",'
+            f'status="{status}"}} 0'
+        ) in text
+
+
 def test_write_metrics_file_atomic(tmp_path: Path) -> None:
     dest = tmp_path / "prom" / "tckestrel.prom"
     write_metrics_file(dest, "tckestrel_cpus_requested{campaign_id=\"c\"} 1\n")

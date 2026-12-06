@@ -206,7 +206,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 
 `JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, event log) is on that spec. Only the HTCondor adapter reads it.
 
-`JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Suspended, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
+`JobRecord.id` is the backend key. A job in the queue is Idle, Running, Transferring, Held, or Suspended. Completed is not a slot; the loop reads it only for the setup check while `condor_q` still has the job. Removed is not a state the loop holds: Condor JobStatus 3 means the schedd is finishing a delete. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
 The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`.
 
