@@ -1067,3 +1067,111 @@ def test_recording_query_and_remove() -> None:
     ]
     assert condor.remove("camp") == 1
     assert condor.query("camp") == []
+
+
+def test_live_remove_of_an_empty_queue_returns_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    calls: list[list[str]] = []
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[0] == "condor_q":
+            return CompletedProcess(cmd, 0, "", "")
+        return CompletedProcess(
+            cmd,
+            1,
+            "",
+            'Couldn\'t find/remove all jobs matching constraint (TckestrelCampaign == "cern-fnal")',
+        )
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    assert condor.remove("cern-fnal") == 0
+    assert [cmd[0] for cmd in calls] == ["condor_rm", "condor_q"]
+    assert 'TckestrelCampaign == "cern-fnal"' in calls[1]
+
+
+def test_live_remove_still_raises_when_the_diagnostic_leaves_a_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        if cmd[0] == "condor_q":
+            return CompletedProcess(cmd, 0, "10721245\n", "")
+        return CompletedProcess(
+            cmd,
+            1,
+            "",
+            "Action failed\nCouldn't find/remove all jobs matching constraint",
+        )
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    with pytest.raises(CondorError, match="Couldn't find/remove all jobs"):
+        condor.remove("cern-fnal")
+
+
+def test_live_remove_still_raises_when_the_confirmation_query_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        if cmd[0] == "condor_q":
+            return CompletedProcess(cmd, 1, "", "Can't find address of schedd")
+        return CompletedProcess(
+            cmd,
+            1,
+            "",
+            "Couldn't find/remove all jobs matching constraint",
+        )
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    with pytest.raises(CondorError, match="condor_q failed"):
+        condor.remove("cern-fnal")
+
+
+def test_live_remove_with_a_marked_line_stays_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    calls: list[str] = []
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        calls.append(cmd[0])
+        return CompletedProcess(
+            cmd,
+            1,
+            "Job 10721245.0 marked for removal\n",
+            "Couldn't find/remove all jobs matching constraint",
+        )
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    with pytest.raises(CondorError, match="Couldn't find/remove all jobs"):
+        condor.remove("cern-fnal")
+    assert calls == ["condor_rm"]
+
+
+def test_live_remove_still_raises_on_a_real_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        return CompletedProcess(cmd, 1, "", "Can't find address of schedd")
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    with pytest.raises(CondorError, match="Can't find address of schedd"):
+        condor.remove("cern-fnal")

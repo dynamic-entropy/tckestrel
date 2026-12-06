@@ -10,13 +10,14 @@ from tckestrel.scheduler import JobRecord, SubmitResult
 
 
 class _Backend:
-    def __init__(self) -> None:
+    def __init__(self, jobs: list[JobRecord] | None = None) -> None:
         self.removed: list[str] = []
         self.campaign_removes: list[tuple[str, str | None, str | None]] = []
         self.submitted: list[object] = []
+        self.jobs = list(jobs or [])
 
     def query(self, campaign_id: str) -> list[JobRecord]:
-        return []
+        return list(self.jobs)
 
     def history(self, campaign_id: str) -> list[JobRecord]:
         return []
@@ -688,7 +689,19 @@ def test_stopped_then_paused_does_not_remove_again(
         controller_text=snapshot_controller(yaml_path, state="stopped", reason="drain"),
         stamp="2026-12-03T120000Z",
     )
-    backend = _Backend()
+    backend = _Backend(
+        [
+            JobRecord(
+                id="1.0",
+                status="Running",
+                dest="T1_US_FNAL",
+                source="T2_CH_CERN",
+                campaign_id="camp",
+                run_id="T2_CH_CERN__T1_US_FNAL",
+                job_id="T2_CH_CERN__T1_US_FNAL__0",
+            )
+        ]
+    )
     switched = {"done": False}
 
     def sleep(seconds: float) -> None:
@@ -724,7 +737,16 @@ def test_stopped_pass_removes_the_campaign(
 ) -> None:
     from tckestrel.desired import DesiredState
 
-    backend = _Backend()
+    job = JobRecord(
+        id="1.0",
+        status="Running",
+        dest="T1_US_FNAL",
+        source="T2_CH_CERN",
+        campaign_id="camp",
+        run_id="T2_CH_CERN__T1_US_FNAL",
+        job_id="T2_CH_CERN__T1_US_FNAL__0",
+    )
+    backend = _Backend([job])
     config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
     _one_pass(
         config,
@@ -736,6 +758,113 @@ def test_stopped_pass_removes_the_campaign(
     )
     assert backend.campaign_removes == [("camp", None, None)]
     assert backend.submitted == []
+
+
+def test_stopped_pass_logs_the_cell_and_a_later_pass_does_not_remove(
+    tmp_path: Path, fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tckestrel.desired import DesiredState
+    from tckestrel.log import configure
+    from tckestrel.matrix import Cell
+
+    configure("INFO")
+    job = JobRecord(
+        id="10721245.0",
+        status="Running",
+        dest="T1_US_FNAL",
+        source="T2_CH_CERN",
+        campaign_id="camp",
+        run_id="T2_CH_CERN__T1_US_FNAL",
+        job_id="T2_CH_CERN__T1_US_FNAL__0",
+    )
+    backend = _Backend([job])
+    config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
+    desired = DesiredState(
+        name="2026-12-06T175332Z",
+        state="stopped",
+        reason="end",
+        cells=(Cell("T2_CH_CERN", "T1_US_FNAL", 10.0),),
+    )
+    _one_pass(config, [], backend, validate=False, clock=lambda: 0.0, desired=desired)
+    backend.jobs = []
+    _one_pass(config, [], backend, validate=False, clock=lambda: 0.0, desired=desired)
+    err = capsys.readouterr().err
+    assert (
+        "T2_CH_CERN  T1_US_FNAL  inflight=1 jobs  idle=0 jobs  running=1 jobs  "
+        "held=0 jobs  target=10 Gbps  achieved=0 Gbps  credited=0 Gbps  "
+        "submit=0 jobs  remove=1 jobs  reason=stopped"
+    ) in err
+    assert (
+        "T2_CH_CERN  T1_US_FNAL  inflight=0 jobs  idle=0 jobs  running=0 jobs  "
+        "held=0 jobs  target=10 Gbps  achieved=0 Gbps  credited=0 Gbps  "
+        "submit=0 jobs  remove=0 jobs  reason=stopped"
+    ) in err
+    assert backend.campaign_removes == [("camp", None, None)]
+    assert backend.submitted == []
+
+
+def test_stopped_pass_removes_when_the_queue_query_fails(
+    tmp_path: Path, fixtures_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tckestrel.backends.condor import CondorError
+    from tckestrel.desired import DesiredState
+    from tckestrel.log import configure
+
+    class _FailQuery(_Backend):
+        def query(self, campaign_id: str) -> list[JobRecord]:
+            raise CondorError("condor_q failed (1): collector")
+
+    configure("INFO")
+    backend = _FailQuery()
+    config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 0.0,
+        desired=DesiredState(name="2026-12-06T175332Z", state="stopped", reason="end", cells=()),
+    )
+    err = capsys.readouterr().err
+    assert backend.campaign_removes == [("camp", None, None)]
+    assert (
+        "WARNING tckestrel.run: queue query failed (condor_q failed (1): collector); removed 1 jobs"
+        in err
+    )
+    assert "reason=stopped" not in err
+
+
+def test_stopped_pass_reports_the_remove_when_the_query_and_remove_fail(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    from tckestrel.backends.condor import CondorError
+    from tckestrel.desired import DesiredState
+
+    class _FailBoth(_Backend):
+        def query(self, campaign_id: str) -> list[JobRecord]:
+            raise CondorError("condor_q failed (1): collector")
+
+        def remove(
+            self,
+            campaign_id: str,
+            source: str | None = None,
+            dest: str | None = None,
+        ) -> int:
+            self.campaign_removes.append((campaign_id, source, dest))
+            raise CondorError("condor_rm failed (1): schedd")
+
+    backend = _FailBoth()
+    config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
+    with pytest.raises(CondorError, match="condor_rm failed"):
+        _one_pass(
+            config,
+            [],
+            backend,
+            validate=False,
+            clock=lambda: 0.0,
+            desired=DesiredState(name="2026-12-06T175332Z", state="stopped", reason="end", cells=()),
+        )
+    assert backend.campaign_removes == [("camp", None, None)]
 
 
 def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatch) -> None:

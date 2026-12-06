@@ -23,6 +23,7 @@ from tckestrel.controller import (
     commit_state,
     format_tick,
     plan_tick,
+    stopped_actions,
 )
 from tckestrel.desired import DesiredError, DesiredState, load_desired, seed_latest
 from tckestrel.home import HomeError, controlroom, prepare_dir, run_dir
@@ -154,8 +155,22 @@ def _one_pass(
         _record(active, backend, state, now, [])
         return
     if desired is not None and desired.state == "stopped":
-        _stop_campaign(backend, active.campaign_id)
-        _record(active, backend, state, now, [])
+        try:
+            live = _reconcile(backend, active.campaign_id)
+        except (SchedulerError, LoopError, OSError) as exc:
+            removed = _stop_campaign(backend, active.campaign_id)
+            log.warning("queue query failed (%s); removed %s jobs", exc, removed)
+            save_state(path, state)
+            return
+        actions = stopped_actions(
+            [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells],
+            live,
+            stop_reason=desired.reason,
+        )
+        if live:
+            _stop_campaign(backend, active.campaign_id)
+        save_state(path, state)
+        _emit(active, live, actions, state, now)
         return
     binary: Payload | None = None
     catalog = None

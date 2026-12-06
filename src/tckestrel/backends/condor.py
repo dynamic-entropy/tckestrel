@@ -88,6 +88,19 @@ def _run_condor(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         raise CondorError(f"{cmd[0]} failed: {exc}") from exc
 
 
+def _rm_output_is_ambiguous(err: str, stdout: str) -> bool:
+    """True when ``condor_rm`` printed the empty-queue diagnostic.
+
+    HTCondor uses that same text when a remove is rejected and the jobs are
+    still queued, so the text is not proof of an empty queue. A line that
+    marked a job for removal is a partial failure and stays an error.
+    """
+    return (
+        "Couldn't find/remove all jobs" in err
+        and "marked for removal" not in stdout
+    )
+
+
 CHIRP_ATTRS = [
     "ChirpXrdhoverAchievedRate",
     "ChirpXrdhoverTargetRate",
@@ -301,6 +314,24 @@ class LiveCondor:
                 rows.append(job)
         return rows
 
+    def _constraint_matches(self, constraint: str) -> bool:
+        """True when a job matches ``constraint``. A failed query stays an error."""
+        proc = _run_condor(
+            condor_argv(
+                "condor_q",
+                "-const",
+                constraint,
+                "-af:t",
+                "ClusterId",
+                pool=self.pool,
+                schedd=self.schedd,
+            )
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise CondorError(f"condor_q failed ({proc.returncode}): {err}")
+        return any(line.strip() for line in proc.stdout.splitlines())
+
     def remove(
         self,
         campaign_id: str,
@@ -320,6 +351,11 @@ class LiveCondor:
             )
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout or "").strip()
+                stdout = proc.stdout or ""
+                if _rm_output_is_ambiguous(err, stdout) and not self._constraint_matches(
+                    constraint
+                ):
+                    return 0
                 raise CondorError(f"condor_rm failed ({proc.returncode}): {err}")
             return sum(1 for line in proc.stdout.splitlines() if "marked for removal" in line)
         htcondor = _import_htcondor()

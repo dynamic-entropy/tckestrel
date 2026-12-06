@@ -111,6 +111,69 @@ def parse_job_index(job: JobRecord) -> int | None:
     return int(tail)
 
 
+def stopped_actions(
+    cells: list[tuple[str, str, float]],
+    jobs: list[JobRecord],
+    *,
+    stop_reason: str,
+) -> list[CellAction]:
+    """One ``reason=stopped`` line per matrix cell, plus any pair still in the queue.
+
+    ``remove`` is every live job on that pair. An empty queue is ``remove=0``.
+    """
+    grouped: dict[tuple[str, str], list[JobRecord]] = defaultdict(list)
+    for job in jobs:
+        if job.source and job.dest:
+            grouped[(job.source, job.dest)].append(job)
+    order = [(source, dest) for source, dest, _rate in cells]
+    rates = {(source, dest): rate for source, dest, rate in cells}
+    for key in sorted(grouped):
+        if key not in rates:
+            order.append(key)
+    return [
+        _stopped_action(
+            source,
+            dest,
+            grouped.get((source, dest), []),
+            rates.get((source, dest), 0.0),
+            stop_reason,
+        )
+        for source, dest in order
+    ]
+
+
+def _stopped_action(
+    source: str,
+    dest: str,
+    jobs: list[JobRecord],
+    target_gbps: float,
+    stop_reason: str,
+) -> CellAction:
+    n_idle = sum(1 for job in jobs if job.status == "Idle")
+    n_running = sum(1 for job in jobs if job.status == "Running")
+    n_held = sum(1 for job in jobs if job.status == "Held")
+    n_transfer = sum(1 for job in jobs if job.status == "Transferring")
+    n_suspended = sum(1 for job in jobs if job.status == "Suspended")
+    return CellAction(
+        source=source,
+        dest=dest,
+        run_id=run_id_for(source, dest),
+        target_gbps=target_gbps,
+        n_target=0,
+        n_idle=n_idle,
+        n_running=n_running,
+        n_held=n_held,
+        n_inflight=n_idle + n_running + n_transfer + n_suspended,
+        achieved_gbps=0.0,
+        credited_gbps=0.0,
+        submit_n=0,
+        job_indexes=(),
+        remove=tuple(job.id for job in jobs),
+        stop_reason=stop_reason,
+        reason="stopped",
+    )
+
+
 def format_tick(actions: list[CellAction]) -> str:
     if not actions:
         return "no cells"
