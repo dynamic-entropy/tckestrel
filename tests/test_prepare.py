@@ -174,7 +174,7 @@ def test_prepare_lists_feed_the_plan(tmp_path: Path) -> None:
     assert result.ok
     link = load_links(out)[("T2_CH_CERN", "T1_US_FNAL")]
     assert link.n_files == 4
-    assert link.sidecar.is_dir()
+    assert link.job_list.is_dir()
     planned = build_plan(load_config(yaml_path))
     assert planned[0].n_jobs == 2
     assert planned[0].job_rate_gbps == 0.1

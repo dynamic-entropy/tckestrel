@@ -187,7 +187,7 @@ def _one_pass(
             index=index,
         )
 
-    with _filelists_lock(active.home):
+    with _prepare_lock(active.home):
         if desired is not None:
             cells = _running_cells(active, desired)
         else:
@@ -219,7 +219,7 @@ def _instance_lock(home: Path) -> Iterator[None]:
 
 
 @contextmanager
-def _filelists_lock(home: Path) -> Iterator[None]:
+def _prepare_lock(home: Path) -> Iterator[None]:
     """Hold this campaign until the pass has finished submitting.
 
     One process cannot delete ``job_N.csv`` while another is still reading
@@ -227,7 +227,7 @@ def _filelists_lock(home: Path) -> Iterator[None]:
     """
     directory = run_dir(home)
     directory.mkdir(parents=True, exist_ok=True)
-    handle = (directory / "filelists.lock").open("a", encoding="utf-8")
+    handle = (directory / "prepare.lock").open("a", encoding="utf-8")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
         yield
@@ -342,17 +342,17 @@ def _ensure_file_lists(config: Config) -> None:
 
 
 def _discard_job_lists(
-    filelists_dir: Path, rows: list[tuple[str, str, float]]
+    lists: Path, rows: list[tuple[str, str, float]]
 ) -> None:
     """Unlink job lists and links.csv. Directory names only; file bodies stay unread."""
     for source, dest, _rate in rows:
-        directory = filelists_dir / f"{source}__{dest}"
+        directory = lists / f"{source}__{dest}"
         if not directory.is_dir():
             continue
         for path in list(directory.glob("job_*.csv")) + list(directory.glob("*.csv.tmp")):
             path.unlink()
     for name in ("links.csv", "links.csv.tmp"):
-        path = filelists_dir / name
+        path = lists / name
         if path.is_file():
             path.unlink()
 
@@ -439,7 +439,7 @@ def _prepare_plan(config: Config) -> list[PlannedCell] | int:
         log.error("plan has no cells")
         return 2
     if has_missing(cells):
-        log.error("one or more cells have no links.csv row or sidecar")
+        log.error("one or more cells have no links.csv row or job list")
         return 2
     return cells
 
@@ -489,7 +489,7 @@ def run_command(
             log.info("stopped %s %s", adopted_once.name, adopted_once.reason)
             print(f"removed {removed}")
             return 0
-        with _filelists_lock(active.home):
+        with _prepare_lock(active.home):
             prepared = _prepare_plan(active)
             if isinstance(prepared, int):
                 return prepared

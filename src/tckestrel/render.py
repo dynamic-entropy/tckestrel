@@ -114,7 +114,7 @@ def find_planned_cell(config: Config, source: str, dest: str) -> PlannedCell:
     for row in build_plan(config):
         if row.source == source and row.dest == dest:
             if row.missing:
-                raise RenderError(f"no links.csv row or sidecar for {source},{dest}")
+                raise RenderError(f"no links.csv row or job list for {source},{dest}")
             return row
     raise RenderError(f"no matrix cell {source},{dest}")
 

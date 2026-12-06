@@ -195,7 +195,7 @@ def _cmd_dry_run(config_path: str | None) -> int:
     print(format_table(rows, uncapped=config.plan.uncapped))
     if has_missing(rows):
         logging.getLogger("tckestrel.run").error(
-            "one or more cells have no links.csv row or sidecar"
+            "one or more cells have no links.csv row or job list"
         )
         return 1
     return 0

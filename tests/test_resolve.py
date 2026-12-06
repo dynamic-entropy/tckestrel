@@ -162,11 +162,13 @@ def test_old_premix_uses_site_map(tmp_path: Path) -> None:
     campaign.mkdir(parents=True)
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n"
-        "T2_CH_CERN,T1_DE_KIT,0.1,,T2_CH_CERN__T1_DE_KIT.csv,1,100000000000,100000000000,false\n",
+        "T2_CH_CERN,T1_DE_KIT,0.1,,T2_CH_CERN__T1_DE_KIT,1,100000000000,100000000000,false\n",
         encoding="utf-8",
     )
-    (campaign / "T2_CH_CERN__T1_DE_KIT.csv").write_text(
-        "file,size\n/store/mc/PREMIX/old.root,100000000000\n",
+    job = campaign / "T2_CH_CERN__T1_DE_KIT"
+    job.mkdir()
+    (job / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/PREMIX/old.root,100000000000,\n",
         encoding="utf-8",
     )
     site_map = tmp_path / "site_map.csv"

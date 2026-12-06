@@ -9,8 +9,8 @@ from tckestrel.campaign import (
     Link,
     job_list_paths,
     load_links,
-    load_sidecar_rows,
-    sidecar_exists,
+    load_job_rows,
+    job_list_exists,
 )
 from tckestrel.config import SLICE_BYTES, Config
 from tckestrel.home import prepare_dir
@@ -62,7 +62,7 @@ def jobs_for_rate(rate_gbps: float, target_rate_gbps: float) -> int:
 
 
 def slice_indexes(sizes: list[int], slice_bytes: int = SLICE_BYTES) -> list[list[int]]:
-    """Group sidecar rows, in order, into disjoint slices of ``slice_bytes``.
+    """Group job list rows, in order, into disjoint slices of ``slice_bytes``.
 
     A file larger than the slice is its own slice. A trailing group that does
     not reach the slice is unused.
@@ -74,7 +74,7 @@ def slice_indexes(sizes: list[int], slice_bytes: int = SLICE_BYTES) -> list[list
     total = 0
     for index, size in enumerate(sizes):
         if size < 0:
-            raise PlanError("sidecar byte size must be >= 0")
+            raise PlanError("job list byte size must be >= 0")
         current.append(index)
         total += size
         if total >= slice_bytes:
@@ -86,12 +86,12 @@ def slice_indexes(sizes: list[int], slice_bytes: int = SLICE_BYTES) -> list[list
 
 def _prepared_slices(link: Link) -> tuple[tuple[int, ...], ...] | None:
     """One index group per ``job_N.csv``. ``None`` when the list is a single file."""
-    if not link.sidecar.is_dir():
+    if not link.job_list.is_dir():
         return None
     groups: list[tuple[int, ...]] = []
     cursor = 0
-    for job in job_list_paths(link.sidecar):
-        count = len(load_sidecar_rows(job))
+    for job in job_list_paths(link.job_list):
+        count = len(load_job_rows(job))
         if count < 1:
             raise PlanError(f"prepared job list is empty: {job}")
         groups.append(tuple(range(cursor, cursor + count)))
@@ -101,13 +101,13 @@ def _prepared_slices(link: Link) -> tuple[tuple[int, ...], ...] | None:
 
 def _sizes(link: Link) -> list[int]:
     try:
-        rows = load_sidecar_rows(link.sidecar)
+        rows = load_job_rows(link.job_list)
     except CampaignError as exc:
         raise PlanError(str(exc)) from exc
     sizes: list[int] = []
     for row in rows:
         if row.size_bytes is None:
-            raise PlanError(f"sidecar row has no byte size: {link.sidecar}")
+            raise PlanError(f"job list row has no byte size: {link.job_list}")
         sizes.append(row.size_bytes)
     return sizes
 
@@ -132,13 +132,13 @@ def _assign(cell_rate: float, config: Config, link: Link | None, *, missing: boo
     if target == 0:
         if missing or link is None:
             raise PlanError(
-                "plan.target_rate_gbps 0 needs a sidecar for every cell; "
-                "X is how many 100 GB slices that sidecar yields"
+                "plan.target_rate_gbps 0 needs a job list for every cell; "
+                "X is how many 100 GB slices that job list yields"
             )
         groups = slice_indexes(_sizes(link))
         if not groups:
             raise PlanError(
-                f"{link.source},{link.dest} sidecar cannot fill a 100 GB slice"
+                f"{link.source},{link.dest} job list cannot fill a 100 GB slice"
             )
         return len(groups), 0.0, tuple(tuple(group) for group in groups)
 
@@ -148,7 +148,7 @@ def _assign(cell_rate: float, config: Config, link: Link | None, *, missing: boo
     groups = slice_indexes(_sizes(link))
     if len(groups) < n_jobs:
         raise PlanError(
-            f"{link.source},{link.dest} sidecar has {len(groups)} full 100 GB slices; "
+            f"{link.source},{link.dest} job list has {len(groups)} full 100 GB slices; "
             f"X is {n_jobs}"
         )
     assigned = tuple(tuple(group) for group in groups[:n_jobs])
@@ -203,7 +203,7 @@ def plan_for_cells(config: Config, cells: list[Cell]) -> list[PlannedCell]:
     for cell in cells:
         link = links.get((cell.source, cell.dest))
         slices: tuple[tuple[int, ...], ...] = ()
-        if link is not None and link.sidecar.is_dir():
+        if link is not None and link.job_list.is_dir():
             slices = _prepared_slices(link) or ()
         if target > 0:
             n_jobs = jobs_for_rate(cell.rate_gbps, target)
@@ -233,8 +233,8 @@ def build_plan(config: Config) -> list[PlannedCell]:
     if not (lists / "links.csv").is_file():
         if config.plan.uncapped:
             raise PlanError(
-                "plan.target_rate_gbps 0 needs a sidecar for every cell; "
-                "X is how many 100 GB slices that sidecar yields"
+                "plan.target_rate_gbps 0 needs a job list for every cell; "
+                "X is how many 100 GB slices that job list yields"
             )
         return [
             _from_cell(cell.rate_gbps, cell.source, cell.dest, config, None, missing=False)
@@ -249,7 +249,7 @@ def build_plan(config: Config) -> list[PlannedCell]:
     planned: list[PlannedCell] = []
     for cell in cells:
         link = links.get((cell.source, cell.dest))
-        missing = link is None or not sidecar_exists(link)
+        missing = link is None or not job_list_exists(link)
         planned.append(
             _from_cell(cell.rate_gbps, cell.source, cell.dest, config, link, missing=missing)
         )

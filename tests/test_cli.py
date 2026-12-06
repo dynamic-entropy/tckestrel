@@ -16,7 +16,7 @@ _LINK = "T2_CH_CERN__T1_US_FNAL"
 
 def _copy_campaign(tmp_path: Path, fixtures_dir: Path) -> Path:
     dest = tmp_path / "campaign"
-    shutil.copytree(fixtures_dir / "campaign", dest)
+    dest.mkdir()
     shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     return dest
 
@@ -626,5 +626,5 @@ def test_dry_run_missing_sidecar_logs_without_prefix(
     captured = capsys.readouterr()
     assert code == 1
     assert "MISSING" in captured.out
-    assert "ERROR tckestrel.run: one or more cells have no links.csv row or sidecar" in captured.err
+    assert "ERROR tckestrel.run: one or more cells have no links.csv row or job list" in captured.err
     assert "tckestrel plan:" not in captured.err

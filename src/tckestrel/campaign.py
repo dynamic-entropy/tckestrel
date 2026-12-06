@@ -17,7 +17,7 @@ LINKS_COLUMNS = (
     "target_bytes",
     "shortfall",
 )
-SIDECAR_COLUMNS = ("lfn", "bytes", "rse")
+JOB_COLUMNS = ("lfn", "bytes", "rse")
 
 
 class CampaignError(ValueError):
@@ -25,7 +25,7 @@ class CampaignError(ValueError):
 
 
 @dataclass(frozen=True)
-class SidecarRow:
+class JobRow:
     lfn: str
     size_bytes: int | None
     rse: str | None
@@ -42,7 +42,7 @@ class Link:
     selected_bytes: int
     target_bytes: int
     shortfall: bool
-    sidecar: Path
+    job_list: Path
 
 
 def _as_bool(raw: str) -> bool:
@@ -59,7 +59,7 @@ def job_list_paths(directory: Path) -> list[Path]:
     return [path for _, path in sorted(numbered)]
 
 
-def _sidecar_ok(path: Path) -> bool:
+def _job_csv_ok(path: Path) -> bool:
     if not path.is_file():
         return False
     with path.open(encoding="utf-8", newline="") as handle:
@@ -67,7 +67,7 @@ def _sidecar_ok(path: Path) -> bool:
         header = next(reader, None)
     if header is None:
         return False
-    return tuple(name.strip() for name in header) == SIDECAR_COLUMNS
+    return tuple(name.strip() for name in header) == JOB_COLUMNS
 
 
 def load_links(prepare: str | Path) -> dict[tuple[str, str], Link]:
@@ -91,7 +91,7 @@ def load_links(prepare: str | Path) -> dict[tuple[str, str], Link]:
             source = row["source"].strip()
             dest = row["dest"].strip()
             file_list = row["file_list"].strip()
-            sidecar = (campaign / file_list).resolve()
+            job_list = (campaign / file_list).resolve()
             links[(source, dest)] = Link(
                 source=source,
                 dest=dest,
@@ -102,35 +102,37 @@ def load_links(prepare: str | Path) -> dict[tuple[str, str], Link]:
                 selected_bytes=int(row["selected_bytes"]),
                 target_bytes=int(row["target_bytes"]),
                 shortfall=_as_bool(row["shortfall"]),
-                sidecar=sidecar,
+                job_list=job_list,
             )
     return links
 
 
-def sidecar_exists(link: Link) -> bool:
-    path = link.sidecar
-    if path.is_dir():
-        jobs = job_list_paths(path)
-        return bool(jobs) and all(_sidecar_ok(job) for job in jobs)
-    return _sidecar_ok(path)
+def job_list_exists(link: Link) -> bool:
+    path = link.job_list
+    if not path.is_dir():
+        return False
+    jobs = job_list_paths(path)
+    return bool(jobs) and all(_job_csv_ok(job) for job in jobs)
 
 
-def load_sidecar_rows(path: str | Path) -> list[SidecarRow]:
+def load_job_rows(path: str | Path) -> list[JobRow]:
     sidecar = Path(path)
-    if sidecar.is_dir():
-        jobs = job_list_paths(sidecar)
-        if not jobs:
-            raise CampaignError(f"prepared file list has no job_N.csv: {sidecar}")
-        rows: list[SidecarRow] = []
-        for job in jobs:
-            rows.extend(_read_sidecar_file(job))
-        if not rows:
-            raise CampaignError(f"prepared file list has no files: {sidecar}")
-        return rows
-    return _read_sidecar_file(sidecar)
+    if sidecar.is_file():
+        return _read_job_csv(sidecar)
+    if not sidecar.is_dir():
+        raise CampaignError(f"prepared file list is not a directory: {sidecar}")
+    jobs = job_list_paths(sidecar)
+    if not jobs:
+        raise CampaignError(f"prepared file list has no job_N.csv: {sidecar}")
+    rows: list[JobRow] = []
+    for job in jobs:
+        rows.extend(_read_job_csv(job))
+    if not rows:
+        raise CampaignError(f"prepared file list has no files: {sidecar}")
+    return rows
 
 
-def _read_sidecar_file(sidecar: Path) -> list[SidecarRow]:
+def _read_job_csv(sidecar: Path) -> list[JobRow]:
     if not sidecar.is_file():
         raise CampaignError(f"file list not found: {sidecar}")
     with sidecar.open(encoding="utf-8", newline="") as handle:
@@ -141,14 +143,14 @@ def _read_sidecar_file(sidecar: Path) -> list[SidecarRow]:
         elif "file" in names:
             lfn_key = "file"
         else:
-            raise CampaignError(f"sidecar needs lfn or file: {sidecar}")
+            raise CampaignError(f"job list needs an lfn column: {sidecar}")
         if "bytes" in names:
             bytes_key = "bytes"
         elif "size" in names:
             bytes_key = "size"
         else:
             bytes_key = None
-        rows: list[SidecarRow] = []
+        rows: list[JobRow] = []
         for row in reader:
             lfn = (row.get(lfn_key) or "").strip()
             if not lfn:
@@ -156,7 +158,7 @@ def _read_sidecar_file(sidecar: Path) -> list[SidecarRow]:
             raw_size = (row.get(bytes_key) or "").strip() if bytes_key else ""
             size = int(raw_size) if raw_size else None
             rse = (row.get("rse") or "").strip() or None
-            rows.append(SidecarRow(lfn=lfn, size_bytes=size, rse=rse))
+            rows.append(JobRow(lfn=lfn, size_bytes=size, rse=rse))
     if not rows:
-        raise CampaignError(f"sidecar has no files: {sidecar}")
+        raise CampaignError(f"job list has no files: {sidecar}")
     return rows

@@ -1,4 +1,4 @@
-"""CMS site → default disk RSE from Spark site_map.csv."""
+"""CMS site → default disk RSE from site_map.csv."""
 
 from __future__ import annotations
 

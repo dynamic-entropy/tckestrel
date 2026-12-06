@@ -103,7 +103,7 @@ def test_short_sidecar_cannot_fill_x(tmp_path: Path) -> None:
         campaign_id="short",
         matrix=matrix,
     )
-    with pytest.raises(PlanError, match="100 GB slices"):
+    with pytest.raises(PlanError, match="prepared 1 job lists"):
         build_plan(load_config(yaml_path))
 
 
@@ -133,5 +133,5 @@ def test_uncapped_without_sidecar_is_impossible(tmp_path: Path) -> None:
         matrix=matrix,
         plan={"target_rate_gbps": 0},
     )
-    with pytest.raises(PlanError, match="sidecar"):
+    with pytest.raises(PlanError, match="job list"):
         build_plan(load_config(yaml_path))

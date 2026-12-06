@@ -10,7 +10,7 @@ from tckestrel.campaign import (
     CampaignError,
     Link,
     load_links,
-    load_sidecar_rows,
+    load_job_rows,
 )
 from tckestrel.config import Config
 from tckestrel.home import prepare_dir, run_dir
@@ -57,16 +57,16 @@ def pick_rse(
     *,
     source: str,
     link_rse: str,
-    sidecar_rses: list[str | None],
+    row_rses: list[str | None],
     site_map: Path | None,
 ) -> str:
     if link_rse:
         return link_rse
-    named = {rse for rse in sidecar_rses if rse}
+    named = {rse for rse in row_rses if rse}
     if len(named) == 1:
         return named.pop()
     if len(named) > 1:
-        raise ResolveError("sidecar has multiple RSEs and links.csv rse is empty")
+        raise ResolveError("job list has multiple RSEs and links.csv rse is empty")
     if site_map is None:
         raise ResolveError(
             f"no RSE for {source}; set links.csv rse or site_map.csv"
@@ -127,16 +127,16 @@ def resolve_cell(
         raise ResolveError(f"no links.csv row for {source},{dest}")
 
     try:
-        rows = load_sidecar_rows(link.sidecar)
+        rows = load_job_rows(link.job_list)
     except CampaignError as exc:
         raise ResolveError(str(exc)) from exc
     if not rows:
-        raise ResolveError(f"sidecar has no LFNs for {source},{dest}")
+        raise ResolveError(f"job list has no LFNs for {source},{dest}")
     lfns = [row.lfn for row in rows]
     rse = pick_rse(
         source=source,
         link_rse=link.rse,
-        sidecar_rses=[row.rse for row in rows],
+        row_rses=[row.rse for row in rows],
         site_map=find_site_map(config, site_map),
     )
 
@@ -174,7 +174,7 @@ def resolve_plan(
         raise ResolveError("plan has no cells to resolve")
     missing = [f"{row.source},{row.dest}" for row in rows if row.missing]
     if missing:
-        raise ResolveError(f"no links.csv row or sidecar for {', '.join(missing)}")
+        raise ResolveError(f"no links.csv row or job list for {', '.join(missing)}")
     store = cache if cache is not None else PrefixCache(cache_file(config))
     return [
         resolve_cell(

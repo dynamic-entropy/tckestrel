@@ -40,9 +40,7 @@ class _Backend:
 
 
 def _writable_one_link(tmp_path: Path, fixtures_dir: Path) -> Path:
-    """Copy the fixture campaign so a submit does not write into tests/fixtures."""
-    campaign = tmp_path / "campaign"
-    shutil.copytree(fixtures_dir / "campaign", campaign)
+    """Copy the fixture lists so a submit does not write into tests/fixtures."""
     shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     return dump_controller(
         tmp_path / "controller.yaml",
@@ -66,7 +64,7 @@ def test_run_once_holds_the_list_lock_through_submit(
     from contextlib import contextmanager
 
     held = {"depth": 0}
-    real_lock = __import__("tckestrel.run", fromlist=["_filelists_lock"])._filelists_lock
+    real_lock = __import__("tckestrel.run", fromlist=["_prepare_lock"])._prepare_lock
 
     @contextmanager
     def counting(filelists_dir):
@@ -81,7 +79,7 @@ def test_run_once_holds_the_list_lock_through_submit(
         assert held["depth"] == 1
         return []
 
-    monkeypatch.setattr("tckestrel.run._filelists_lock", counting)
+    monkeypatch.setattr("tckestrel.run._prepare_lock", counting)
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     monkeypatch.setattr("tckestrel.run.submit_plan", submit)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
@@ -104,7 +102,7 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
     from tckestrel.desired import publish_snapshot
 
     held = {"depth": 0}
-    real_lock = __import__("tckestrel.run", fromlist=["_filelists_lock"])._filelists_lock
+    real_lock = __import__("tckestrel.run", fromlist=["_prepare_lock"])._prepare_lock
 
     @contextmanager
     def counting(filelists_dir):
@@ -133,7 +131,7 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
         controller_text=snapshot_controller(yaml_path, state="paused", reason="hold"),
         stamp="2026-12-03T120000Z",
     )
-    monkeypatch.setattr("tckestrel.run._filelists_lock", counting)
+    monkeypatch.setattr("tckestrel.run._prepare_lock", counting)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: object())
     monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
     code = run_command(
@@ -153,7 +151,7 @@ def test_static_loop_locks_startup_prepare_and_releases_before_the_pass(
     from contextlib import contextmanager
 
     held = {"depth": 0}
-    real_lock = __import__("tckestrel.run", fromlist=["_filelists_lock"])._filelists_lock
+    real_lock = __import__("tckestrel.run", fromlist=["_prepare_lock"])._prepare_lock
     real_build = __import__("tckestrel.run", fromlist=["build_plan"]).build_plan
 
     @contextmanager
@@ -173,7 +171,7 @@ def test_static_loop_locks_startup_prepare_and_releases_before_the_pass(
         assert held["depth"] == 0
         signal.raise_signal(signal.SIGTERM)
 
-    monkeypatch.setattr("tckestrel.run._filelists_lock", counting)
+    monkeypatch.setattr("tckestrel.run._prepare_lock", counting)
     monkeypatch.setattr("tckestrel.run.build_plan", tracking_build)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
     monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
@@ -443,8 +441,6 @@ def test_run_once_starts_from_the_seed(
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     set_x509_proxy(tmp_path, monkeypatch)
-    campaign = tmp_path / "campaign"
-    shutil.copytree(fixtures_dir / "campaign", campaign)
     shutil.copytree(fixtures_dir / "prepare", tmp_path / "prepare")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",

@@ -18,7 +18,7 @@ $TCKESTREL_HOME/
   run/
     loop_state.json
     rse_prefix.json
-    filelists.lock
+    prepare.lock
     tckestrel.lock
     condor.log
     jobs/<source>__<dest>/<index>/
@@ -101,7 +101,7 @@ A running pass whose adopted rules select a different data-tier list deletes `jo
 
 Used by `tckestrel run`, which walks the plan. `run --dry-run` prints the same cells and exits. The matrix cell rate `R` (Gbps) is the link size. `target_rate_gbps` is the per-job token bucket. It is a campaign setting. It is not `R / X` and it is not an overshoot.
 
-`tckestrel run` queries the Rucio database and writes `prepare/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. The plan reads those files. It does not slice a separate sidecar.
+`tckestrel run` queries the Rucio database and writes `prepare/<source>__<dest>/job_N.csv`. Each file is one job's LFNs. The plan reads those files.
 
 Paced (`target_rate_gbps` > 0):
 
@@ -126,7 +126,7 @@ Each job receives its own files, `100_000_000_000` bytes (`SLICE_BYTES`), and no
 
 ### Derived values
 
-These are not YAML keys. The loader rejects the old keys and names the value that replaces each one.
+These are not YAML keys. The loader computes them from `target_rate_gbps` and the job lists.
 
 ```text
 bytes_per_job = 100_000_000_000
@@ -209,7 +209,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 
 `JobRecord.id` is the backend key. Status is one of Idle, Running, Transferring, Held, Suspended, Completed, Removed. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`. `-remote` is not used: HTCondor defines it as `-name` and `-spool` together.
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`.
 
 ## `auth`
 

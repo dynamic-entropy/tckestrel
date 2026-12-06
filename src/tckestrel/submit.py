@@ -216,7 +216,7 @@ def submit_plan(
         raise SubmitError("plan has no cells to submit")
     missing = [f"{row.source},{row.dest}" for row in rows if row.missing]
     if missing:
-        raise SubmitError(f"no links.csv row or sidecar for {', '.join(missing)}")
+        raise SubmitError(f"no links.csv row or job list for {', '.join(missing)}")
 
     binary = payload or ensure_payload(config)
     jobs: list[SubmittedJob] = []

@@ -300,7 +300,7 @@ def selection_for(
 
 
 def guard_dataset_lists(
-    filelists_dir: Path, selection: dict[tuple[str, str], tuple[str, ...]]
+    lists: Path, selection: dict[tuple[str, str], tuple[str, ...]]
 ) -> None:
     """Stop when lists on disk disagree with the rules.
 
@@ -314,10 +314,10 @@ def guard_dataset_lists(
     mismatched: list[tuple[str, str]] = []
     details: list[str] = []
     for (source, dest), types in selection.items():
-        directory = filelists_dir / f"{source}__{dest}"
+        directory = lists / f"{source}__{dest}"
         if not _job_paths(directory):
             continue
-        recorded = _recorded_datasets(filelists_dir, source, dest)
+        recorded = _recorded_datasets(lists, source, dest)
         current = ",".join(types)
         if recorded is None:
             if _unrecorded_lists_match(directory, types):
@@ -343,27 +343,27 @@ def guard_dataset_lists(
 
 
 def dataset_column_matches(
-    filelists_dir: Path, source: str, dest: str, types: tuple[str, ...]
+    lists: Path, source: str, dest: str, types: tuple[str, ...]
 ) -> bool:
     """Whether ``links.csv`` names these data tiers.
 
     A missing row is not a conflict. A column that names a different list is.
     """
-    recorded = _recorded_datasets(filelists_dir, source, dest)
+    recorded = _recorded_datasets(lists, source, dest)
     if recorded is None:
         return True
     return recorded == ",".join(types)
 
 
 def drop_job_lists(
-    filelists_dir: Path, pairs: tuple[tuple[str, str], ...] | list[tuple[str, str]]
+    lists: Path, pairs: tuple[tuple[str, str], ...] | list[tuple[str, str]]
 ) -> None:
     """Unlink ``job_N.csv`` for pairs whose data tiers no longer match.
 
     ``links.csv`` stays. The next prepare writes the new lists and the column.
     """
     for source, dest in pairs:
-        directory = filelists_dir / f"{source}__{dest}"
+        directory = lists / f"{source}__{dest}"
         if not directory.is_dir():
             continue
         for path in list(directory.glob("job_*.csv")) + list(directory.glob("*.csv.tmp")):
@@ -403,7 +403,7 @@ def _datasets_label(text: str) -> str:
 
 
 def _row_lfn(row: Mapping[str, str | None]) -> str:
-    """Path from a job row. ``file`` is the sidecar column when ``lfn`` is absent."""
+    """LFN from a job row."""
     return (row.get("lfn") or row.get("file") or "").strip()
 
 
@@ -422,8 +422,8 @@ def _unrecorded_lists_match(directory: Path, types: tuple[str, ...]) -> bool:
     return True
 
 
-def _recorded_datasets(filelists_dir: Path, source: str, dest: str) -> str | None:
-    path = filelists_dir / "links.csv"
+def _recorded_datasets(lists: Path, source: str, dest: str) -> str | None:
+    path = lists / "links.csv"
     if not path.is_file():
         return None
     with path.open(encoding="utf-8", newline="") as handle:
@@ -745,7 +745,7 @@ def prepare_campaign(
 
 
 def short_cells(
-    filelists_dir: Path,
+    lists: Path,
     cells: list[tuple[str, str, float]],
     *,
     bytes_per_job: int = BYTES_PER_JOB,
@@ -754,7 +754,7 @@ def short_cells(
     """Cells whose complete lists are still below ``X``."""
     short: list[tuple[str, str, float]] = []
     for source, dest, rate in cells:
-        directory = filelists_dir / f"{source}__{dest}"
+        directory = lists / f"{source}__{dest}"
         have = _complete_lists(
             directory,
             bytes_per_job,
@@ -770,7 +770,7 @@ def short_cells(
 
 
 def prepare_missing(
-    filelists_dir: Path,
+    lists: Path,
     cells: list[tuple[str, str, float]],
     catalog: object,
     *,
@@ -790,7 +790,7 @@ def prepare_missing(
         raise PrepareError("plan.target_rate_gbps must be >= 0")
     chosen = datasets or {}
     if chosen:
-        guard_dataset_lists(filelists_dir, chosen)
+        guard_dataset_lists(lists, chosen)
     used_by_source: dict[str, set[str]] = {}
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
@@ -798,10 +798,10 @@ def prepare_missing(
     try:
         for source, dest, rate in cells:
             if source not in used_by_source:
-                used_by_source[source] = _used_lfns(filelists_dir, source)
+                used_by_source[source] = _used_lfns(lists, source)
             try:
                 _prepare_one(
-                    filelists_dir,
+                    lists,
                     source,
                     dest,
                     rate,
@@ -824,7 +824,7 @@ def prepare_missing(
 
 
 def record_complete_links(
-    filelists_dir: Path,
+    lists: Path,
     cells: list[tuple[str, str, float]],
     *,
     bytes_per_job: int = BYTES_PER_JOB,
@@ -836,7 +836,7 @@ def record_complete_links(
     for source, dest, rate in cells:
         try:
             _record_complete(
-                filelists_dir,
+                lists,
                 source,
                 dest,
                 rate,
@@ -851,7 +851,7 @@ def record_complete_links(
 
 
 def _prepare_one(
-    filelists_dir: Path,
+    lists: Path,
     source: str,
     dest: str,
     rate: float,
@@ -864,9 +864,9 @@ def _prepare_one(
     tiers: tuple[str, ...],
     datasets_text: str | None,
 ) -> None:
-    directory = filelists_dir / f"{source}__{dest}"
+    directory = lists / f"{source}__{dest}"
     if _record_complete(
-        filelists_dir,
+        lists,
         source,
         dest,
         rate,
@@ -918,7 +918,7 @@ def _prepare_one(
     for path, files in zip(paths, fresh, strict=True):
         _stage_job(path, files)
     _upsert_link(
-        filelists_dir,
+        lists,
         source,
         dest,
         rate,
@@ -929,7 +929,7 @@ def _prepare_one(
     for path in paths:
         _publish_job(path)
     _upsert_link(
-        filelists_dir,
+        lists,
         source,
         dest,
         rate,
@@ -944,7 +944,7 @@ def _prepare_one(
 
 
 def _record_complete(
-    filelists_dir: Path,
+    lists: Path,
     source: str,
     dest: str,
     rate: float,
@@ -953,7 +953,7 @@ def _record_complete(
     datasets_text: str | None = None,
 ) -> bool:
     """Record a cell whose lists are already complete. Return whether it was."""
-    directory = filelists_dir / f"{source}__{dest}"
+    directory = lists / f"{source}__{dest}"
     existing = _complete_lists(
         directory,
         bytes_per_job,
@@ -966,7 +966,7 @@ def _record_complete(
     if not done:
         return False
     _upsert_link(
-        filelists_dir,
+        lists,
         source,
         dest,
         rate,
@@ -1073,10 +1073,10 @@ def _list_bytes(path: Path) -> int:
     return total
 
 
-def _used_lfns(filelists_dir: Path, source: str) -> set[str]:
+def _used_lfns(lists: Path, source: str) -> set[str]:
     """LFNs already listed for this source. Another source's lists are not reserved."""
     used: set[str] = set()
-    root = filelists_dir
+    root = lists
     if not root.is_dir():
         return used
     for path in root.glob(f"{source}__*/job_*.csv"):
@@ -1124,7 +1124,7 @@ def _publish_job(path: Path) -> None:
 
 
 def _upsert_link(
-    filelists_dir: Path,
+    lists: Path,
     source: str,
     dest: str,
     rate: float,
@@ -1136,7 +1136,7 @@ def _upsert_link(
     selected_bytes: int | None = None,
     datasets: str | None = None,
 ) -> None:
-    directory = filelists_dir / f"{source}__{dest}"
+    directory = lists / f"{source}__{dest}"
     if n_jobs is None or n_files is None or selected_bytes is None:
         n_jobs, n_files, selected_bytes = _visible_totals(directory)
     row = {
@@ -1153,7 +1153,7 @@ def _upsert_link(
         "file_list": f"{source}__{dest}",
         "datasets": "",
     }
-    links_path = filelists_dir / "links.csv"
+    links_path = lists / "links.csv"
     fields = (
         "source",
         "dest",

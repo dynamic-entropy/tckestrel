@@ -96,16 +96,21 @@ def write_link_campaign(
     rse: str = "T2_CH_CERN_Disk",
     shortfall: bool = False,
 ) -> Path:
-    """One prepare directory: ``links.csv`` and a single-file sidecar."""
+    """One prepare directory: ``links.csv`` and ``job_<index>.csv`` lists."""
     campaign = tmp_path / "prepare"
     campaign.mkdir(parents=True, exist_ok=True)
-    rel = f"{source}__{dest}.csv"
-    rows = ["lfn,bytes,rse"]
+    rel = f"{source}__{dest}"
+    directory = campaign / rel
+    directory.mkdir()
     selected = 0
+    if n_files == 0:
+        (directory / "job_0.csv").write_text("lfn,bytes,rse\n", encoding="utf-8")
     for index in range(n_files):
-        rows.append(f"/store/mc/PREMIX/f{index}.root,{file_bytes},{rse}")
         selected += file_bytes
-    (campaign / rel).write_text("\n".join(rows) + "\n", encoding="utf-8")
+        (directory / f"job_{index}.csv").write_text(
+            f"lfn,bytes,rse\n/store/mc/PREMIX/f{index}.root,{file_bytes},{rse}\n",
+            encoding="utf-8",
+        )
     flag = "true" if shortfall else "false"
     (campaign / "links.csv").write_text(
         "source,dest,rate_gbps,rse,file_list,n_files,selected_bytes,target_bytes,shortfall\n"
