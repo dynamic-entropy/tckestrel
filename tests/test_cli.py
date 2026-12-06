@@ -37,7 +37,6 @@ def _one_link_yaml(
         tmp_path / "controller.yaml",
         campaign_id=campaign_id,
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
         auth=auth,
     )
@@ -71,7 +70,6 @@ def test_dry_run_missing_links_exits_nonzero(
         tmp_path / "controller.yaml",
         campaign_id="missing",
         matrix=fixtures_dir / "matrix.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 1},
     )
     code = main(["run", "--dry-run", "--config", str(yaml_path)])
@@ -270,7 +268,6 @@ def test_submit_cli_queues_plan(
         tmp_path / "controller.yaml",
         campaign_id="test-6cell",
         matrix=fixtures_dir / "matrix.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
     )
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
@@ -623,7 +620,6 @@ def test_dry_run_missing_sidecar_logs_without_prefix(
         tmp_path / "controller.yaml",
         campaign_id="missing",
         matrix=fixtures_dir / "matrix.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 1},
     )
     code = main(["run", "--dry-run", "--config", str(yaml_path)])

@@ -34,11 +34,9 @@ $TCKESTREL_HOME/
 
 `running` prepares and refills. `paused` leaves the queue. `stopped` removes the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
-`filelists_dir` and `loop.desired_dir` are rejected. The error names `TCKESTREL_HOME`.
-
 Prometheus textfiles stay at `submit.prom_path`. The payload cache and `secrets/` stay where they are. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
 
-Keys live under the CLI command that uses them. Flat keys and unknown keys in any section are rejected. `plan` and `submit` are required sections. `payload`, `auth`, and `loop` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and the rate table into the home as `controller.yaml` and `matrix.csv`. Do not copy the home to cmscon or vocms059.
+Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and the rate table into the home as `controller.yaml` and `matrix.csv`. Do not copy the home to cmscon or vocms059.
 
 ## Logging
 
@@ -73,11 +71,6 @@ auth:
   accounting_group: group_CMS.<your-group>
   proxy:
     min_ttl_s: 25200
-
-loop:
-  submits_per_minute: 10
-  min_job_lifetime_s: 120
-  ramp_jobs_per_tick: 1
 ```
 
 ## Campaign
@@ -157,9 +150,7 @@ campaign_ceiling = sum of X in the campaign
 |---|---|---|---|
 | `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps. `0` writes `target_rate: "0"` and takes `X` from the prepared 100 GB lists. Must be ≥ 0. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
-| `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are rejected. |
-
-These keys are rejected. The error says the key is deduced and names the replacement: `min_jobs_per_cell` (`X`); `max_job_rate_gbps`, `overshoot_percent`, and `target_rate_sum_gbps` (`target_rate_gbps`); `uncapped` (`target_rate_gbps: 0`); `job_duration_s` (`wall_s`); `max_bytes_per_file` and `max_bytes_per_session` (`max_session_bytes`).
+| `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are invalid values of this key. |
 
 Changing `target_rate_gbps` changes `X` and `wall_s`. The running process prepares a cell again when the new `X` needs more files than the lists already on disk.
 
@@ -188,7 +179,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Only if you have a real schedd name; then `-remote` / `-name`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
-| `requirements` | no | defaults below | Mapping of matchmaking pins. Unknown keys are rejected (add a named field; do not dump free-form JDL). |
+| `requirements` | no | defaults below | Mapping of matchmaking pins. |
 
 ### `submit.requirements`
 
@@ -196,11 +187,9 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 |---|---|---|---|
 | `arch` | no | `X86_64` | Condor `TARGET.Arch`. `X86_64` or `aarch64` (`x86_64` / `amd64` / `linux-amd64` / `arm64` / `linux-aarch64` accepted). Also selects the xrdhover artifact (`linux-amd64` / `linux-aarch64`). CMS glideins are `X86_64`. |
 | `opsys` | no | `LINUX` | Condor `TARGET.OpSys`. Only `LINUX` (`Linux` / `linux` accepted). The same expression also requires `TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites`, so the slot has to be the matrix dest. |
-| `cpus` | no | `1` | Condor `request_cpus`. Alias: `request_cpus`. |
-| `memory_mb` | no | `1024` | Condor `request_memory`. Aliases: `memory`, `request_memory_mb`. |
-| `disk_mb` | no | `2048` | Condor `request_disk`. Aliases: `disk`, `request_disk_mb`. |
-
-`submit.request_cpus`, `submit.request_memory_mb`, `submit.request_disk_mb`, and `submit.arch` are rejected. A top-level `requirements:` section is rejected.
+| `cpus` | no | `1` | Condor `request_cpus`. |
+| `memory_mb` | no | `1024` | Condor `request_memory`. |
+| `disk_mb` | no | `2048` | Condor `request_disk`. |
 
 ### Job backend
 
@@ -237,24 +226,14 @@ Submit fails if neither `secrets/x509up` nor `X509_USER_PROXY` is a file, even w
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
 | `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ wall + 1800 + 300 s. The extra 1800 s is the longest duration jitter. |
 
-`submit.accounting_group` and `submit.proxy_min_ttl_s` are rejected.
+## The pass
 
-## `loop`
+`tckestrel run` walks the adopted matrix. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits every free index on that pass, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
 
-`tckestrel run` actuates these. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits the lowest free indexes, at most `ramp_jobs_per_tick`, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
-
-Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign. `loop.submits_per_minute` still limits the tick.
+Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign.
 
 `tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `run/loop_state.json`. The campaign event log is `run/condor.log`. A job directory is `run/jobs/<source>__<dest>/<index>/`.
 
-Each pass follows `controlroom/latest`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`, resolved against the snapshot directory. Other relative paths resolve against the home. A snapshot whose `campaign_id`, `submit.condor_pool`, or `submit.condor_schedd` differs from `latest` is rejected. The home is not a YAML key, so a snapshot cannot move it. `running` refills a free index, prepares lists the adopted matrix is still short of, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
+Each pass follows `controlroom/latest`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`, resolved against the snapshot directory. Other relative paths resolve against the home. A snapshot whose `campaign_id`, `submit.condor_pool`, or `submit.condor_schedd` differs from `latest` is rejected. The home is not a YAML key, so a snapshot cannot move it. `running` submits every free index, prepares lists the adopted matrix is still short of, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` runs `condor_rm` for the campaign. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
-Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A Running job whose `MachineAttrGLIDEIN_CMSSite0` is not the asked dest is removed after `min_job_lifetime_s`. A completed index is free on the next tick.
-
-| Key | Required | Default | What it does |
-|---|---|---|---|
-| `submits_per_minute` | no | `10` | Submit drip. Matchmaking delay piles up Idle jobs if the whole deficit is queued in one tick. |
-| `min_job_lifetime_s` | no | `120` | Do not kill a job younger than this (token-bucket burst + scrape lag look like failure). |
-| `ramp_jobs_per_tick` | no | `1` | Max new jobs added on one control tick. |
-
-These keys are rejected. The error says the key is deduced and names the replacement: `recycle_lfn_after_s` and `rate_deadband_frac` (refill stays inside `X`); `max_idle_jobs_per_cell` (`X - idle`); `max_idle_jobs_per_dest` and `max_jobs_per_dest` (the sum of `X` at that dest); `max_jobs_global` (the sum of `X` in the campaign).
+Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A completed index is free on the next tick. Requirements already require `TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites`, so a matched job is at the matrix dest.

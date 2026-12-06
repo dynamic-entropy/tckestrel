@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from tckestrel.config import Config
 from tckestrel.plan import PlannedCell
 from tckestrel.render import run_id_for
 from tckestrel.scheduler import JobRecord
@@ -112,18 +111,6 @@ def parse_job_index(job: JobRecord) -> int | None:
     return int(tail)
 
 
-def job_age_s(job: JobRecord, now: float) -> float | None:
-    if job.job_start_date is not None and job.job_start_date > 0:
-        return max(0.0, now - float(job.job_start_date))
-    if job.status == "Running" and job.chirp_wall_s is not None:
-        return job.chirp_wall_s
-    if job.status == "Running" and job.remote_wall_s is not None:
-        return job.remote_wall_s
-    if job.status == "Completed" and job.remote_wall_s is not None:
-        return job.remote_wall_s
-    return None
-
-
 def format_tick(actions: list[CellAction]) -> str:
     if not actions:
         return "no cells"
@@ -170,9 +157,7 @@ def chirp_rate(jobs: list[JobRecord]) -> LinkRate | None:
 def plan_tick(
     cells: list[PlannedCell],
     jobs: list[JobRecord],
-    config: Config,
     state: LoopState,
-    now: float,
 ) -> list[CellAction]:
     """Decide submits and removes. Does not touch Condor."""
     by_cell: dict[tuple[str, str], list[JobRecord]] = defaultdict(list)
@@ -190,9 +175,6 @@ def plan_tick(
         if job.status == "Idle":
             idle_dest[job.dest] += 1
 
-    recent = [stamp for stamp in state.submit_times if now - stamp < 60.0]
-    submit_budget = config.loop.submits_per_minute - len(recent)
-    grace = float(config.loop.min_job_lifetime_s)
     dest_x: dict[str, int] = defaultdict(int)
     campaign_x = 0
     for cell in cells:
@@ -205,14 +187,10 @@ def plan_tick(
         action, used_idle, used_jobs = _plan_cell(
             cell,
             cell_jobs,
-            config,
             state,
-            now,
             chirp_rate(cell_jobs),
             inflight_dest[cell.dest],
             global_inflight,
-            submit_budget,
-            grace,
             dest_x[cell.dest],
             campaign_x,
         )
@@ -220,7 +198,6 @@ def plan_tick(
         idle_dest[cell.dest] += used_idle
         inflight_dest[cell.dest] += used_jobs
         global_inflight += used_jobs
-        submit_budget -= action.submit_n
     return actions
 
 
@@ -241,18 +218,13 @@ def commit_state(state: LoopState, actions: list[CellAction], now: float) -> Non
 def _plan_cell(
     cell: PlannedCell,
     jobs: list[JobRecord],
-    config: Config,
     state: LoopState,
-    now: float,
     rate: LinkRate | None,
     dest_inflight: int,
     global_inflight: int,
-    submit_budget: int,
-    grace: float,
     dest_ceiling: int,
     campaign_ceiling: int,
 ) -> tuple[CellAction, int, int]:
-    loop = config.loop
     run_id = run_id_for(cell.source, cell.dest)
     key = cell_key(cell.source, cell.dest)
     n_target = cell.n_jobs
@@ -271,11 +243,6 @@ def _plan_cell(
     else:
         stop_reason = ""
 
-    mismatch = [
-        job
-        for job in jobs
-        if _is_mismatch(job, grace, now) and not _is_setup(job)
-    ]
     if stop_reason:
         remove = tuple(
             job.id
@@ -283,9 +250,7 @@ def _plan_cell(
             if job.status in _INFLIGHT or job.status == "Held"
         )
     else:
-        seen = {job.id for job in mismatch}
-        extra = [job for job in _excess(jobs, n_target) if job.id not in seen]
-        remove = tuple(job.id for job in mismatch + extra)
+        remove = tuple(job.id for job in _excess(jobs, n_target))
 
     remove_ids = set(remove)
     kept = [
@@ -315,13 +280,11 @@ def _plan_cell(
     elif errors_rising and (free or credited < cell.rate_gbps):
         reason = "errors"
     elif free:
-        submit_n = min(len(free), loop.ramp_jobs_per_tick)
         submit_n, cap_reason = _cap_submit(
-            submit_n,
+            len(free),
             cell_room=n_target - n_idle,
             dest_room=dest_ceiling - dest_inflight,
             campaign_room=campaign_ceiling - global_inflight,
-            submit_budget=submit_budget,
         )
         indexes = tuple(free[:submit_n])
         if submit_n > 0:
@@ -422,13 +385,11 @@ def _cap_submit(
     cell_room: int,
     dest_room: int,
     campaign_room: int,
-    submit_budget: int,
 ) -> tuple[int, str]:
     rooms = [
         (cell_room, "idle-cap"),
         (dest_room, "job-cap"),
         (campaign_room, "job-cap"),
-        (submit_budget, "submit-cap"),
     ]
     reason = ""
     for room, name in rooms:
@@ -459,15 +420,6 @@ def _setup_reason(job: JobRecord) -> str:
     if job.hold_reason and any(token in job.hold_reason for token in _SETUP_TOKENS):
         return "setup hold"
     return "setup completed with no results"
-
-
-def _is_mismatch(job: JobRecord, grace: float, now: float) -> bool:
-    if job.status != "Running" or not job.glidein_site or not job.dest:
-        return False
-    if job.glidein_site == job.dest:
-        return False
-    age = job_age_s(job, now)
-    return age is not None and age >= grace
 
 
 def _int_map(raw: object) -> dict[str, int]:

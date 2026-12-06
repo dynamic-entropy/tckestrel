@@ -71,7 +71,6 @@ def test_missing_links_row(tmp_path: Path, fixtures_dir: Path) -> None:
         tmp_path / "controller.yaml",
         campaign_id="missing",
         matrix=fixtures_dir / "matrix.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 1},
     )
     rows = build_plan(load_config(yaml_path))
@@ -103,7 +102,6 @@ def test_short_sidecar_cannot_fill_x(tmp_path: Path) -> None:
         tmp_path / "controller.yaml",
         campaign_id="short",
         matrix=matrix,
-        filelists_dir=campaign,
     )
     with pytest.raises(PlanError, match="100 GB slices"):
         build_plan(load_config(yaml_path))
@@ -117,7 +115,6 @@ def test_uncapped_x_is_the_slice_count(tmp_path: Path) -> None:
         tmp_path / "controller.yaml",
         campaign_id="uncapped",
         matrix=matrix,
-        filelists_dir=campaign,
         plan={"target_rate_gbps": 0},
     )
     cell = build_plan(load_config(yaml_path))[0]

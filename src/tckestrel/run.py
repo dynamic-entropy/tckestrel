@@ -89,7 +89,7 @@ def run_tick(
     _remove_absent(condor, config.campaign_id, cells, live)
     absent = set(absent_links(cells, live))
     visible = [job for job in live if (job.source, job.dest) not in absent]
-    actions = plan_tick(cells, visible, config, state, now)
+    actions = plan_tick(cells, visible, state)
     _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
 

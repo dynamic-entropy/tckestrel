@@ -48,7 +48,6 @@ def _writable_one_link(tmp_path: Path, fixtures_dir: Path) -> Path:
         tmp_path / "controller.yaml",
         campaign_id="test-onelink",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
     )
 
@@ -126,9 +125,7 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=lists,
         submit={"prom_path": str(tmp_path / "prom")},
-        loop={"desired_dir": str(desired)},
     )
     publish_snapshot(
         desired,
@@ -282,7 +279,6 @@ def test_signal_during_a_pass_exits_zero(
         tmp_path / "controller.yaml",
         campaign_id="sig",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
         submit={"prom_path": str(tmp_path / "prom")},
     )
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: _Backend())
@@ -434,7 +430,7 @@ def test_a_long_pass_still_sleeps_sixty_seconds(
     assert slept == [60.0]
 
 
-def test_run_once_ignores_a_broken_desired_dir(
+def test_run_once_starts_from_the_seed(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -454,7 +450,6 @@ def test_run_once_ignores_a_broken_desired_dir(
         tmp_path / "controller.yaml",
         campaign_id="test-onelink",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=campaign,
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
     )
     code = run_command(
@@ -479,9 +474,7 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=lists,
         submit={"prom_path": str(tmp_path / "prom")},
-        loop={"desired_dir": str(desired)},
     )
     publish_snapshot(
         desired,
@@ -626,7 +619,6 @@ def test_run_once_without_lists_needs_the_database(
             dump_controller(
                 tmp_path / "controller.yaml",
                 matrix=fixtures_dir / "one_link.csv",
-                filelists_dir=lists,
                 submit={"prom_path": str(tmp_path / "prom")},
             )
         ),
@@ -692,7 +684,6 @@ def test_stopped_then_paused_does_not_remove_again(
     yaml_path = _loop_yaml(
         tmp_path,
         fixtures_dir,
-        desired_dir=str(desired),
         campaign_id="camp",
     )
     publish_snapshot(
@@ -759,7 +750,6 @@ def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatc
         tmp_path / "controller.yaml",
         campaign_id="from-config",
         matrix=matrix,
-        filelists_dir=lists,
         plan={"target_rate_gbps": 0.1},
     )
 
@@ -808,7 +798,6 @@ def test_run_removes_existing_lists_without_reading_them(tmp_path: Path, monkeyp
         tmp_path / "controller.yaml",
         campaign_id="from-config",
         matrix=matrix,
-        filelists_dir=lists,
         plan={"target_rate_gbps": 0.1},
     )
     opened_for_read: list[Path] = []
@@ -872,7 +861,6 @@ def test_ensure_file_lists_rebuilds_a_tier_mismatch(
         tmp_path / "controller.yaml",
         campaign_id="from-config",
         matrix=matrix,
-        filelists_dir=lists,
         plan={"target_rate_gbps": 0.1},
         prepare={
             "datasets": [
@@ -924,15 +912,11 @@ def _loop_yaml(
     tmp_path: Path,
     fixtures_dir: Path,
     *,
-    desired_dir: str | None = None,
     campaign_id: str = "test-onelink",
 ) -> Path:
-    loop = {"desired_dir": desired_dir} if desired_dir else None
     return dump_controller(
         tmp_path / "controller.yaml",
         campaign_id=campaign_id,
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
         submit={"prom_path": str(tmp_path / "prom")},
-        loop=loop,
     )

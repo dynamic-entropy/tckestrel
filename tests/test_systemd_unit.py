@@ -66,7 +66,6 @@ def test_readme_names_run_and_drops_old_commands() -> None:
     config = Path("docs/configuration.md").read_text(encoding="utf-8")
     assert "diracx" not in config
     assert "DIRAC" not in config
-    assert "loop.submits_per_minute" in config
     assert "loop_state.json" in config
 
 

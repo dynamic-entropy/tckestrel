@@ -34,18 +34,14 @@ def _config(
     rate_gbps: float,
     *,
     plan: dict | None = None,
-    loop: dict | None = None,
     submit: dict | None = None,
-    filelists: Path | None = None,
 ):
     matrix = tmp_path / "matrix.csv"
     matrix.write_text(f"source,{DEST}\n{SOURCE},{rate_gbps}\n", encoding="utf-8")
     path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=filelists,
         plan=plan,
-        loop=loop,
         submit=submit,
     )
     return load_config(path)
@@ -65,9 +61,9 @@ def _job(index: int, **overrides: object) -> JobRecord:
     return JobRecord(**fields)  # type: ignore[arg-type]
 
 
-def _tick(config, jobs, state, now=NOW):
+def _tick(config, jobs, state):
     cells = build_plan(config)
-    return plan_tick(cells, jobs, config, state, now)
+    return plan_tick(cells, jobs, state)
 
 
 def test_tick_metrics_use_the_live_queue_only(tmp_path: Path) -> None:
@@ -115,8 +111,8 @@ def test_saved_stop_clears_when_the_queue_is_empty(tmp_path: Path) -> None:
     state.stopped[cell_key(SOURCE, DEST)] = "setup exit 2"
     action = _tick(config, [], state)[0]
     assert action.reason == "replenish"
-    assert action.submit_n == 1
-    assert action.job_indexes == (0,)
+    assert action.submit_n == 4
+    assert action.job_indexes == (0, 1, 2, 3)
     assert action.stop_reason == ""
     commit_state(state, [action], NOW)
     assert cell_key(SOURCE, DEST) not in state.stopped
@@ -148,8 +144,8 @@ def test_history_setup_does_not_block_the_target(tmp_path: Path) -> None:
         lambda *_args: None,
     ).actions[0]
     assert action.reason == "replenish"
-    assert action.submit_n == 1
-    assert action.job_indexes == (0,)
+    assert action.submit_n == 4
+    assert action.job_indexes == (0, 1, 2, 3)
     assert action.stop_reason == ""
 
 
@@ -186,10 +182,6 @@ def test_cern_ral_five_thousand_idle_holds_for_three_ticks(tmp_path: Path) -> No
         tmp_path,
         500.0,
         plan={"target_rate_gbps": 0.1},
-        loop={
-            "submits_per_minute": 5000,
-            "ramp_jobs_per_tick": 100,
-        },
     )
     cells = build_plan(config)
     assert cells[0].n_jobs == 5000
@@ -199,7 +191,7 @@ def test_cern_ral_five_thousand_idle_holds_for_three_ticks(tmp_path: Path) -> No
     jobs = [_job(index) for index in range(5000)]
     state = LoopState(started_at=NOW - 10)
     for tick in range(3):
-        actions = plan_tick(cells, jobs, config, state, NOW + tick)
+        actions = plan_tick(cells, jobs, state)
         assert len(actions) == 1
         action = actions[0]
         assert action.n_inflight == 5000
@@ -222,22 +214,22 @@ def test_full_idle_set_holds(tmp_path: Path) -> None:
     assert action.reason == "hold"
 
 
-def test_ramp_is_limited_by_x(tmp_path: Path) -> None:
+def test_one_pass_submits_every_free_index(tmp_path: Path) -> None:
     config = _config(
         tmp_path,
         500.0,
         plan={"target_rate_gbps": 0.1},
-        loop={"ramp_jobs_per_tick": 100, "submits_per_minute": 200},
     )
     state = LoopState(started_at=NOW)
     first = _tick(config, [], state)[0]
-    assert first.submit_n == 100
+    assert first.submit_n == 5000
     assert first.n_target == 5000
-    assert first.job_indexes == tuple(range(100))
+    assert first.job_indexes == tuple(range(5000))
     jobs = [_job(index) for index in range(100)]
     second = _tick(config, jobs, state)[0]
-    assert second.submit_n == 100
+    assert second.submit_n == 4900
     assert second.job_indexes[0] == 100
+    assert second.job_indexes[-1] == 4999
 
 
 def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
@@ -423,7 +415,7 @@ def test_young_job_is_not_a_blackhole(tmp_path: Path) -> None:
     assert action.submit_n == 0
 
 
-def test_dest_mismatch_is_removed_after_grace(tmp_path: Path) -> None:
+def test_glidein_site_does_not_remove_the_job(tmp_path: Path) -> None:
     config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.1})
     slice_bps = _gbps_bps(0.1)
     jobs = [
@@ -447,7 +439,7 @@ def test_dest_mismatch_is_removed_after_grace(tmp_path: Path) -> None:
         jobs,
         LoopState(started_at=NOW),
     )[0]
-    assert action.remove == ("2.0",)
+    assert action.remove == ()
     assert action.submit_n == 0
 
 
@@ -456,7 +448,6 @@ def test_low_rate_does_not_add_jobs_past_x(tmp_path: Path) -> None:
         tmp_path,
         1.0,
         plan={"target_rate_gbps": 0.1},
-        loop={"ramp_jobs_per_tick": 10},
     )
     half = _gbps_bps(0.05)
     jobs = [
@@ -481,7 +472,7 @@ def test_low_rate_does_not_add_jobs_past_x(tmp_path: Path) -> None:
     assert action.submit_n == 0
 
 
-def test_deadband_does_not_add_when_rate_is_close(tmp_path: Path) -> None:
+def test_full_cell_holds_when_the_rate_is_a_little_low(tmp_path: Path) -> None:
     config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
     near = _gbps_bps(0.098)
     jobs = [
@@ -521,7 +512,7 @@ def test_rising_errors_block_replenish_until_they_stop_rising(tmp_path: Path) ->
 
 
 def test_shortfall_does_not_block_refill(tmp_path: Path) -> None:
-    campaign = write_link_campaign(
+    write_link_campaign(
         tmp_path,
         source=SOURCE,
         dest=DEST,
@@ -532,17 +523,15 @@ def test_shortfall_does_not_block_refill(tmp_path: Path) -> None:
         tmp_path,
         0.4,
         plan={"target_rate_gbps": 0.1},
-        filelists=campaign,
-        loop={"ramp_jobs_per_tick": 4},
     )
-    early = _tick(config, [], LoopState(started_at=NOW), now=NOW + 10)[0]
+    early = _tick(config, [], LoopState(started_at=NOW))[0]
     assert early.reason == "replenish"
     assert early.submit_n == 4
     assert early.job_indexes == (0, 1, 2, 3)
 
 
 def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
-    campaign = write_link_campaign(
+    write_link_campaign(
         tmp_path,
         source=SOURCE,
         dest=DEST,
@@ -553,11 +542,11 @@ def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
         tmp_path,
         0.4,
         plan={"target_rate_gbps": 0.1},
-        filelists=campaign,
     )
     action = _tick(config, [], LoopState(started_at=NOW))[0]
     assert action.reason == "replenish"
-    assert action.submit_n == 1
+    assert action.submit_n == 4
+    assert action.job_indexes == (0, 1, 2, 3)
 
 
 def test_index_at_or_above_x_is_removed_and_a_live_job_is_not_replaced(

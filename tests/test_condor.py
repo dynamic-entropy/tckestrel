@@ -152,7 +152,6 @@ def test_submit_cell_records_the_requested_index(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=campaign,
         plan={"target_rate_gbps": 0.1, "read_size_bytes": 1},
     )
     config = load_config(yaml_path)
@@ -546,7 +545,6 @@ def test_submit_cell_writes_yaml_arch(
         tmp_path / "controller.yaml",
         campaign_id="arch",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
         submit={"requirements": {"arch": "X86_64"}},
     )
     config = load_config(yaml_path)
@@ -574,7 +572,6 @@ def test_submit_cell_sets_xrd_loglevel(
         tmp_path / "controller.yaml",
         campaign_id="debug",
         matrix=fixtures_dir / "one_link.csv",
-        filelists_dir=fixtures_dir / "campaign",
         payload={"xrd_loglevel": "Debug"},
     )
     config = load_config(yaml_path)
@@ -706,7 +703,6 @@ def test_submit_plan_submits_one_job_per_index(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=campaign,
         plan={"target_rate_gbps": 0.1, "read_size_bytes": 1},
     )
     config = load_config(yaml_path)
@@ -812,7 +808,6 @@ def test_submit_plan_proxy_failure_does_not_write_jobs(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=campaign,
         plan={"read_size_bytes": 1},
     )
     config = load_config(yaml_path)

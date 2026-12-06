@@ -9,7 +9,6 @@ import pytest
 
 from helpers import dump_controller
 from tckestrel.campaign import load_links
-from tckestrel.cli import main
 from tckestrel.config import load_config
 from tckestrel.log import configure
 from tckestrel.plan import build_plan
@@ -136,7 +135,6 @@ def test_prepare_replaces_job_lists_from_an_earlier_run(tmp_path: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         plan={"target_rate_gbps": 0.1},
     )
     rse = "T2_CH_CERN_Disk"
@@ -168,7 +166,6 @@ def test_prepare_lists_feed_the_plan(tmp_path: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         plan={"target_rate_gbps": 0.1},
     )
     rse = "T2_CH_CERN_Disk"
@@ -192,7 +189,6 @@ def test_target_zero_plan_counts_the_prepared_lists(tmp_path: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         plan={"target_rate_gbps": 0},
     )
     rse = "T2_CH_CERN_Disk"
@@ -308,7 +304,6 @@ def test_injected_catalog_replica_error_is_prepare_error(tmp_path: Path) -> None
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=tmp_path / "out",
     )
 
     class Boom:
@@ -326,7 +321,6 @@ def test_prepare_writes_per_job_lists_when_the_pool_covers_the_cell(tmp_path: Pa
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
     )
     rse = "T2_CH_CERN_Disk"
     catalog = ListCatalog({ "T2_CH_CERN": rse }, {rse: _files(rse, 4, 150)})
@@ -351,7 +345,6 @@ def test_prepare_writes_nothing_when_a_cell_is_short(tmp_path: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
     )
     rse = "T2_CH_CERN_Disk"
     catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 1, 50)})
@@ -457,16 +450,6 @@ def test_db_credentials_name_every_missing_variable(monkeypatch: pytest.MonkeyPa
 
     with pytest.raises(RucioDbError, match="TCKESTREL_RUCIO_DB_PASSWORD"):
         db_credentials()
-
-
-def test_prepare_cli_rejects_filelists_dir(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    matrix = tmp_path / "matrix.csv"
-    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
-    yaml_path = dump_controller(tmp_path / "controller.yaml", matrix=matrix)
-    text = yaml_path.read_text(encoding="utf-8")
-    yaml_path.write_text(text + "filelists_dir: lists\n", encoding="utf-8")
-    assert main(["run", "--dry-run", "--config", str(yaml_path)]) == 1
-    assert "filelists_dir" in capsys.readouterr().err
 
 
 def test_prepare_missing_keeps_existing_lists_and_skips_their_files(tmp_path: Path) -> None:
@@ -586,7 +569,6 @@ def test_complete_lists_without_a_link_row_stay_visible(
             dump_controller(
                 tmp_path / "controller.yaml",
                 matrix=matrix,
-                filelists_dir=out,
                 plan={"target_rate_gbps": 0.1},
             )
         )
@@ -656,7 +638,6 @@ def test_prepare_keeps_the_winning_data_tier(tmp_path: Path) -> None:
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         prepare={
             "datasets": [
                 {"src_expression": "*", "dest_expression": "*", "types": "PREMIX"},
@@ -710,7 +691,6 @@ def test_uncapped_prepare_releases_a_discarded_tail_for_the_next_pair(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         plan={"target_rate_gbps": 0},
         prepare={
             "datasets": [
@@ -761,7 +741,6 @@ def test_an_lfn_is_given_to_one_job_when_tier_queries_overlap(tmp_path: Path) ->
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         prepare={
             "datasets": [
                 {
@@ -809,7 +788,6 @@ def test_prepare_without_rules_refuses_lists_labeled_aod(tmp_path: Path) -> None
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
     )
     rse = "T2_CH_CERN_Disk"
     catalog = ListCatalog(
@@ -880,7 +858,6 @@ def test_prepare_refuses_lists_prepared_for_a_different_tier(tmp_path: Path) -> 
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         prepare={
             "datasets": [
                 {
@@ -1031,7 +1008,6 @@ def test_running_cells_reprepares_dataset_mismatches(
             dump_controller(
                 tmp_path / "controller.yaml",
                 matrix=matrix,
-                filelists_dir=out,
                 plan={"target_rate_gbps": 0.1},
                 prepare={
                     "datasets": [
@@ -1074,7 +1050,7 @@ def test_running_cells_reprepares_dataset_mismatches(
     assert by_dest["T1_FR_CCIN2P3"].file_slices == ((0,),)
 
 
-def test_running_cells_plans_when_filelists_dir_is_unset(tmp_path: Path) -> None:
+def test_running_cells_plan_from_the_home(tmp_path: Path) -> None:
     from tckestrel.desired import DesiredState
     from tckestrel.matrix import Cell
     from tckestrel.run import _running_cells
@@ -1190,7 +1166,6 @@ def test_running_cells_resolves_rules_against_the_adopted_matrix(
             dump_controller(
                 tmp_path / "controller.yaml",
                 matrix=matrix,
-                filelists_dir=out,
                 plan={"target_rate_gbps": 0.1},
                 prepare={
                     "datasets": [
@@ -1251,7 +1226,6 @@ def test_running_cells_does_not_submit_when_the_rule_check_fails(
             dump_controller(
                 tmp_path / "controller.yaml",
                 matrix=matrix,
-                filelists_dir=out,
                 plan={"target_rate_gbps": 0.1},
                 prepare={
                     "datasets": [
@@ -1319,7 +1293,6 @@ def test_the_same_path_on_two_disks_is_prepared_for_both_sources(tmp_path: Path)
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
     )
     cern = "T2_CH_CERN_Disk"
     kit = "T1_DE_KIT_Disk"
@@ -1348,7 +1321,6 @@ def test_uncapped_prepare_assigns_the_same_path_on_two_disks(tmp_path: Path) -> 
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=out,
         plan={"target_rate_gbps": 0},
     )
     cern = "T2_CH_CERN_Disk"

@@ -37,8 +37,3 @@ auth:
   accounting_group: highprio
   proxy:
     min_ttl_s: 25200
-
-loop:
-  submits_per_minute: 100
-  min_job_lifetime_s: 120
-  ramp_jobs_per_tick: 100

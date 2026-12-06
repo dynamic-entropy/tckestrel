@@ -27,13 +27,13 @@ def _cern_map(rse: str, lfns: list[str]) -> dict[str, str]:
     return {lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns}
 
 
-def test_planned_cell_rate_includes_overshoot(tmp_path: Path) -> None:
+def test_planned_cell_rate_is_the_matrix_rate(tmp_path: Path) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,1.0\n", encoding="utf-8")
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        plan={"max_job_rate_gbps": 1.0, "overshoot_percent": 10, "job_duration_s": 1800},
+        plan={"target_rate_gbps": 1.0},
     )
     config = load_config(yaml_path)
     assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.0)
@@ -183,7 +183,6 @@ def test_old_premix_uses_site_map(tmp_path: Path) -> None:
         tmp_path / "controller.yaml",
         campaign_id="old",
         matrix=matrix,
-        filelists_dir=campaign,
         site_map=site_map,
         plan={"read_size_bytes": 1},
     )
@@ -214,13 +213,10 @@ def _link_config(
     n_files: int = 4,
     file_bytes: int = 100_000_000_000,
     rate_gbps: float = 2.0,
-    duration_s: int = 8,
-    max_job_rate_gbps: float = 1.0,
-    min_jobs_per_cell: int = 1,
+    target_rate_gbps: float = 1.0,
     shortfall: bool = False,
-    overshoot_percent: float = 0,
 ) -> tuple[object, object]:
-    campaign = write_link_campaign(
+    write_link_campaign(
         tmp_path,
         n_files=n_files,
         file_bytes=file_bytes,
@@ -234,12 +230,8 @@ def _link_config(
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=matrix,
-        filelists_dir=campaign,
         plan={
-            "max_job_rate_gbps": max_job_rate_gbps,
-            "min_jobs_per_cell": min_jobs_per_cell,
-            "job_duration_s": duration_s,
-            "overshoot_percent": overshoot_percent,
+            "target_rate_gbps": target_rate_gbps,
             "read_size_bytes": 1,
         },
     )
@@ -278,7 +270,7 @@ def test_resolve_stamps_full_sidecar(tmp_path: Path) -> None:
 
 def test_n_jobs_does_not_shrink_the_sidecar(tmp_path: Path) -> None:
     config, backend = _link_config(
-        tmp_path, n_files=4, rate_gbps=2.0, max_job_rate_gbps=1.0
+        tmp_path, n_files=4, rate_gbps=2.0, target_rate_gbps=1.0
     )
     assert planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.0)
     assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(2.0)

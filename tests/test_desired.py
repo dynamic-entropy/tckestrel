@@ -25,10 +25,8 @@ def _bootstrap(tmp_path: Path, *, desired: Path, target_rate: float = 0.1) -> Pa
     return dump_controller(
         tmp_path / "boot.yaml",
         matrix=tmp_path / "startup.csv",
-        filelists_dir=lists,
         plan={"target_rate_gbps": target_rate},
         submit={"prom_path": str(tmp_path / "prom")},
-        loop={"desired_dir": str(desired)},
     )
 
 
@@ -224,7 +222,7 @@ def test_matrix_must_name_the_sibling_file(tmp_path: Path) -> None:
         load_desired(desired, load_config(boot))
 
 
-def test_relative_filelists_dir_resolves_like_the_process_file(tmp_path: Path) -> None:
+def test_snapshot_home_matches_the_boot_file(tmp_path: Path) -> None:
     lists = tmp_path / "prepare"
     lists.mkdir()
     desired = tmp_path / "controlroom"
@@ -232,10 +230,8 @@ def test_relative_filelists_dir_resolves_like_the_process_file(tmp_path: Path) -
     boot = dump_controller(
         tmp_path / "boot.yaml",
         matrix=tmp_path / "startup.csv",
-        filelists_dir=Path("lists"),
         plan={"target_rate_gbps": 0.1},
         submit={"prom_path": str(tmp_path / "prom")},
-        loop={"desired_dir": str(desired)},
     )
     _publish(boot, desired)
     loaded = load_desired(desired, load_config(boot))

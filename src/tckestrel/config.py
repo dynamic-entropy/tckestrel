@@ -137,15 +137,6 @@ class AuthConfig:
 
 
 @dataclass(frozen=True)
-class LoopConfig:
-    """Tick pacing. Job ceilings are the planned index count ``X``."""
-
-    submits_per_minute: int = 10
-    min_job_lifetime_s: int = 120
-    ramp_jobs_per_tick: int = 1
-
-
-@dataclass(frozen=True)
 class PrepareConfig:
     """Dataset rules for the lists ``tckestrel run`` writes. No rules leaves every file eligible."""
 
@@ -162,7 +153,6 @@ class Config:
     site_map: Path | None = None
     payload: PayloadConfig = field(default_factory=PayloadConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
-    loop: LoopConfig = field(default_factory=LoopConfig)
     prepare: PrepareConfig = field(default_factory=PrepareConfig)
     state: str = ""
     reason: str = ""
@@ -340,47 +330,6 @@ def _reject_unknown_keys(section: dict, allowed: frozenset[str], path: str) -> N
         raise ConfigError(f"{path} unknown keys: {', '.join(unknown)}")
 
 
-def _first_present(
-    section: dict, names: tuple[str, ...], path: str, default: object
-) -> object:
-    present = [
-        name for name in names if name in section and section[name] not in (None, "")
-    ]
-    if len(present) > 1:
-        raise ConfigError(f"{path} set more than once ({', '.join(present)})")
-    if not present:
-        return default
-    return section[present[0]]
-
-
-# These keys are not inputs. The error names the value that replaces each one.
-DEDUCED_KEYS = {
-    ("plan", "min_jobs_per_cell"): "X from the matrix rate and plan.target_rate_gbps",
-    ("plan", "max_job_rate_gbps"): "plan.target_rate_gbps",
-    ("plan", "overshoot_percent"): "plan.target_rate_gbps",
-    ("plan", "uncapped"): "plan.target_rate_gbps 0",
-    ("plan", "target_rate_sum_gbps"): "the matrix cell rate",
-    ("plan", "job_duration_s"): "the 100 GB slice and plan.target_rate_gbps",
-    ("plan", "max_bytes_per_file"): "plan.max_session_bytes",
-    ("plan", "max_bytes_per_session"): "plan.max_session_bytes",
-    ("loop", "recycle_lfn_after_s"): "index refill",
-    ("loop", "rate_deadband_frac"): "X",
-    ("loop", "max_idle_jobs_per_cell"): "X - idle",
-    ("loop", "max_idle_jobs_per_dest"): "the sum of X at that dest",
-    ("loop", "max_jobs_per_dest"): "the sum of X at that dest",
-    ("loop", "max_jobs_global"): "the sum of X in the campaign",
-    ("loop", "desired_dir"): "TCKESTREL_HOME/controlroom",
-}
-
-MOVED_SUBMIT_KEYS = {
-    "accounting_group": "auth.accounting_group",
-    "proxy_min_ttl_s": "auth.proxy.min_ttl_s",
-    "request_cpus": "submit.requirements.cpus",
-    "request_memory_mb": "submit.requirements.memory_mb",
-    "request_disk_mb": "submit.requirements.disk_mb",
-    "arch": "submit.requirements.arch",
-}
-
 _CAMPAIGN_STATES = frozenset({"running", "paused", "stopped"})
 TOP_LEVEL_KEYS = frozenset(
     {
@@ -393,19 +342,10 @@ TOP_LEVEL_KEYS = frozenset(
         "payload",
         "submit",
         "auth",
-        "loop",
         "prepare",
     }
 )
-PREPARE_KEYS = frozenset({"datasets"})
-DATASET_KEYS = frozenset({"src_expression", "dest_expression", "types"})
-PLAN_KEYS = frozenset(
-    {
-        "target_rate_gbps",
-        "read_size_bytes",
-        "max_session_bytes",
-    }
-)
+PLAN_KEYS = frozenset({"target_rate_gbps", "read_size_bytes", "max_session_bytes"})
 PAYLOAD_KEYS = frozenset(
     {"xrdhover_version", "cache_dir", "binary", "cmssw", "required_os", "xrd_loglevel"}
 )
@@ -422,89 +362,39 @@ SUBMIT_KEYS = frozenset(
 )
 AUTH_KEYS = frozenset({"accounting_group", "proxy"})
 PROXY_KEYS = frozenset({"min_ttl_s"})
-LOOP_KEYS = frozenset(
-    {
-        "submits_per_minute",
-        "min_job_lifetime_s",
-        "ramp_jobs_per_tick",
-    }
-)
+PREPARE_KEYS = frozenset({"datasets"})
+DATASET_KEYS = frozenset({"src_expression", "dest_expression", "types"})
 REQUIREMENTS_KEYS = frozenset(
-    {
-        "arch",
-        "opsys",
-        "cpus",
-        "request_cpus",
-        "memory_mb",
-        "memory",
-        "request_memory_mb",
-        "disk_mb",
-        "disk",
-        "request_disk_mb",
-    }
+    {"arch", "opsys", "cpus", "memory_mb", "disk_mb"}
 )
 
 
-def _load_requirements(raw: dict, submit: dict) -> RequirementsConfig:
-    if "requirements" in raw and raw["requirements"] not in (None, ""):
-        raise ConfigError(
-            "requirements must be submit.requirements, not a top-level section"
-        )
+def _load_requirements(submit: dict) -> RequirementsConfig:
     req = submit.get("requirements")
     if req in (None, ""):
         req = {}
     if not isinstance(req, dict):
         raise ConfigError("submit.requirements must be a mapping")
-    unknown = sorted(key for key in req if key not in REQUIREMENTS_KEYS)
-    if unknown:
-        raise ConfigError(
-            "submit.requirements unknown keys: "
-            + ", ".join(unknown)
-            + " (supported: arch, opsys, cpus, memory_mb, disk_mb)"
-        )
+    _reject_unknown_keys(req, REQUIREMENTS_KEYS, "submit.requirements")
     return RequirementsConfig(
         arch=_require_arch(_opt(req, "arch", DEFAULT_CONDOR_ARCH)),
         opsys=_require_opsys(_opt(req, "opsys", "LINUX")),
         cpus=_require_int(
             "submit.requirements.cpus",
-            _first_present(
-                req, ("cpus", "request_cpus"), "submit.requirements.cpus", 1
-            ),
+            _opt(req, "cpus", 1),
             minimum=1,
         ),
         memory_mb=_require_int(
             "submit.requirements.memory_mb",
-            _first_present(
-                req,
-                ("memory_mb", "memory", "request_memory_mb"),
-                "submit.requirements.memory_mb",
-                1024,
-            ),
+            _opt(req, "memory_mb", 1024),
             minimum=1,
         ),
         disk_mb=_require_int(
             "submit.requirements.disk_mb",
-            _first_present(
-                req,
-                ("disk_mb", "disk", "request_disk_mb"),
-                "submit.requirements.disk_mb",
-                2048,
-            ),
+            _opt(req, "disk_mb", 2048),
             minimum=1,
         ),
     )
-
-
-def _reject_deduced(sections: dict[str, dict]) -> None:
-    for (section, key), replacement in DEDUCED_KEYS.items():
-        if key in sections.get(section, {}):
-            raise ConfigError(f"{section}.{key} is deduced; {replacement} replaces it")
-
-
-def _reject_moved_keys(section: dict, moved: dict[str, str], section_name: str) -> None:
-    for old, new in moved.items():
-        if old in section:
-            raise ConfigError(f"{section_name}.{old} moved to {new}")
 
 
 def _load_prepare(raw: dict) -> PrepareConfig:
@@ -547,8 +437,6 @@ def _load_prepare(raw: dict) -> PrepareConfig:
 
 def _load_auth(raw: dict) -> AuthConfig:
     auth = _section(raw, "auth")
-    if "proxy_min_ttl_s" in auth:
-        raise ConfigError("auth.proxy_min_ttl_s is invalid; use auth.proxy.min_ttl_s")
     _reject_unknown_keys(auth, AUTH_KEYS, "auth")
     proxy_raw = auth.get("proxy") if auth else None
     proxy: ProxyConfig | None = None
@@ -638,20 +526,10 @@ def load_config(
     plan = _section(raw, "plan", required=True)
     payload = _section(raw, "payload")
     submit = _section(raw, "submit", required=True)
-    loop = _section(raw, "loop")
-    if "requirements" in raw and raw["requirements"] not in (None, ""):
-        raise ConfigError(
-            "requirements must be submit.requirements, not a top-level section"
-        )
-    if "filelists_dir" in raw:
-        raise ConfigError("filelists_dir is deduced; TCKESTREL_HOME replaces it")
-    _reject_deduced({"plan": plan, "loop": loop})
     _reject_unknown_keys(raw, TOP_LEVEL_KEYS, "controller YAML")
     _reject_unknown_keys(plan, PLAN_KEYS, "plan")
     _reject_unknown_keys(payload, PAYLOAD_KEYS, "payload")
-    _reject_moved_keys(submit, MOVED_SUBMIT_KEYS, "submit")
     _reject_unknown_keys(submit, SUBMIT_KEYS, "submit")
-    _reject_unknown_keys(loop, LOOP_KEYS, "loop")
     campaign_home = (
         config_path.parent if home is None else Path(home).resolve()
     )
@@ -730,27 +608,10 @@ def load_config(
                 minimum=0,
             ),
             prom_path=prom_path,
-            requirements=_load_requirements(raw, submit),
+            requirements=_load_requirements(submit),
         ),
         auth=auth,
         prepare=_load_prepare(raw),
-        loop=LoopConfig(
-            submits_per_minute=_require_int(
-                "loop.submits_per_minute",
-                _opt(loop, "submits_per_minute", 10),
-                minimum=1,
-            ),
-            min_job_lifetime_s=_require_int(
-                "loop.min_job_lifetime_s",
-                _opt(loop, "min_job_lifetime_s", 120),
-                minimum=0,
-            ),
-            ramp_jobs_per_tick=_require_int(
-                "loop.ramp_jobs_per_tick",
-                _opt(loop, "ramp_jobs_per_tick", 1),
-                minimum=1,
-            ),
-        ),
         state=state,
         reason=reason,
         source_path=config_path,
