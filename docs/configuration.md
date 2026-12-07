@@ -46,6 +46,7 @@ The log level is not a YAML key. `tckestrel --log-level` overrides `TCKESTREL_LO
 ```yaml
 campaign_id: cern-fnal
 matrix: matrix.csv
+scitag: 196
 
 plan:
   target_rate_gbps: 0.1
@@ -53,7 +54,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.6.1"
+  xrdhover_version: "0.6.3"
   required_os: rhel9
 
 submit:
@@ -81,6 +82,7 @@ auth:
 | `campaign_id` | yes | | Name stamped on every Condor job (`TckestrelCampaign`) and used by `jobs` / `rm`. |
 | `matrix` | yes | | `matrix.csv` in the home. Source×dest rates in Gbps. Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. A snapshot's `matrix` key must name the sibling `matrix.csv`. |
 | `site_map` | no | | Path, resolved against the home, from a CMS site to the Rucio RSE when a job list has no `rse` column. |
+| `scitag` | no | | Flow id on each XRootD open, `(expId << 6) \| activityId`, an integer from 65 through 65535. CMS Data Challenge is 196. Written to `job.json` as `scitag` and sent as `scitag.flow`. Omit the key to send none. |
 
 Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel run` reads those sources from the Rucio database and writes one LFN list per job. It stamps those LFNs with pinned `root://` PFNs and hands each job its own list.
 
@@ -161,7 +163,7 @@ Changing `target_rate_gbps` changes `X` and `wall_s`. The running process prepar
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or `0.6.1`; a leading `v` is stripped). The file is `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover`. |
+| `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or `0.6.3`; a leading `v` is stripped). `0.6.3` is the first release that sends `scitag`. The file is `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover`. |
 | `cmssw` | no | `CMSSW_20_1_0_pre2` | CVMFS release whose scram `LD_LIBRARY_PATH` supplies `libXrdCl.so.6`. 15.x–20.0 still ship XRootD 5. |
 | `required_os` | no | `rhel9` | Condor `+REQUIRED_OS`. Must match `cmssw` (`el9_*` → `rhel9`) and the payload ABI. |
 | `xrd_loglevel` | no | unset (XrdCl default) | JDL `environment` `XRD_LOGLEVEL` (`Dump` / `Debug` / `Info` / `Warning` / `Error`). `Debug` for FNAL Auth failed. Wrapper also prints `voms-proxy-info --all` on the WN. |

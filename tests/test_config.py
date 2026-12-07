@@ -391,3 +391,36 @@ def test_snapshot_interval_explicit_wins(
     )
     config = load_config(yaml_path)
     assert config.submit.snapshot_interval_s == 15
+
+
+def _with_scitag(path: Path, value: object) -> Path:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["scitag"] = value
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return path
+
+
+def test_scitag_defaults_to_unset(fixtures_dir: Path) -> None:
+    config = load_config(fixtures_dir / "controller.yaml")
+    assert config.scitag is None
+
+
+def test_scitag_loads_cms_data_challenge(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = _with_scitag(
+        dump_controller(tmp_path / "controller.yaml", matrix=fixtures_dir / "matrix.csv"),
+        196,
+    )
+    config = load_config(path)
+    assert config.scitag == 196
+
+
+@pytest.mark.parametrize("value", [0, 64, 65536, -1, True, "cms"])
+def test_scitag_rejects_values_outside_the_flow_range(
+    tmp_path: Path, fixtures_dir: Path, value: object
+) -> None:
+    path = _with_scitag(
+        dump_controller(tmp_path / "controller.yaml", matrix=fixtures_dir / "matrix.csv"),
+        value,
+    )
+    with pytest.raises(ConfigError, match=r"scitag must be an integer in \[65, 65535\]"):
+        load_config(path)

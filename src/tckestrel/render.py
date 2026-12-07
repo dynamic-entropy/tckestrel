@@ -141,7 +141,7 @@ def build_workload(
     read_size = format_size(config.plan.read_size_bytes)
     session = format_size(config.plan.max_session_bytes)
     name = link_id(resolved.source, resolved.dest)
-    return {
+    workload: dict[str, object] = {
         "schema_version": 1,
         "run_id": run_id_for(resolved.source, resolved.dest),
         "duration": format_duration(
@@ -174,6 +174,9 @@ def build_workload(
             "prom_path": config.submit.prom_path,
         },
     }
+    if config.scitag is not None:
+        workload["scitag"] = config.scitag
+    return workload
 
 
 def write_filelist(path: Path, lines: list[str]) -> None:

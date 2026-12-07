@@ -34,7 +34,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.6.1"
+  xrdhover_version: "0.6.3"
   required_os: rhel9
 
 submit:

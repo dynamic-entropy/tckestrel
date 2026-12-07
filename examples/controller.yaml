@@ -16,6 +16,11 @@ matrix: matrix.csv
 # state and reason belong on a desired snapshot: running, paused, or stopped.
 # The seed omits them. The first start writes state: running and reason: start.
 
+# Flow id on each XRootD open. XrdCl sends it as the scitag.flow CGI.
+# (expId << 6) | activityId. CMS Data Challenge is 196.
+# Omit the key to send none. Requires xrdhover 0.6.3 or newer.
+scitag: 196
+
 plan:
   # Per-job token bucket, Gbps. 0 turns the bucket off. X is then the number
   # of complete 100 GB lists.
@@ -26,7 +31,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.6.1"
+  xrdhover_version: "0.6.3"
   # Fetched to $TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover
   # before submit. The schedd reads that path.
   # cmssw: CMSSW_20_1_0_pre2

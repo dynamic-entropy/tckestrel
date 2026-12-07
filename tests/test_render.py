@@ -144,6 +144,22 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     assert result.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/cern-fnal.root\n"
     )
+    assert "scitag" not in result.workload
+
+
+def test_render_copies_scitag_into_job_json(fixtures_dir: Path, tmp_path: Path) -> None:
+    config = replace(load_config(fixtures_dir / "controller.yaml"), scitag=196)
+    backend = MappingBackend({CERN_LFN: CERN_PFN})
+    result = render_cell(
+        config,
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        job_id="render.0",
+        out_dir=tmp_path / "job",
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+    )
+    assert result.workload["scitag"] == 196
 
 
 def test_render_link_ids(fixtures_dir: Path, tmp_path: Path) -> None:

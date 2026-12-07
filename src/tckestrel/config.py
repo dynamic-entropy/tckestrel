@@ -156,6 +156,7 @@ class Config:
     state: str = ""
     reason: str = ""
     source_path: Path | None = None
+    scitag: int | None = None
 
 
 def resolve_path(raw: str, config_dir: Path) -> Path:
@@ -352,8 +353,11 @@ TOP_LEVEL_KEYS = frozenset(
         "submit",
         "auth",
         "prepare",
+        "scitag",
     }
 )
+SCITAG_MIN = 65
+SCITAG_MAX = 65535
 PLAN_KEYS = frozenset({"target_rate_gbps", "read_size_bytes", "max_session_bytes"})
 PAYLOAD_KEYS = frozenset(
     {"xrdhover_version", "cmssw", "required_os", "xrd_loglevel"}
@@ -486,6 +490,18 @@ def _require_backend(value: object) -> str:
     raise ConfigError(
         f"submit.backend {value!r} is not supported; supported value is condor"
     )
+
+
+def _optional_scitag(raw: dict) -> int | None:
+    """Flow id sent as ``scitag.flow``. Absent means the open carries none."""
+    if "scitag" not in raw:
+        return None
+    value = raw["scitag"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError("scitag must be an integer in [65, 65535]")
+    if value < SCITAG_MIN or value > SCITAG_MAX:
+        raise ConfigError("scitag must be an integer in [65, 65535]")
+    return value
 
 
 def _optional_xrd_loglevel(raw: object) -> str | None:
@@ -624,6 +640,7 @@ def load_config(
         state=state,
         reason=reason,
         source_path=config_path,
+        scitag=_optional_scitag(raw),
     )
 
 
