@@ -40,6 +40,21 @@ class LinkRate:
     fresh: bool = True
 
 
+@dataclass(frozen=True)
+class PendingRelease:
+    """A queued job marked for removal whose payload may still be running.
+
+    ``condor_rm`` reports that the schedd accepted the delete. The id stays
+    here until a later queue query does not list it, including while the
+    schedd still shows Removed.
+    """
+
+    id: str
+    source: str
+    dest: str
+    index: int
+
+
 @dataclass
 class LoopState:
     """Restart state. Reconcile still reads the schedd; this only remembers policy."""
@@ -51,6 +66,7 @@ class LoopState:
     last_errors: dict[str, int] = field(default_factory=dict)
     prepared_at: float | None = None
     prepared_snapshot: str = ""
+    pending_release: list[PendingRelease] = field(default_factory=list)
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -61,6 +77,15 @@ class LoopState:
             "last_errors": self.last_errors,
             "prepared_at": self.prepared_at,
             "prepared_snapshot": self.prepared_snapshot,
+            "pending_release": [
+                {
+                    "id": item.id,
+                    "source": item.source,
+                    "dest": item.dest,
+                    "index": item.index,
+                }
+                for item in self.pending_release
+            ],
         }
 
     @classmethod
@@ -88,6 +113,7 @@ class LoopState:
             last_errors=_int_map(raw.get("last_errors")),
             prepared_at=prepared,
             prepared_snapshot=snapshot,
+            pending_release=_pending_release(raw.get("pending_release")),
         )
 
 
@@ -516,6 +542,29 @@ def _setup_reason(job: JobRecord) -> str:
     if job.hold_reason and any(token in job.hold_reason for token in _SETUP_TOKENS):
         return "setup hold"
     return "setup completed with no results"
+
+
+def _pending_release(raw: object) -> list[PendingRelease]:
+    if not isinstance(raw, list):
+        return []
+    out: list[PendingRelease] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        job_id = item.get("id")
+        source = item.get("source")
+        dest = item.get("dest")
+        index = item.get("index")
+        if not isinstance(job_id, str) or not job_id:
+            continue
+        if not isinstance(source, str) or not source:
+            continue
+        if not isinstance(dest, str) or not dest:
+            continue
+        if isinstance(index, bool) or not isinstance(index, int):
+            continue
+        out.append(PendingRelease(id=job_id, source=source, dest=dest, index=index))
+    return out
 
 
 def _int_map(raw: object) -> dict[str, int]:

@@ -1394,7 +1394,7 @@ def test_missing_submitted_list_is_removed_then_prepared(
     from tckestrel.log import configure
     from tckestrel.matrix import Cell
     from tckestrel.replicas import FileRecord
-    from tckestrel.run import _one_pass, save_state, state_path
+    from tckestrel.run import _one_pass, load_state, save_state, state_path
 
     configure("INFO")
     matrix = tmp_path / "matrix.csv"
@@ -1517,9 +1517,7 @@ def test_missing_submitted_list_is_removed_then_prepared(
     assert backend.removed == ["9.0"]
     cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
     assert "/store/mc/old.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
-    added = (cern / "job_1.csv").read_text(encoding="utf-8")
-    assert "/store/mc/old.root" not in added
-    assert "/store/mc/next.root" in added
+    assert not (cern / "job_1.csv").exists()
     kit_lists = [
         (ucsd / "job_0.csv").read_text(encoding="utf-8"),
         (ucsd / "job_1.csv").read_text(encoding="utf-8"),
@@ -1527,20 +1525,35 @@ def test_missing_submitted_list_is_removed_then_prepared(
     assert "/store/mc/held.root" in kit_lists[0]
     assert all("held.root" not in text for text in kit_lists[1:])
     assert "/store/mc/fresh.root" in kit_lists[1]
-    assert ("T2_CH_CERN", "T1_US_FNAL", 0) in submitted_indexes
-    assert ("T2_CH_CERN", "T1_US_FNAL", 1) in submitted_indexes
+    assert ("T2_CH_CERN", "T1_US_FNAL", 0) not in submitted_indexes
+    assert ("T2_CH_CERN", "T1_US_FNAL", 1) not in submitted_indexes
     assert ("T2_US_UCSD", "T1_DE_KIT", 0) not in submitted_indexes
     assert ("T2_US_UCSD", "T1_DE_KIT", 1) in submitted_indexes
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
     logged = capsys.readouterr().err
     assert "index 0 is in the queue and has no files_0.txt" in logged
     assert "removed T2_CH_CERN,T1_US_FNAL index 0" in logged
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 1_000.0,
+        desired=desired,
+    )
+    added = (cern / "job_1.csv").read_text(encoding="utf-8")
+    assert "/store/mc/old.root" not in added
+    assert "/store/mc/next.root" in added
+    assert ("T2_CH_CERN", "T1_US_FNAL", 0) in submitted_indexes
+    assert ("T2_CH_CERN", "T1_US_FNAL", 1) in submitted_indexes
+    assert load_state(state_path(config), 1_000.0).pending_release == []
 
 
 def test_unreadable_list_stays_when_the_remove_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tckestrel.replicas import FileRecord
-    from tckestrel.run import TickResult, _one_pass
+    from tckestrel.run import TickResult, _one_pass, load_state, state_path
     from tckestrel.scheduler import JobRecord, SchedulerError
 
     config = _running_home(tmp_path, rate_gbps=0.2)
@@ -1566,6 +1579,21 @@ def test_unreadable_list_stays_when_the_remove_fails(
 
     class Stuck(_Backend):
         def remove_jobs(self, ids: list[str]) -> int:
+            marked = set(ids)
+            self.jobs = [
+                JobRecord(
+                    id=job.id,
+                    status="Removed",
+                    dest=job.dest,
+                    source=job.source,
+                    campaign_id=job.campaign_id,
+                    run_id=job.run_id,
+                    job_id=job.job_id,
+                )
+                if job.id in marked
+                else job
+                for job in self.jobs
+            ]
             raise SchedulerError("schedd refused")
 
     monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
@@ -1578,22 +1606,23 @@ def test_unreadable_list_stays_when_the_remove_fails(
         "tckestrel.run.write_tick_metrics",
         lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
     )
+    backend = Stuck(
+        [
+            JobRecord(
+                id="9.0",
+                status="Running",
+                dest="T1_US_FNAL",
+                source="T2_CH_CERN",
+                campaign_id=config.campaign_id,
+                run_id="T2_CH_CERN__T1_US_FNAL",
+                job_id="T2_CH_CERN__T1_US_FNAL__0",
+            )
+        ]
+    )
     _one_pass(
         config,
         [],
-        Stuck(
-            [
-                JobRecord(
-                    id="9.0",
-                    status="Running",
-                    dest="T1_US_FNAL",
-                    source="T2_CH_CERN",
-                    campaign_id=config.campaign_id,
-                    run_id="T2_CH_CERN__T1_US_FNAL",
-                    job_id="T2_CH_CERN__T1_US_FNAL__0",
-                )
-            ]
-        ),
+        backend,
         validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
@@ -1601,13 +1630,24 @@ def test_unreadable_list_stays_when_the_remove_fails(
     cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
     assert "/store/mc/old.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
     assert not (cern / "job_1.csv").exists()
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 1_000.0,
+        desired=_running_desired(0.2),
+    )
+    assert not (cern / "job_1.csv").exists()
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
 
 
 def test_a_short_remove_count_leaves_that_source_unprepared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tckestrel.replicas import FileRecord
-    from tckestrel.run import TickResult, _one_pass
+    from tckestrel.run import TickResult, _one_pass, load_state, state_path
     from tckestrel.scheduler import JobRecord
 
     config = _running_home(tmp_path, rate_gbps=0.2)
@@ -1634,6 +1674,21 @@ def test_a_short_remove_count_leaves_that_source_unprepared(
     class Short(_Backend):
         def remove_jobs(self, ids: list[str]) -> int:
             self.removed.extend(ids)
+            marked = set(ids)
+            self.jobs = [
+                JobRecord(
+                    id=job.id,
+                    status="Removed",
+                    dest=job.dest,
+                    source=job.source,
+                    campaign_id=job.campaign_id,
+                    run_id=job.run_id,
+                    job_id=job.job_id,
+                )
+                if job.id in marked
+                else job
+                for job in self.jobs
+            ]
             return 0
 
     monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
@@ -1646,22 +1701,23 @@ def test_a_short_remove_count_leaves_that_source_unprepared(
         "tckestrel.run.write_tick_metrics",
         lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
     )
+    backend = Short(
+        [
+            JobRecord(
+                id="9.0",
+                status="Running",
+                dest="T1_US_FNAL",
+                source="T2_CH_CERN",
+                campaign_id=config.campaign_id,
+                run_id="T2_CH_CERN__T1_US_FNAL",
+                job_id="T2_CH_CERN__T1_US_FNAL__0",
+            )
+        ]
+    )
     _one_pass(
         config,
         [],
-        Short(
-            [
-                JobRecord(
-                    id="9.0",
-                    status="Running",
-                    dest="T1_US_FNAL",
-                    source="T2_CH_CERN",
-                    campaign_id=config.campaign_id,
-                    run_id="T2_CH_CERN__T1_US_FNAL",
-                    job_id="T2_CH_CERN__T1_US_FNAL__0",
-                )
-            ]
-        ),
+        backend,
         validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
@@ -1669,6 +1725,235 @@ def test_a_short_remove_count_leaves_that_source_unprepared(
     cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
     assert "/store/mc/old.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
     assert not (cern / "job_1.csv").exists()
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 1_000.0,
+        desired=_running_desired(0.2),
+    )
+    assert not (cern / "job_1.csv").exists()
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+
+
+def test_pending_release_is_saved_before_the_next_queue_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.replicas import FileRecord
+    from tckestrel.run import TickResult, _one_pass, load_state, state_path
+    from tckestrel.scheduler import SchedulerError
+
+    config = _running_home(tmp_path, rate_gbps=0.2)
+    _write_complete_list(tmp_path, "/store/mc/old.root")
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            yield FileRecord(
+                lfn="/store/mc/next.root",
+                size_bytes=100_000_000_000,
+                rse=rse,
+            )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    class Keeps(_Backend):
+        def remove_jobs(self, ids: list[str]) -> int:
+            marked = set(ids)
+            self.jobs = [
+                JobRecord(
+                    id=job.id,
+                    status="Removed",
+                    dest=job.dest,
+                    source=job.source,
+                    campaign_id=job.campaign_id,
+                    run_id=job.run_id,
+                    job_id=job.job_id,
+                )
+                if job.id in marked
+                else job
+                for job in self.jobs
+            ]
+            return len(ids)
+
+    def fail_query(*args: object, **kwargs: object) -> TickResult:
+        assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+        raise SchedulerError("queue query failed")
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr("tckestrel.run.run_tick", fail_query)
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    backend = Keeps(
+        [
+            JobRecord(
+                id="9.0",
+                status="Running",
+                dest="T1_US_FNAL",
+                source="T2_CH_CERN",
+                campaign_id=config.campaign_id,
+                run_id="T2_CH_CERN__T1_US_FNAL",
+                job_id="T2_CH_CERN__T1_US_FNAL__0",
+            )
+        ]
+    )
+    with pytest.raises(SchedulerError):
+        _one_pass(
+            config,
+            [],
+            backend,
+            validate=False,
+            clock=lambda: 1_000.0,
+            desired=_running_desired(0.2),
+        )
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 1_000.0,
+        desired=_running_desired(0.2),
+    )
+    cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
+    assert not (cern / "job_1.csv").exists()
+    assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+
+
+def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.controller import LoopState
+    from tckestrel.replicas import FileRecord
+    from tckestrel.run import _one_pass, load_state, save_state, state_path
+
+    config = _running_home(tmp_path, rate_gbps=0.2)
+    _write_complete_list(tmp_path, "/store/mc/old.root")
+    desired = _running_desired(0.2)
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            yield FileRecord(
+                lfn="/store/mc/next.root",
+                size_bytes=100_000_000_000,
+                rse=rse,
+            )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    class Keeps(_Backend):
+        def remove_jobs(self, ids: list[str]) -> int:
+            self.removed.extend(ids)
+            marked = set(ids)
+            kept: list[JobRecord] = []
+            for job in self.jobs:
+                if job.id not in marked:
+                    kept.append(job)
+                    continue
+                kept.append(
+                    JobRecord(
+                        id=job.id,
+                        status="Removed",
+                        dest=job.dest,
+                        source=job.source,
+                        campaign_id=job.campaign_id,
+                        run_id=job.run_id,
+                        job_id=job.job_id,
+                    )
+                )
+            self.jobs = kept
+            return len(ids)
+
+    submitted_indexes: list[int] = []
+
+    def record_submit(
+        config: object,
+        source: str,
+        dest: str,
+        **kwargs: object,
+    ) -> None:
+        submitted_indexes.append(int(kwargs["index"]))
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr("tckestrel.run.ensure_payload", lambda config: object())
+    monkeypatch.setattr("tckestrel.run.default_backend", lambda: object())
+    monkeypatch.setattr("tckestrel.run.submit_cell", record_submit)
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    save_state(
+        state_path(config),
+        LoopState(
+            started_at=0.0,
+            prepared_at=1_000.0,
+            prepared_snapshot=desired.name,
+        ),
+    )
+    backend = Keeps(
+        [
+            JobRecord(
+                id="9.0",
+                status="Running",
+                dest="T1_US_FNAL",
+                source="T2_CH_CERN",
+                campaign_id=config.campaign_id,
+                run_id="T2_CH_CERN__T1_US_FNAL",
+                job_id="T2_CH_CERN__T1_US_FNAL__0",
+            )
+        ]
+    )
+    for _ in range(2):
+        _one_pass(
+            config,
+            [],
+            backend,
+            validate=False,
+            clock=lambda: 1_000.0,
+            desired=desired,
+        )
+        cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
+        assert not (cern / "job_1.csv").exists()
+        assert submitted_indexes == []
+        assert load_state(state_path(config), 1_000.0).pending_release[0].id == "9.0"
+    backend.jobs.clear()
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 1_000.0,
+        desired=desired,
+    )
+    cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
+    assert (cern / "job_1.csv").exists()
+    assert submitted_indexes == [0, 1]
+    assert load_state(state_path(config), 1_000.0).pending_release == []
 
 
 def test_blocked_source_keeps_the_refresh_due(
@@ -1831,8 +2116,19 @@ def test_blocked_source_keeps_the_refresh_due(
         clock=lambda: 1_060.0,
         desired=desired,
     )
+    assert "/store/mc/old.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
+    assert load_state(state_path(config), 1_060.0).pending_release[0].id == "9.0"
+    assert load_state(state_path(config), 1_060.0).prepared_snapshot == ""
+    _one_pass(
+        config,
+        [],
+        backend,
+        validate=False,
+        clock=lambda: 1_120.0,
+        desired=desired,
+    )
     assert "/store/mc/new.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
-    assert load_state(state_path(config), 1_060.0).prepared_snapshot == desired.name
+    assert load_state(state_path(config), 1_120.0).prepared_snapshot == desired.name
 
 
 def _running_home(tmp_path: Path, rate_gbps: float = 0.1):

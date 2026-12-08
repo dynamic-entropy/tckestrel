@@ -97,7 +97,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{status}}",
           "refId": "A"
         }
@@ -144,7 +144,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (dest, status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (dest, status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -235,7 +235,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
+          "expr": "count(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})) or vector(0)",
           "refId": "A"
         }
       ],
@@ -293,7 +293,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
+          "expr": "avg(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})) or vector(0)",
           "refId": "A"
         }
       ],
@@ -350,7 +350,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})) or vector(0)",
+          "expr": "max(sum by (machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})) or vector(0)",
           "refId": "A"
         }
       ],
@@ -362,7 +362,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "**Workers and Running jobs by site**\n\nNode count and Running-job count for each asked dest. Idle jobs are left out.\n\nLegend: dest series",
+      "description": "**Workers and Running jobs by site**\n\nDistinct worker nodes and Running-job count for each asked dest. A machine that runs jobs for more than one source counts once. Idle jobs are left out.\n\nLegend: dest series",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -406,7 +406,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "tckestrel_worker_nodes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
+          "expr": "count by (dest) (sum by (dest, machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))",
           "legendFormat": "{{dest}} nodes",
           "refId": "A"
         },
@@ -415,7 +415,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (dest) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (dest) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{dest}} jobs",
           "refId": "B"
         }
@@ -468,7 +468,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
+          "expr": "tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}",
           "format": "table",
           "instant": true,
           "refId": "A"
@@ -589,7 +589,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (dest) (tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "avg by (dest) (tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{dest}}",
           "refId": "A"
         },
@@ -689,7 +689,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (dest) (tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "avg by (dest) (tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{dest}}",
           "refId": "A"
         },
@@ -789,7 +789,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (dest) (tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "avg by (dest) (tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{dest}}",
           "refId": "A"
         },
@@ -867,7 +867,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_target_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (source, dest) (tckestrel_loop_target_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{source}} {{dest}} target",
           "refId": "A"
         },
@@ -876,7 +876,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_achieved_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (source, dest) (tckestrel_loop_achieved_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{source}} {{dest}} achieved",
           "refId": "B"
         },
@@ -885,7 +885,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_credited_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (source, dest) (tckestrel_loop_credited_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{source}} {{dest}} credited",
           "refId": "C"
         }
@@ -942,7 +942,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_submit{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (source, dest) (tckestrel_loop_submit{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{source}} {{dest}} submit",
           "refId": "A"
         },
@@ -951,7 +951,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_remove{job=~\"$job\", campaign_id=~\"$campaign_id\"})",
+          "expr": "sum by (source, dest) (tckestrel_loop_remove{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
           "legendFormat": "{{source}} {{dest}} remove",
           "refId": "B"
         }
@@ -1021,6 +1021,54 @@
         "name": "campaign_id",
         "query": {
           "query": "label_values(tckestrel_jobs{job=~\"$job\"}, campaign_id)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"}, source)",
+        "includeAll": true,
+        "label": "source",
+        "multi": true,
+        "name": "source",
+        "query": {
+          "query": "label_values(tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"}, source)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "definition": "label_values(tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"}, dest)",
+        "includeAll": true,
+        "label": "dest",
+        "multi": true,
+        "name": "dest",
+        "query": {
+          "query": "label_values(tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\"}, dest)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 2,

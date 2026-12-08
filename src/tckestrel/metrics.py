@@ -46,6 +46,7 @@ def _running_values(jobs: list[JobRecord], attr: str) -> list[tuple[JobRecord, f
 def _usage_labels(campaign_id: str, job: JobRecord) -> str:
     return _labels(
         campaign_id=campaign_id,
+        source=job.source or "unknown",
         dest=job.dest or "unknown",
         cluster=job.id,
     )
@@ -58,7 +59,8 @@ def encode_metrics(
 ) -> str:
     """Prometheus text for one campaign scrape.
 
-    Usage gauges are one series per Running job (``dest`` + ``cluster``).
+    Usage gauges are one series per Running job (``source``, ``dest``, and
+    ``cluster``). Worker counts are split by source as well as dest.
     Requested gauges stay one series per campaign. ``cells`` are the pairs
     this tick is reporting. Each is written at 0 for every queue status the
     jobs do not currently hold, so a stop does not leave the previous count.
@@ -94,32 +96,36 @@ def encode_metrics(
         labels = _labels(campaign_id=campaign_id, reason=reason)
         lines.append(f"tckestrel_job_holds{labels} {holds[reason]}")
 
-    on_worker: Counter[tuple[str, str]] = Counter()
+    on_worker: Counter[tuple[str, str, str]] = Counter()
     for job in jobs:
         if job.status != "Running":
             continue
         machine = worker_node(job.remote_host)
         if machine is None:
             continue
-        on_worker[(job.dest or "unknown", machine)] += 1
+        on_worker[(job.source or "unknown", job.dest or "unknown", machine)] += 1
     lines.append(
-        "# HELP tckestrel_worker_nodes Distinct worker nodes with Running jobs, by asked dest."
+        "# HELP tckestrel_worker_nodes Distinct worker nodes with Running jobs, by source and asked dest."
     )
     lines.append("# TYPE tckestrel_worker_nodes gauge")
-    nodes: Counter[str] = Counter()
-    for dest, _machine in on_worker:
-        nodes[dest] += 1
-    for dest in sorted(nodes):
-        labels = _labels(campaign_id=campaign_id, dest=dest)
-        lines.append(f"tckestrel_worker_nodes{labels} {nodes[dest]}")
+    nodes: Counter[tuple[str, str]] = Counter()
+    for source, dest, _machine in on_worker:
+        nodes[(source, dest)] += 1
+    for source, dest in sorted(nodes):
+        labels = _labels(campaign_id=campaign_id, source=source, dest=dest)
+        lines.append(f"tckestrel_worker_nodes{labels} {nodes[(source, dest)]}")
     lines.append(
         "# HELP tckestrel_jobs_on_worker Running jobs on one worker node. "
         "machine is RemoteHost after @."
     )
     lines.append("# TYPE tckestrel_jobs_on_worker gauge")
-    for dest, machine in sorted(on_worker):
-        labels = _labels(campaign_id=campaign_id, dest=dest, machine=machine)
-        lines.append(f"tckestrel_jobs_on_worker{labels} {on_worker[(dest, machine)]}")
+    for source, dest, machine in sorted(on_worker):
+        labels = _labels(
+            campaign_id=campaign_id, source=source, dest=dest, machine=machine
+        )
+        lines.append(
+            f"tckestrel_jobs_on_worker{labels} {on_worker[(source, dest, machine)]}"
+        )
 
     mem_req = _first(jobs, "request_memory_mb")
     lines.append(

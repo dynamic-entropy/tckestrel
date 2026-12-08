@@ -16,9 +16,11 @@ from tckestrel.cache import PrefixCache
 from tckestrel.campaign import CampaignError
 from tckestrel.config import Config, ConfigError, load_config
 from tckestrel.controller import (
+    QUEUE_STATUS,
     CellAction,
     LoopError,
     LoopState,
+    PendingRelease,
     absent_links,
     commit_state,
     format_tick,
@@ -89,7 +91,9 @@ def run_tick(
     submit_one: Callable[[str, str, int], None],
 ) -> TickResult:
     """Reconcile the live queue, decide, remove faults, submit the deficit."""
-    live = _reconcile(condor, config.campaign_id)
+    live = _hold_pending(
+        _reconcile(condor, config.campaign_id), state, config.campaign_id
+    )
     _remove_absent(condor, config.campaign_id, cells, live)
     absent = set(absent_links(cells, live))
     visible = [job for job in live if (job.source, job.dest) not in absent]
@@ -111,16 +115,58 @@ def _remove_absent(
         remover(campaign_id, source, dest)
 
 
+def _queue(condor: object, campaign_id: str) -> list[JobRecord]:
+    """Every job the schedd still lists, including Removed."""
+    query = getattr(condor, "query", None)
+    if query is None:
+        raise LoopError("job backend has no query")
+    return list(query(campaign_id))
+
+
 def _reconcile(condor: object, campaign_id: str) -> list[JobRecord]:
     """Return jobs that still hold a slot, plus a Completed job not yet in history.
 
     ``condor_q`` can still list a job as Removed while the schedd finishes
-    ``condor_rm``. That job is already gone.
+    ``condor_rm``. That status is not a slot. A job removed because its
+    submitted list could not be read stays in ``pending_release`` until this
+    query no longer lists its id.
     """
-    query = getattr(condor, "query", None)
-    if query is None:
-        raise LoopError("job backend has no query")
-    return jobs_in_queue(list(query(campaign_id)))
+    return jobs_in_queue(_queue(condor, campaign_id))
+
+
+def _drop_finished_releases(state: LoopState, queued: list[JobRecord]) -> None:
+    """Forget a marked job once the schedd no longer lists it."""
+    present = {job.id for job in queued}
+    state.pending_release = [
+        item for item in state.pending_release if item.id in present
+    ]
+
+
+def _hold_pending(
+    live: list[JobRecord], state: LoopState, campaign_id: str
+) -> list[JobRecord]:
+    """Keep a marked index occupied while its id is still pending.
+
+    The queue read may already have dropped Removed, or the remove may have
+    taken the id out of a test backend. The index stays taken either way.
+    """
+    occupying = {job.id for job in live if job.status in QUEUE_STATUS}
+    held: list[JobRecord] = []
+    for item in state.pending_release:
+        if item.id in occupying:
+            continue
+        held.append(
+            JobRecord(
+                id=item.id,
+                status="Running",
+                dest=item.dest,
+                source=item.source,
+                campaign_id=campaign_id,
+                run_id=f"{item.source}__{item.dest}",
+                job_id=f"{item.source}__{item.dest}__{item.index}",
+            )
+        )
+    return live + held
 
 
 def _apply(
@@ -226,10 +272,14 @@ def _one_pass(
         held: dict[str, set[str]] = {}
         blocked: set[str] = set()
         if desired is not None:
-            held, lost = _held_lfns(
-                active.home, _reconcile(backend, active.campaign_id)
-            )
-            blocked = _release_unreadable(backend, lost)
+            queued = _queue(backend, active.campaign_id)
+            pending_before = [item.id for item in state.pending_release]
+            _drop_finished_releases(state, queued)
+            held, lost = _held_lfns(active.home, jobs_in_queue(queued))
+            blocked = _release_unreadable(backend, lost, state)
+            if [item.id for item in state.pending_release] != pending_before:
+                save_state(path, state)
+            blocked.update(item.source for item in state.pending_release)
             cells = _running_cells(
                 active,
                 desired,
@@ -310,9 +360,10 @@ def _held_lfns(
 
     Completed jobs are not included. Their files can be assigned again.
     The list is queued jobs whose ``files_<index>.txt`` is missing or
-    unreadable. The caller removes those jobs before prepare, so their
-    unknown LFNs are no longer in use. A ``job_N.csv`` on disk is not a
-    substitute for that file.
+    unreadable. The caller marks those jobs for removal. Their source stays
+    unprepared, and the index stays occupied, until a later queue query no
+    longer lists the id. A ``job_N.csv`` on disk is not a substitute for
+    that file.
     """
     from tckestrel.controller import QUEUE_STATUS, parse_job_index
     from tckestrel.home import job_dir
@@ -357,15 +408,44 @@ def _held_lfns(
     return held, lost
 
 
-def _release_unreadable(backend: object, jobs: list[JobRecord]) -> set[str]:
-    """Remove queued jobs whose submitted file list cannot be read.
+def _remember_pending(state: LoopState, jobs: list[JobRecord]) -> set[str]:
+    """Record each id. A later pass drops it once the queue no longer lists it.
 
-    The returned set is sources that still have such a job. Prepare skips
-    those sources. A source whose jobs were removed is prepared on this
-    pass, and the tick submits the freed indexes.
+    The returned set is sources whose index could not be parsed. Those stay
+    blocked for this pass only.
     """
     from tckestrel.controller import parse_job_index
 
+    known = {item.id for item in state.pending_release}
+    blocked_now: set[str] = set()
+    for job in jobs:
+        index = parse_job_index(job)
+        if index is None or job.id in known:
+            if index is None:
+                blocked_now.add(job.source)
+            continue
+        state.pending_release.append(
+            PendingRelease(
+                id=job.id, source=job.source, dest=job.dest, index=index
+            )
+        )
+        known.add(job.id)
+    return blocked_now
+
+
+def _release_unreadable(
+    backend: object, jobs: list[JobRecord], state: LoopState
+) -> set[str]:
+    """Mark queued jobs whose submitted file list cannot be read.
+
+    The returned set is sources that still have such a job. Prepare skips
+    those sources. Once ``remove_jobs`` has been called, every requested id
+    is recorded, including when the count is short or the call raises: the
+    schedd may already have accepted some of them. The caller writes that
+    record before prepare or the next queue query, and keeps the source
+    unprepared and the index occupied until a later query no longer lists
+    the id.
+    """
     if not jobs:
         return set()
     sources = {job.source for job in jobs}
@@ -379,11 +459,13 @@ def _release_unreadable(backend: object, jobs: list[JobRecord]) -> set[str]:
     try:
         removed = remover([job.id for job in jobs])
     except (SchedulerError, LoopError, OSError) as exc:
+        _remember_pending(state, jobs)
         log.warning(
             "prepare: could not remove jobs whose submitted file list could not be read (%s)",
             exc,
         )
         return sources
+    blocked_now = _remember_pending(state, jobs)
     if not isinstance(removed, int) or removed < len(jobs):
         log.warning(
             "prepare: marked %s of %s jobs for removal; leaving those sources unprepared",
@@ -391,6 +473,8 @@ def _release_unreadable(backend: object, jobs: list[JobRecord]) -> set[str]:
             len(jobs),
         )
         return sources
+    from tckestrel.controller import parse_job_index
+
     for job in jobs:
         log.warning(
             "prepare: removed %s,%s index %s; its submitted file list could not be read",
@@ -398,7 +482,7 @@ def _release_unreadable(backend: object, jobs: list[JobRecord]) -> set[str]:
             job.dest,
             parse_job_index(job),
         )
-    return set()
+    return blocked_now
 
 
 def _prepare_reason(state: LoopState, snapshot: str, now: float) -> str | None:

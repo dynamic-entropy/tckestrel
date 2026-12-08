@@ -63,17 +63,17 @@ def test_encode_running_per_job_usage() -> None:
     assert 'status="Running"} 1' in text
     assert "tckestrel_job_dest_mismatch" not in text
     assert (
-        f'tckestrel_memory_usage_bytes{{campaign_id="camp",dest="T2_ES_CIEMAT",'
-        f'cluster="1.0"}} {200 * MIB:.0f}'
+        f'tckestrel_memory_usage_bytes{{campaign_id="camp",source="T2_CH_CERN",'
+        f'dest="T2_ES_CIEMAT",cluster="1.0"}} {200 * MIB:.0f}'
     ) in text
     assert (
-        f'tckestrel_memory_usage_bytes{{campaign_id="camp",dest="T2_IT_Rome",'
-        f'cluster="2.0"}} {412 * MIB:.0f}'
+        f'tckestrel_memory_usage_bytes{{campaign_id="camp",source="T2_CH_CERN",'
+        f'dest="T2_IT_Rome",cluster="2.0"}} {412 * MIB:.0f}'
     ) in text
-    assert 'tckestrel_cpus_usage{campaign_id="camp",dest="T2_ES_CIEMAT",cluster="1.0"} 0.2' in text
-    assert 'tckestrel_cpus_usage{campaign_id="camp",dest="T2_IT_Rome",cluster="2.0"} 0.9' in text
-    assert f'tckestrel_disk_usage_bytes{{campaign_id="camp",dest="T2_ES_CIEMAT",cluster="1.0"}} {1000 * 1024:.0f}' in text
-    assert f'tckestrel_disk_usage_bytes{{campaign_id="camp",dest="T2_IT_Rome",cluster="2.0"}} {5000 * 1024:.0f}' in text
+    assert 'tckestrel_cpus_usage{campaign_id="camp",source="T2_CH_CERN",dest="T2_ES_CIEMAT",cluster="1.0"} 0.2' in text
+    assert 'tckestrel_cpus_usage{campaign_id="camp",source="T2_CH_CERN",dest="T2_IT_Rome",cluster="2.0"} 0.9' in text
+    assert f'tckestrel_disk_usage_bytes{{campaign_id="camp",source="T2_CH_CERN",dest="T2_ES_CIEMAT",cluster="1.0"}} {1000 * 1024:.0f}' in text
+    assert f'tckestrel_disk_usage_bytes{{campaign_id="camp",source="T2_CH_CERN",dest="T2_IT_Rome",cluster="2.0"}} {5000 * 1024:.0f}' in text
     assert 'tckestrel_cpus_usage{campaign_id="camp"} 0.9' not in text
     assert f'tckestrel_memory_requested_bytes{{campaign_id="camp"}} {1024 * MIB:.0f}' in text
 
@@ -94,14 +94,14 @@ def test_encode_worker_nodes_groups_slots_on_one_host() -> None:
         ],
         "camp",
     )
-    assert 'tckestrel_worker_nodes{campaign_id="camp",dest="T2_ES_CIEMAT"} 1' in text
-    assert 'tckestrel_worker_nodes{campaign_id="camp",dest="T2_IT_Rome"} 1' in text
+    assert 'tckestrel_worker_nodes{campaign_id="camp",source="T2_CH_CERN",dest="T2_ES_CIEMAT"} 1' in text
+    assert 'tckestrel_worker_nodes{campaign_id="camp",source="T2_CH_CERN",dest="T2_IT_Rome"} 1' in text
     assert (
-        'tckestrel_jobs_on_worker{campaign_id="camp",dest="T2_ES_CIEMAT",'
+        'tckestrel_jobs_on_worker{campaign_id="camp",source="T2_CH_CERN",dest="T2_ES_CIEMAT",'
         'machine="wn-a.example"} 2'
     ) in text
     assert (
-        'tckestrel_jobs_on_worker{campaign_id="camp",dest="T2_IT_Rome",'
+        'tckestrel_jobs_on_worker{campaign_id="camp",source="T2_CH_CERN",dest="T2_IT_Rome",'
         'machine="wn-b.example"} 1'
     ) in text
     assert "wn-idle" not in text
