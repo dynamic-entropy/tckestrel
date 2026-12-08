@@ -455,6 +455,7 @@ def test_oracle_catalog_reads_replicas_on_the_rse() -> None:
         ("/store/mc/b.root", 4),
     ]
     assert "replicas" in conn.sql[0]
+    assert "lock_cnt > 0" in conn.sql[0]
     assert "dataset_locks" not in conn.sql[0]
     assert "contents" not in conn.sql[0]
     assert conn.binds[0] == {"rse": "T2_CH_CERN"}

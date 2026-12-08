@@ -48,14 +48,17 @@ WHERE r.rse = :rse
   AND p.read_wan > 0
 """
 
-# Available files on one RSE. No dataset join and no sort: the caller stops
-# pulling once the byte budget is filled, which closes this cursor.
-# tier_re, when set, keeps LFNs whose path has that data-tier segment.
+# Available, locked files on one RSE. No dataset join and no sort: the caller
+# stops pulling once the byte budget is filled, which closes this cursor.
+# lock_cnt is the number of rule locks on this replica. Unlocked rows stay
+# state A until the reaper deletes them. tier_re, when set, keeps LFNs whose
+# path has that data-tier segment.
 REPLICAS_SQL = f"""
 SELECT rep.name, rep.bytes
 FROM {SCHEMA}.replicas rep
 WHERE rep.rse_id = (SELECT id FROM {SCHEMA}.rses WHERE rse = :rse)
   AND rep.state = 'A'
+  AND rep.lock_cnt > 0
   AND rep.scope = 'cms'
   AND rep.bytes > 0
 """
@@ -93,7 +96,7 @@ def connect_rucio() -> object:
 
 
 class OracleCatalog:
-    """Available file replicas on one RSE."""
+    """Available file replicas on one RSE that a rule still locks."""
 
     def __init__(self, connection: object, progress: object | None = None) -> None:
         self.connection = connection
