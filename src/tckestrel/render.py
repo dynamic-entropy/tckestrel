@@ -18,6 +18,8 @@ from tckestrel.rucio_backend import RucioBackend
 FILELIST_NAME = "files.txt"
 WORKLOAD_NAME = "job.json"
 MAX_INFLIGHT = 16
+# Slowest rate one in-flight transfer may run and still finish inside its timeout.
+MIN_ACCEPT_BPS = 1_000_000
 Validator = Callable[[Path, Path], None]
 
 
@@ -55,6 +57,17 @@ def format_si_bit_rate(gbps: float) -> str:
         if value >= 1 and abs(value - round(value)) < 1e-6:
             return f"{int(round(value))}{unit}"
     return f"{int(round(bits))}bps"
+
+
+def timeout_s_at_min_rate(nbytes: int) -> int:
+    """Whole seconds to move ``nbytes`` at 1 Mbps, rounded up.
+
+    One in-flight transfer. 512 MB is 4096 s. 16 MiB is 135 s.
+    """
+    if nbytes < 1:
+        raise RenderError("byte count must be >= 1")
+    bits = nbytes * 8
+    return max(1, (bits + MIN_ACCEPT_BPS - 1) // MIN_ACCEPT_BPS)
 
 
 def format_duration(seconds: int) -> str:
@@ -163,10 +176,12 @@ def build_workload(
             }
         ],
         "client_tuning": {
-            "session_timeout": "60s",
+            "session_timeout": format_duration(
+                timeout_s_at_min_rate(config.plan.max_session_bytes)
+            ),
             "connection_window": 15,
             "connection_retry": 2,
-            "request_timeout": 60,
+            "request_timeout": timeout_s_at_min_rate(config.plan.read_size_bytes),
         },
         "metrics": {
             "job_id": job_id,

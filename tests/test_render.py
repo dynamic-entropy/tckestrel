@@ -11,6 +11,7 @@ from tckestrel.render import (
     format_si_bit_rate,
     format_size,
     format_target_rate,
+    timeout_s_at_min_rate,
     render_cell,
     validate_workload,
     workload_seed,
@@ -27,6 +28,13 @@ def test_format_si_bit_rate() -> None:
     assert format_si_bit_rate(0.1) == "100Mbps"
     assert format_si_bit_rate(1.0) == "1Gbps"
     assert format_si_bit_rate(1.1) == "1100Mbps"
+
+
+def test_timeout_s_at_min_rate_is_one_mbps() -> None:
+    assert timeout_s_at_min_rate(512_000_000) == 4096
+    assert timeout_s_at_min_rate(16_777_216) == 135
+    assert timeout_s_at_min_rate(32_000_000) == 256
+    assert timeout_s_at_min_rate(8_000_000) == 64
 
 
 def test_format_duration() -> None:
@@ -137,6 +145,9 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     assert target["read_pattern"]["read_size"] == "8MB"
     assert target["read_pattern"]["max_session_bytes"] == "32MB"
     assert target["read_pattern"]["max_inflight"] == 16
+    tuning = result.workload["client_tuning"]
+    assert tuning["session_timeout"] == "256s"
+    assert tuning["request_timeout"] == 64
     assert result.workload["metrics"]["job_id"] == "render.0"
     assert result.workload["metrics"]["interval"] == "30s"
     assert result.workload["metrics"]["prom_path"] == "/home/grid/rchauhan/prom/"
