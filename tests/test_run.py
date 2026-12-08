@@ -1033,6 +1033,394 @@ def test_ensure_file_lists_rebuilds_a_tier_mismatch(
     assert "PREMIX" in (lists / "links.csv").read_text(encoding="utf-8")
 
 
+def test_prepare_reason_is_a_new_snapshot_or_an_hour() -> None:
+    from tckestrel.controller import LoopState
+    from tckestrel.run import PREPARE_INTERVAL_S, _prepare_reason
+
+    state = LoopState(started_at=0.0, prepared_at=1_000.0, prepared_snapshot="snap-a")
+    assert _prepare_reason(state, "snap-b", 1_000.0) == "snapshot"
+    assert _prepare_reason(state, "snap-a", 1_000.0 + PREPARE_INTERVAL_S) == "hour"
+    assert _prepare_reason(state, "snap-a", 1_000.0 + PREPARE_INTERVAL_S - 1) is None
+
+
+def test_running_pass_leaves_complete_lists_until_the_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tckestrel.controller import LoopState
+    from tckestrel.desired import DesiredState
+    from tckestrel.log import configure
+    from tckestrel.matrix import Cell
+    from tckestrel.run import TickResult, _one_pass, save_state, state_path
+
+    configure("INFO")
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/old.root")
+    now = 10_000.0
+    save_state(
+        state_path(config),
+        LoopState(
+            started_at=0.0,
+            prepared_at=now - 60,
+            prepared_snapshot="2026-12-07T210000Z",
+        ),
+    )
+
+    def fail_refresh(*args: object, **kwargs: object) -> None:
+        raise AssertionError("prepare ran inside the hour")
+
+    monkeypatch.setattr("tckestrel.run._prepare_refresh", fail_refresh)
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    _one_pass(
+        config,
+        [],
+        _Backend(),
+        validate=False,
+        clock=lambda: now,
+        desired=_running_desired(),
+    )
+    text = (
+        tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert "/store/mc/old.root" in text
+    assert "refreshing file lists" not in capsys.readouterr().err
+
+
+def test_running_pass_rewrites_lists_on_a_snapshot_and_each_hour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tckestrel.controller import LoopState
+    from tckestrel.log import configure
+    from tckestrel.replicas import FileRecord
+    from tckestrel.run import TickResult, _one_pass, load_state, save_state, state_path
+
+    configure("INFO")
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/old.root")
+    now = 20_000.0
+    save_state(
+        state_path(config),
+        LoopState(started_at=0.0, prepared_at=now, prepared_snapshot="older-snapshot"),
+    )
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            yield FileRecord(
+                lfn="/store/mc/fresh.root",
+                size_bytes=100_000_000_000,
+                rse=rse,
+            )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    _one_pass(
+        config,
+        [],
+        _Backend(),
+        validate=False,
+        clock=lambda: now,
+        desired=_running_desired(),
+    )
+    text = (
+        tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert "/store/mc/fresh.root" in text
+    assert "/store/mc/old.root" not in text
+    assert "refreshing file lists (snapshot)" in capsys.readouterr().err
+    saved = load_state(state_path(config), now)
+    assert saved.prepared_snapshot == "2026-12-07T210000Z"
+    assert saved.prepared_at == now
+
+    _write_complete_list(tmp_path, "/store/mc/hour.root")
+    later = now + 3600
+    _one_pass(
+        config,
+        [],
+        _Backend(),
+        validate=False,
+        clock=lambda: later,
+        desired=_running_desired(),
+    )
+    hour_text = (
+        tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert "/store/mc/fresh.root" in hour_text
+    assert "/store/mc/hour.root" not in hour_text
+    assert "refreshing file lists (hour)" in capsys.readouterr().err
+    assert load_state(state_path(config), later).prepared_at == later
+
+
+def test_refresh_keeps_lists_when_the_catalog_is_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.controller import LoopState
+    from tckestrel.replicas import FileRecord
+    from tckestrel.run import TickResult, _one_pass, load_state, save_state, state_path
+
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/keep.root")
+    now = 5_000.0
+    save_state(
+        state_path(config),
+        LoopState(started_at=0.0),
+    )
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            yield FileRecord(lfn="/store/mc/tiny.root", size_bytes=1, rse=rse)
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    calls = {"n": 0}
+
+    def connect() -> Conn:
+        calls["n"] += 1
+        return Conn()
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", connect)
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    _one_pass(
+        config,
+        [],
+        _Backend(),
+        validate=False,
+        clock=lambda: now,
+        desired=_running_desired(),
+    )
+    text = (
+        tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert "/store/mc/keep.root" in text
+    saved = load_state(state_path(config), now)
+    assert saved.prepared_at is None
+    assert saved.prepared_snapshot == ""
+    _one_pass(
+        config,
+        [],
+        _Backend(),
+        validate=False,
+        clock=lambda: now,
+        desired=_running_desired(),
+    )
+    assert calls["n"] == 2
+
+
+def test_a_pass_reads_the_queue_while_holding_the_list_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    from tckestrel.controller import LoopState
+    from tckestrel.run import TickResult, _one_pass, save_state, state_path
+
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/old.root")
+    now = 10_000.0
+    save_state(
+        state_path(config),
+        LoopState(
+            started_at=0.0,
+            prepared_at=now - 60,
+            prepared_snapshot="2026-12-07T210000Z",
+        ),
+    )
+    depth = {"n": 0}
+    seen = {"depth": None}
+    real_lock = __import__("tckestrel.run", fromlist=["_prepare_lock"])._prepare_lock
+
+    @contextmanager
+    def counting(home):
+        depth["n"] += 1
+        try:
+            with real_lock(home):
+                yield
+        finally:
+            depth["n"] -= 1
+
+    class Watching(_Backend):
+        def query(self, campaign_id: str) -> list[JobRecord]:
+            seen["depth"] = depth["n"]
+            return []
+
+    monkeypatch.setattr("tckestrel.run._prepare_lock", counting)
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    _one_pass(
+        config,
+        [],
+        Watching(),
+        validate=False,
+        clock=lambda: now,
+        desired=_running_desired(),
+    )
+    assert seen["depth"] == 1
+
+
+def test_refresh_does_not_assign_a_queued_jobs_lfn_to_another_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.replicas import FileRecord
+    from tckestrel.run import TickResult, _one_pass
+    from tckestrel.scheduler import JobRecord
+
+    config = _running_home(tmp_path, rate_gbps=0.2)
+    submitted = (
+        tmp_path
+        / "run"
+        / "jobs"
+        / "T2_CH_CERN__T1_US_FNAL"
+        / "0"
+        / "files_0.txt"
+    )
+    submitted.parent.mkdir(parents=True)
+    submitted.write_text("/eos/cms/store/mc/held.root\n", encoding="utf-8")
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            for name in ("held.root", "a.root", "b.root"):
+                yield FileRecord(
+                    lfn=f"/store/mc/{name}",
+                    size_bytes=100_000_000_000,
+                    rse=rse,
+                )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr(
+        "tckestrel.run.run_tick",
+        lambda *args, **kwargs: TickResult(actions=[], live_jobs=[]),
+    )
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    _one_pass(
+        config,
+        [],
+        _Backend(
+            [
+                JobRecord(
+                    id="1.0",
+                    status="Running",
+                    dest="T1_US_FNAL",
+                    source="T2_CH_CERN",
+                    campaign_id=config.campaign_id,
+                    run_id="T2_CH_CERN__T1_US_FNAL",
+                    job_id="T2_CH_CERN__T1_US_FNAL__0",
+                )
+            ]
+        ),
+        validate=False,
+        clock=lambda: 1_000.0,
+        desired=_running_desired(0.2),
+    )
+    directory = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"
+    lists = [
+        (directory / "job_0.csv").read_text(encoding="utf-8"),
+        (directory / "job_1.csv").read_text(encoding="utf-8"),
+    ]
+    assert all("held.root" not in text for text in lists)
+    combined = "\n".join(lists)
+    assert "/store/mc/a.root" in combined
+    assert "/store/mc/b.root" in combined
+
+
+def _running_home(tmp_path: Path, rate_gbps: float = 0.1):
+    from tckestrel.config import load_config
+
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        f"source,T1_US_FNAL\nT2_CH_CERN,{rate_gbps}\n", encoding="utf-8"
+    )
+    return load_config(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=matrix,
+                plan={"target_rate_gbps": 0.1},
+                submit={"prom_path": str(tmp_path / "prom")},
+            )
+        )
+    )
+
+
+def _running_desired(rate_gbps: float = 0.1):
+    from tckestrel.desired import DesiredState
+    from tckestrel.matrix import Cell
+
+    return DesiredState(
+        name="2026-12-07T210000Z",
+        state="running",
+        reason="start",
+        cells=(Cell("T2_CH_CERN", "T1_US_FNAL", rate_gbps),),
+    )
+
+
+def _write_complete_list(home: Path, lfn: str) -> None:
+    directory = home / "prepare" / "T2_CH_CERN__T1_US_FNAL"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "job_0.csv").write_text(
+        f"lfn,bytes,rse\n{lfn},100000000000,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+
+
 def _loop_yaml(
     tmp_path: Path,
     fixtures_dir: Path,

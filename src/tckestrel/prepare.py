@@ -444,12 +444,14 @@ def assign_cells(
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    held: dict[str, set[str]] | None = None,
 ) -> list[AssignedCell]:
     """Give every job on a source a disjoint list of at least ``bytes_per_job``.
 
     A positive ``target_rate_gbps`` sets ``X = R / target_rate_gbps``. ``0``
     keeps filling 100 GB lists from the shared source stream until one cannot
     be filled. Cells that share a source take those lists in matrix order.
+    ``held`` LFNs are already with a job in the queue and are not assigned.
     """
     if bytes_per_job < 1:
         raise PrepareError("bytes_per_job must be >= 1")
@@ -466,6 +468,7 @@ def assign_cells(
             bytes_per_job,
             target_rate_gbps,
             datasets or {},
+            held or {},
         )
     finally:
         for stream in streams.values():
@@ -503,10 +506,14 @@ def _fill_cells(
     bytes_per_job: int,
     target_rate_gbps: float,
     datasets: dict[tuple[str, str], tuple[str, ...]],
+    held: dict[str, set[str]],
 ) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
     # Destinations of one source share a reservation. A replica on another disk is a different read.
-    used: dict[str, set[str]] = {}
+    # ``held`` is files a queued job was submitted with. They stay reserved.
+    used: dict[str, set[str]] = {
+        source: set(lfns) for source, lfns in held.items()
+    }
     for source, dest, rate in cells:
         reserved = used.setdefault(source, set())
         tiers = datasets.get((source, dest), ())
@@ -777,6 +784,7 @@ def prepare_missing(
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    held: dict[str, set[str]] | None = None,
 ) -> None:
     """Write lists a cell is still short of. Existing ``job_N.csv`` files stay.
 
@@ -799,6 +807,8 @@ def prepare_missing(
         for source, dest, rate in cells:
             if source not in used_by_source:
                 used_by_source[source] = _used_lfns(lists, source)
+                if held:
+                    used_by_source[source].update(held.get(source, ()))
             try:
                 _prepare_one(
                     lists,

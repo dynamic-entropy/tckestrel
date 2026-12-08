@@ -49,6 +49,8 @@ class LoopState:
     submit_times: list[float] = field(default_factory=list)
     stopped: dict[str, str] = field(default_factory=dict)
     last_errors: dict[str, int] = field(default_factory=dict)
+    prepared_at: float | None = None
+    prepared_snapshot: str = ""
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -57,6 +59,8 @@ class LoopState:
             "submit_times": self.submit_times,
             "stopped": self.stopped,
             "last_errors": self.last_errors,
+            "prepared_at": self.prepared_at,
+            "prepared_snapshot": self.prepared_snapshot,
         }
 
     @classmethod
@@ -68,12 +72,22 @@ class LoopState:
             started_at = float(started)
         except (TypeError, ValueError):
             started_at = now
+        prepared_at = raw.get("prepared_at")
+        try:
+            prepared = None if prepared_at is None else float(prepared_at)
+        except (TypeError, ValueError):
+            prepared = None
+        snapshot = raw.get("prepared_snapshot", "")
+        if not isinstance(snapshot, str):
+            snapshot = ""
         return cls(
             started_at=started_at,
             next_index=_int_map(raw.get("next_index")),
             submit_times=_float_list(raw.get("submit_times")),
             stopped=_str_map(raw.get("stopped")),
             last_errors=_int_map(raw.get("last_errors")),
+            prepared_at=prepared,
+            prepared_snapshot=snapshot,
         )
 
 

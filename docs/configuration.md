@@ -98,7 +98,7 @@ For each matrix pair, every rule whose source and dest sets contain that pair is
 
 Pairs that share a source and the same resolved data-tier list share one replica query. `links.csv` records the tiers in `datasets`. A data tier is the `types` value (`PREMIX`, `AOD`), one LFN path segment. It is not the CMS site attribute `tier=2` inside an RSE expression.
 
-A running pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again. A job already in the queue keeps the list it was submitted with. The new `job_N.csv` is what the next submit of that index reads. A cell that is short is prepared again from the database.
+A running pass rewrites every cell's lists on disk when the adopted snapshot changes, and again one hour after the last rewrite, whether or not the matrix changed. The hour is measured from the start of that pass. A rewrite does not remove jobs and does not edit a job already in the queue. Idle, running, transferring, held, and suspended jobs keep the list they were submitted with. The new lists do not reuse an LFN from that submitted list. The new `job_N.csv` is what the next submit of that index reads. A cell the catalog cannot fill is not a completed rewrite, so the next pass tries again. A cell that is short is still prepared on the passes in between. A pass whose adopted rules select a different data-tier list deletes `job_*.csv` for that pair and prepares it again.
 
 ## `plan`
 
@@ -125,7 +125,7 @@ X = number of complete 100 GB job lists prepare wrote for that cell
 
 Prepare keeps pulling files for a source, in matrix order, until a list cannot reach 100 GB. That partial tail is unused. A cell with no complete list cannot be planned. There is no jobs knob. Cells that share a source take the remaining lists in matrix order.
 
-Each job receives its own files, `100_000_000_000` bytes (`SLICE_BYTES`), and no other job receives those files.
+Each job receives its own files, `100_000_000_000` bytes (`SLICE_BYTES`), and no other job receives those files. A rewrite leaves every LFN in the submitted `files_<index>.txt` of a job still in the queue (Idle, Running, Transferring, Held, or Suspended) with that job. Those LFNs are not written into another index. A completed job no longer holds its files.
 
 ### Derived values
 
@@ -155,7 +155,7 @@ campaign_ceiling = sum of X in the campaign
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
 | `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are invalid values of this key. |
 
-Changing `target_rate_gbps` changes `X` and `wall_s`. The running process prepares a cell again when the new `X` needs more files than the lists already on disk.
+Changing `target_rate_gbps` changes `X` and `wall_s`. That change is a new snapshot, so the next pass rewrites the lists. The pass also rewrites them one hour after the last rewrite.
 
 ## `payload`
 
@@ -230,12 +230,12 @@ Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when C
 
 ## The pass
 
-`tckestrel run` walks the adopted matrix. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits every free index on that pass, and never an index ≥ `X`. A removed job that is submitted again gets the same file list and starts again at the first file. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
+`tckestrel run` walks the adopted matrix. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits every free index on that pass, and never an index ≥ `X`. The next submit of an index reads the `job_N.csv` on disk and starts again at the first file. Prepare rewrites that file on disk when the snapshot changes and once an hour, so a later submit can get a new list. That rewrite does not remove jobs and does not change a job already in the queue. The pass reads the queue after it takes `prepare.lock`, so a submit still holding that lock is reserved before any list is replaced. The tick does not edit a running job’s `target_rate`, and it does not add jobs past `X` when the achieved rate is low.
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign.
 
 `tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `run/loop_state.json`. The campaign event log is `run/condor.log`. A job directory is `run/jobs/<source>__<dest>/<index>/`.
 
-Each pass follows `controlroom/latest`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`, resolved against the snapshot directory. Other relative paths resolve against the home. A snapshot whose `campaign_id`, `submit.condor_pool`, or `submit.condor_schedd` differs from `latest` is rejected. The home is not a YAML key, so a snapshot cannot move it. `running` submits every free index, prepares lists the adopted matrix is still short of, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` logs each matrix cell with `reason=stopped` and `remove` set to the jobs still in the queue, then runs `condor_rm` for the campaign when that queue is not empty. A failed queue query still runs that `condor_rm` and logs the failure instead of a cell line. A later pass logs the same cells with `remove=0` and leaves the process running. `condor_rm` exiting with `Couldn't find/remove all jobs` is an empty queue only after a query with the same constraint returns no jobs. A job that still matches stays an error. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
+Each pass follows `controlroom/latest`. `state` and `reason` are top-level keys on that controller. `state` is `running`, `paused`, or `stopped`, and `reason` is required. `matrix` must name the sibling `matrix.csv`, resolved against the snapshot directory. Other relative paths resolve against the home. A snapshot whose `campaign_id`, `submit.condor_pool`, or `submit.condor_schedd` differs from `latest` is rejected. The home is not a YAML key, so a snapshot cannot move it. `running` submits every free index, prepares lists the adopted matrix is still short of, rewrites every list when the snapshot changes, rewrites them again one hour after the last rewrite, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` logs each matrix cell with `reason=stopped` and `remove` set to the jobs still in the queue, then runs `condor_rm` for the campaign when that queue is not empty. A failed queue query still runs that `condor_rm` and logs the failure instead of a cell line. A later pass logs the same cells with `remove=0` and leaves the process running. `condor_rm` exiting with `Couldn't find/remove all jobs` is an empty queue only after a query with the same constraint returns no jobs. A job that still matches stays an error. A snapshot that fails to parse leaves the previous one in force. The first failure exits 2.
 
 Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A completed index is free on the next tick. Requirements already require `TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites`, so a matched job is at the matrix dest.

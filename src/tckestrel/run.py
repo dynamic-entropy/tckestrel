@@ -42,6 +42,8 @@ log = logging.getLogger(__name__)
 
 # Flat pause after a pass. The next pass starts when this sleep ends.
 RECONCILE_SLEEP_S = 60.0
+# Rewrite every list this long after the last rewrite, even when nothing changed.
+PREPARE_INTERVAL_S = 3600.0
 
 
 def _log_tick(actions: list[CellAction]) -> None:
@@ -218,11 +220,31 @@ def _one_pass(
             index=index,
         )
 
+    refresh = _prepare_reason(state, desired.name, now) if desired is not None else None
+    prepared_before = (state.prepared_at, state.prepared_snapshot)
     with _prepare_lock(active.home):
+        held: dict[str, set[str]] = {}
+        assign_lists = True
         if desired is not None:
-            cells = _running_cells(active, desired)
+            try:
+                held = _held_lfns(active.home, _reconcile(backend, active.campaign_id))
+            except PrepareError as exc:
+                log.warning("prepare: %s", exc)
+                refresh = None
+                assign_lists = False
+            cells = _running_cells(
+                active,
+                desired,
+                refresh=refresh,
+                state=state,
+                now=now,
+                held=held,
+                assign_lists=assign_lists,
+            )
         else:
             cells = build_plan(active)
+        if (state.prepared_at, state.prepared_snapshot) != prepared_before:
+            save_state(path, state)
         tick = run_tick(active, cells, backend, state, now, submit_one)
     save_state(path, state)
     _emit(active, tick.live_jobs, tick.actions, state, now)
@@ -254,7 +276,8 @@ def _prepare_lock(home: Path) -> Iterator[None]:
     """Hold this campaign until the pass has finished submitting.
 
     One process cannot delete ``job_N.csv`` while another is still reading
-    those files into a submit.
+    those files into a submit. The queue is read inside this lock, so that
+    submit's files are reserved before any list is replaced.
     """
     directory = run_dir(home)
     directory.mkdir(parents=True, exist_ok=True)
@@ -267,7 +290,74 @@ def _prepare_lock(home: Path) -> Iterator[None]:
         handle.close()
 
 
-def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
+def _lfn_from_submitted_path(text: str) -> str:
+    """LFN inside a ``files_<index>.txt`` path.
+
+    The submitted line is a pinned path such as ``/eos/cms/store/...``.
+    The catalog key is the ``/store/...`` suffix.
+    """
+    line = text.strip()
+    if not line or line.startswith("#"):
+        return ""
+    at = line.find("/store/")
+    if at >= 0:
+        return line[at:]
+    return line if line.startswith("/") else ""
+
+
+def _held_lfns(home: Path, jobs: list[JobRecord]) -> dict[str, set[str]]:
+    """LFNs a job still in the queue was submitted with, by source.
+
+    Completed jobs are not included. Their files can be assigned again.
+    A queued job with no ``files_<index>.txt`` raises ``PrepareError``.
+    """
+    from tckestrel.controller import QUEUE_STATUS, parse_job_index
+    from tckestrel.home import job_dir
+
+    held: dict[str, set[str]] = {}
+    for job in jobs:
+        if job.status not in QUEUE_STATUS:
+            continue
+        index = parse_job_index(job)
+        if index is None:
+            continue
+        path = job_dir(home, job.source, job.dest, index) / f"files_{index}.txt"
+        if not path.is_file():
+            raise PrepareError(
+                f"{job.source},{job.dest} index {index} is in the queue "
+                f"and has no {path.name}"
+            )
+        bucket = held.setdefault(job.source, set())
+        for line in path.read_text(encoding="utf-8").splitlines():
+            lfn = _lfn_from_submitted_path(line)
+            if lfn:
+                bucket.add(lfn)
+    return held
+
+
+def _prepare_reason(state: LoopState, snapshot: str, now: float) -> str | None:
+    """Why this pass rewrites the lists, or None when it should leave them.
+
+    A new snapshot is a matrix or controller change. The hour fires on its
+    own, including when that snapshot is unchanged.
+    """
+    if snapshot != state.prepared_snapshot:
+        return "snapshot"
+    if state.prepared_at is None or now - state.prepared_at >= PREPARE_INTERVAL_S:
+        return "hour"
+    return None
+
+
+def _running_cells(
+    config: Config,
+    desired: DesiredState,
+    *,
+    refresh: str | None = None,
+    state: LoopState | None = None,
+    now: float = 0.0,
+    held: dict[str, set[str]] | None = None,
+    assign_lists: bool = True,
+) -> list[PlannedCell]:
     rows = [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells]
     selection: dict | None = None
     unresolved = False
@@ -302,7 +392,18 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
         else:
             selection = None
             unresolved = True
-    if selection:
+    if refresh and not unresolved and assign_lists:
+        log.info("prepare: refreshing file lists (%s)", refresh)
+        try:
+            if selection:
+                _prepare_refresh(config, rows, selection, held or {})
+        except PrepareError as exc:
+            log.warning("prepare: %s", exc)
+        else:
+            if state is not None:
+                state.prepared_at = now
+                state.prepared_snapshot = desired.name
+    if selection and assign_lists:
         try:
             record_complete_links(
                 prepare_dir(config.home),
@@ -323,7 +424,7 @@ def _running_cells(config: Config, desired: DesiredState) -> list[PlannedCell]:
             pending = []
         if pending:
             try:
-                _prepare_short(config, pending, datasets=selection)
+                _prepare_short(config, pending, datasets=selection, held=held)
             except PrepareError as exc:
                 log.warning("prepare: %s", exc)
     planned = plan_for_cells(config, list(desired.cells))
@@ -388,10 +489,73 @@ def _discard_job_lists(
             path.unlink()
 
 
+def _prepare_refresh(
+    config: Config,
+    rows: list[tuple[str, str, float]],
+    datasets: dict,
+    held: dict[str, set[str]] | None = None,
+) -> None:
+    """Replace on-disk lists from the database. Jobs already queued stay as they are.
+
+    A running, idle, or held job keeps the list it was submitted with. This
+    does not remove jobs and does not edit a job in the queue. The next
+    submit of an index reads the new file.
+
+    The query finishes before any ``job_N.csv`` is replaced. LFNs in
+    ``held`` stay with the job that was submitted with them and are not
+    written into any index. A cell the catalog cannot fill keeps the list
+    it already has, and so do the others. That shortfall is not a completed
+    rewrite.
+    """
+    from tckestrel.prepare import (
+        BYTES_PER_JOB,
+        assign_cells,
+        load_default_env,
+        log_step,
+        write_prepare,
+    )
+    from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
+
+    load_default_env(config.source_path or Path(config.matrix))
+    log_step("connecting to the Rucio database")
+    try:
+        connection = connect_rucio()
+    except RucioDbError as exc:
+        raise PrepareError(str(exc)) from exc
+    log_step("connected")
+    try:
+        catalog = OracleCatalog(connection, progress=log_step)
+        assigned = assign_cells(
+            rows,
+            catalog,
+            target_rate_gbps=config.plan.target_rate_gbps,
+            datasets=datasets,
+            held=held,
+        )
+    except Exception as exc:
+        raise PrepareError(str(exc)) from exc
+    finally:
+        connection.close()
+    short = [cell for cell in assigned if cell.shortfall]
+    if short:
+        names = ", ".join(f"{cell.source},{cell.dest}" for cell in short)
+        raise PrepareError(f"shortfall for {names}; left the lists on disk")
+    lists = prepare_dir(config.home)
+    log_step(f"writing file lists under {lists}")
+    write_prepare(
+        lists,
+        assigned,
+        BYTES_PER_JOB,
+        target_rate_gbps=config.plan.target_rate_gbps,
+    )
+    log_step("wrote file lists")
+
+
 def _prepare_short(
     config: Config,
     rows: list[tuple[str, str, float]],
     datasets: dict | None = None,
+    held: dict[str, set[str]] | None = None,
 ) -> None:
     from tckestrel.prepare import load_default_env, log_step, selection_for
     from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
@@ -412,6 +576,7 @@ def _prepare_short(
             catalog,
             target_rate_gbps=config.plan.target_rate_gbps,
             datasets=chosen,
+            held=held,
         )
     finally:
         connection.close()

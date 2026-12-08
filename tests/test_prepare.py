@@ -85,6 +85,30 @@ def test_job_count_follows_the_configured_target_rate() -> None:
         job_count(0.2, 0)
 
 
+def test_assign_cells_skips_lfns_a_queued_job_holds() -> None:
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {
+            rse: [
+                FileRecord(lfn="/store/mc/held.root", size_bytes=100, rse=rse),
+                FileRecord(lfn="/store/mc/a.root", size_bytes=100, rse=rse),
+                FileRecord(lfn="/store/mc/b.root", size_bytes=100, rse=rse),
+            ]
+        },
+    )
+    cells = assign_cells(
+        [("T2_CH_CERN", "T1_US_FNAL", 0.2)],
+        catalog,
+        bytes_per_job=100,
+        target_rate_gbps=0.1,
+        held={"T2_CH_CERN": {"/store/mc/held.root"}},
+    )
+    assert cells[0].shortfall is False
+    lfns = [row.lfn for job in cells[0].jobs for row in job.files]
+    assert lfns == ["/store/mc/a.root", "/store/mc/b.root"]
+
+
 def test_target_zero_keeps_only_complete_lists() -> None:
     rse = "T2_CH_CERN_Disk"
     catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 5, 100)})
@@ -981,7 +1005,7 @@ def test_running_cells_reprepares_dataset_mismatches(
     )
     prepared: list[tuple[str, str]] = []
 
-    def fake_prepare(config, rows, datasets=None):
+    def fake_prepare(config, rows, datasets=None, held=None):
         from tckestrel.home import prepare_dir
 
         prepared.extend((source, dest) for source, dest, _rate in rows)
