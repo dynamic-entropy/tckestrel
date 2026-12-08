@@ -585,15 +585,85 @@ def _cell_dir(source: str, dest: str) -> str:
     return f"{source}__{dest}"
 
 
+_LINK_FIELDS = (
+    "source",
+    "dest",
+    "rate_gbps",
+    "rse",
+    "n_jobs",
+    "bytes_per_job",
+    "selected_bytes",
+    "target_bytes",
+    "shortfall",
+    "n_files",
+    "file_list",
+    "datasets",
+)
+
+
+def _retained_link_rows(
+    path: Path, written: set[tuple[str, str]]
+) -> list[dict[str, str]]:
+    """Rows in ``links.csv`` for pairs this write does not replace."""
+    if not path.is_file():
+        return []
+    kept: list[dict[str, str]] = []
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            source = (row.get("source") or "").strip()
+            dest = (row.get("dest") or "").strip()
+            if not source or not dest or (source, dest) in written:
+                continue
+            kept.append({key: row.get(key) or "" for key in _LINK_FIELDS})
+    return kept
+
+
+def _retained_summary_cells(
+    path: Path, written: set[tuple[str, str]]
+) -> list[dict[str, object]]:
+    """Summary cells for pairs this write does not replace."""
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    kept: list[dict[str, object]] = []
+    for cell in raw.get("cells", []):
+        source = cell.get("source")
+        dest = cell.get("dest")
+        if not source or not dest or (source, dest) in written:
+            continue
+        kept.append(cell)
+    return kept
+
+
 def write_prepare(
     output: Path,
     cells: list[AssignedCell],
     bytes_per_job: int,
     *,
     target_rate_gbps: float = JOB_RATE_GBPS,
+    retain_other_rows: bool = False,
 ) -> None:
-    """Write ``links.csv``, per-job lists, and ``prepare_summary.json``."""
+    """Write ``links.csv``, per-job lists, and ``prepare_summary.json``.
+
+    ``retain_other_rows`` keeps ``links.csv`` and summary rows for pairs
+    that are not in ``cells``. A partial refresh uses that so a source it
+    did not rewrite stays visible to the plan.
+    """
     output.mkdir(parents=True, exist_ok=True)
+    written_pairs = {(cell.source, cell.dest) for cell in cells}
+    kept_links = (
+        _retained_link_rows(output / "links.csv", written_pairs)
+        if retain_other_rows
+        else []
+    )
+    kept_summary = (
+        _retained_summary_cells(output / "prepare_summary.json", written_pairs)
+        if retain_other_rows
+        else []
+    )
     staged: list[tuple[Path, set[str]]] = []
     for cell in cells:
         directory = output / _cell_dir(cell.source, cell.dest)
@@ -644,6 +714,8 @@ def write_prepare(
                     ",".join(cell.datasets),
                 )
             )
+        for row in kept_links:
+            writer.writerow(tuple(row[key] for key in _LINK_FIELDS))
 
     for directory, written in staged:
         for name in sorted(written):
@@ -668,7 +740,8 @@ def write_prepare(
                 "datasets": ",".join(cell.datasets),
             }
             for cell in cells
-        ],
+        ]
+        + kept_summary,
     }
     (output / "prepare_summary.json").write_text(
         json.dumps(summary, indent=2) + "\n",

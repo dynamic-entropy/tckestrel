@@ -1616,3 +1616,65 @@ def test_write_prepare_records_datasets_before_the_job_file_is_visible(
     assert visible is False
     assert list(csv.DictReader(text.splitlines()))[0]["datasets"] == "AOD"
     assert (out / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv").is_file()
+
+
+def test_partial_write_keeps_the_other_cell_in_the_plan(tmp_path: Path) -> None:
+    import json
+
+    from tckestrel.matrix import Cell
+    from tckestrel.plan import plan_for_cells
+    from tckestrel.prepare import AssignedCell, JobList, write_prepare
+
+    out = tmp_path / "prepare"
+    cern = out / "T2_CH_CERN__T1_US_FNAL"
+    cern.mkdir(parents=True)
+    (cern / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/old.root,100000000000,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    (out / "links.csv").write_text(
+        "source,dest,rate_gbps,rse,n_jobs,bytes_per_job,selected_bytes,"
+        "target_bytes,shortfall,n_files,file_list,datasets\n"
+        "T2_CH_CERN,T1_US_FNAL,0.1,T2_CH_CERN_Disk,1,100000000000,"
+        "100000000000,100000000000,false,1,T2_CH_CERN__T1_US_FNAL,\n",
+        encoding="utf-8",
+    )
+    (out / "prepare_summary.json").write_text(
+        '{"job_rate_gbps": 0, "bytes_per_job": 100000000000, "cells": ['
+        '{"source": "T2_CH_CERN", "dest": "T1_US_FNAL", "n_jobs": 1}'
+        "]}\n",
+        encoding="utf-8",
+    )
+    rse = "T2_US_UCSD_Disk"
+    write_prepare(
+        out,
+        [
+            AssignedCell(
+                source="T2_US_UCSD",
+                dest="T1_DE_KIT",
+                rate_gbps=0.1,
+                rse=rse,
+                jobs=[JobList([FileRecord("/store/mc/kept.root", 100_000_000_000, rse)])],
+                shortfall=False,
+            )
+        ],
+        100_000_000_000,
+        target_rate_gbps=0,
+        retain_other_rows=True,
+    )
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8")
+    config = load_config(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=matrix,
+                plan={"target_rate_gbps": 0},
+            )
+        )
+    )
+    planned = plan_for_cells(config, [Cell("T2_CH_CERN", "T1_US_FNAL", 0.1)])
+    assert planned[0].n_jobs == 1
+    assert len(planned[0].file_slices) == 1
+    summary = json.loads((out / "prepare_summary.json").read_text(encoding="utf-8"))
+    assert {cell["source"] for cell in summary["cells"]} == {"T2_CH_CERN", "T2_US_UCSD"}

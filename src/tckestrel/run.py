@@ -224,14 +224,12 @@ def _one_pass(
     prepared_before = (state.prepared_at, state.prepared_snapshot)
     with _prepare_lock(active.home):
         held: dict[str, set[str]] = {}
-        assign_lists = True
+        blocked: set[str] = set()
         if desired is not None:
-            try:
-                held = _held_lfns(active.home, _reconcile(backend, active.campaign_id))
-            except PrepareError as exc:
-                log.warning("prepare: %s", exc)
-                refresh = None
-                assign_lists = False
+            held, lost = _held_lfns(
+                active.home, _reconcile(backend, active.campaign_id)
+            )
+            blocked = _release_unreadable(backend, lost)
             cells = _running_cells(
                 active,
                 desired,
@@ -239,7 +237,7 @@ def _one_pass(
                 state=state,
                 now=now,
                 held=held,
-                assign_lists=assign_lists,
+                blocked_sources=blocked,
             )
         else:
             cells = build_plan(active)
@@ -305,16 +303,22 @@ def _lfn_from_submitted_path(text: str) -> str:
     return line if line.startswith("/") else ""
 
 
-def _held_lfns(home: Path, jobs: list[JobRecord]) -> dict[str, set[str]]:
+def _held_lfns(
+    home: Path, jobs: list[JobRecord]
+) -> tuple[dict[str, set[str]], list[JobRecord]]:
     """LFNs a job still in the queue was submitted with, by source.
 
     Completed jobs are not included. Their files can be assigned again.
-    A queued job with no ``files_<index>.txt`` raises ``PrepareError``.
+    The list is queued jobs whose ``files_<index>.txt`` is missing or
+    unreadable. The caller removes those jobs before prepare, so their
+    unknown LFNs are no longer in use. A ``job_N.csv`` on disk is not a
+    substitute for that file.
     """
     from tckestrel.controller import QUEUE_STATUS, parse_job_index
     from tckestrel.home import job_dir
 
     held: dict[str, set[str]] = {}
+    lost: list[JobRecord] = []
     for job in jobs:
         if job.status not in QUEUE_STATUS:
             continue
@@ -323,16 +327,78 @@ def _held_lfns(home: Path, jobs: list[JobRecord]) -> dict[str, set[str]]:
             continue
         path = job_dir(home, job.source, job.dest, index) / f"files_{index}.txt"
         if not path.is_file():
-            raise PrepareError(
-                f"{job.source},{job.dest} index {index} is in the queue "
-                f"and has no {path.name}"
+            lost.append(job)
+            log.warning(
+                "prepare: %s,%s index %s is in the queue and has no %s",
+                job.source,
+                job.dest,
+                index,
+                path.name,
             )
+            continue
         bucket = held.setdefault(job.source, set())
-        for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            lost.append(job)
+            log.warning(
+                "prepare: %s,%s index %s is in the queue and %s could not be read (%s)",
+                job.source,
+                job.dest,
+                index,
+                path.name,
+                exc,
+            )
+            continue
+        for line in text.splitlines():
             lfn = _lfn_from_submitted_path(line)
             if lfn:
                 bucket.add(lfn)
-    return held
+    return held, lost
+
+
+def _release_unreadable(backend: object, jobs: list[JobRecord]) -> set[str]:
+    """Remove queued jobs whose submitted file list cannot be read.
+
+    The returned set is sources that still have such a job. Prepare skips
+    those sources. A source whose jobs were removed is prepared on this
+    pass, and the tick submits the freed indexes.
+    """
+    from tckestrel.controller import parse_job_index
+
+    if not jobs:
+        return set()
+    sources = {job.source for job in jobs}
+    remover = getattr(backend, "remove_jobs", None)
+    if remover is None:
+        log.warning(
+            "prepare: cannot remove %s jobs whose submitted file list could not be read",
+            len(jobs),
+        )
+        return sources
+    try:
+        removed = remover([job.id for job in jobs])
+    except (SchedulerError, LoopError, OSError) as exc:
+        log.warning(
+            "prepare: could not remove jobs whose submitted file list could not be read (%s)",
+            exc,
+        )
+        return sources
+    if not isinstance(removed, int) or removed < len(jobs):
+        log.warning(
+            "prepare: marked %s of %s jobs for removal; leaving those sources unprepared",
+            removed if isinstance(removed, int) else 0,
+            len(jobs),
+        )
+        return sources
+    for job in jobs:
+        log.warning(
+            "prepare: removed %s,%s index %s; its submitted file list could not be read",
+            job.source,
+            job.dest,
+            parse_job_index(job),
+        )
+    return set()
 
 
 def _prepare_reason(state: LoopState, snapshot: str, now: float) -> str | None:
@@ -357,8 +423,11 @@ def _running_cells(
     now: float = 0.0,
     held: dict[str, set[str]] | None = None,
     assign_lists: bool = True,
+    blocked_sources: set[str] | None = None,
 ) -> list[PlannedCell]:
     rows = [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells]
+    blocked = blocked_sources or set()
+    open_rows = [row for row in rows if row[0] not in blocked]
     selection: dict | None = None
     unresolved = False
     from tckestrel.prepare import (
@@ -392,22 +461,25 @@ def _running_cells(
         else:
             selection = None
             unresolved = True
-    if refresh and not unresolved and assign_lists:
+    if refresh and not unresolved and assign_lists and open_rows:
         log.info("prepare: refreshing file lists (%s)", refresh)
         try:
             if selection:
-                _prepare_refresh(config, rows, selection, held or {})
+                _prepare_refresh(config, open_rows, selection, held or {})
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
         else:
-            if state is not None:
+            # A blocked source has not been rewritten. Leave the marker due
+            # so the next pass still refreshes it. Stamping here would make
+            # that source wait until the following hour.
+            if state is not None and not blocked:
                 state.prepared_at = now
                 state.prepared_snapshot = desired.name
-    if selection and assign_lists:
+    if selection and assign_lists and open_rows:
         try:
             record_complete_links(
                 prepare_dir(config.home),
-                rows,
+                open_rows,
                 target_rate_gbps=config.plan.target_rate_gbps,
                 datasets=selection,
             )
@@ -416,7 +488,7 @@ def _running_cells(
         try:
             pending = short_cells(
                 prepare_dir(config.home),
-                rows,
+                open_rows,
                 target_rate_gbps=config.plan.target_rate_gbps,
             )
         except PrepareError as exc:
@@ -547,6 +619,7 @@ def _prepare_refresh(
         assigned,
         BYTES_PER_JOB,
         target_rate_gbps=config.plan.target_rate_gbps,
+        retain_other_rows=True,
     )
     log_step("wrote file lists")
 
