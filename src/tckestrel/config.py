@@ -63,17 +63,6 @@ def job_duration_s(wall_s: int, index: int, n_jobs: int) -> int:
     return wall_s + (index * DURATION_JITTER_S) // (n_jobs - 1)
 
 
-def wall_seconds(target_rate_gbps: float) -> int:
-    """Seconds to move one 100 GB slice at ``target_rate_gbps``.
-
-    ``0`` (no token bucket) uses the same 8000 s as 0.1 Gbps.
-    """
-    if target_rate_gbps <= 0:
-        return 8000
-    seconds = SLICE_BYTES * 8 / (target_rate_gbps * 1_000_000_000)
-    return max(1, int(round(seconds)))
-
-
 @dataclass(frozen=True)
 class RateSets:
     """Job-rate bands. A cell smaller than a bound uses that bound's rates.
@@ -100,6 +89,7 @@ class RateSets:
 
 @dataclass(frozen=True)
 class PlanConfig:
+    duration_s: int
     target_rate_gbps: float = DEFAULT_TARGET_RATE_GBPS
     read_size_bytes: int = DEFAULT_READ_SIZE_BYTES
     max_session_bytes: int = DEFAULT_MAX_SESSION_BYTES
@@ -111,10 +101,8 @@ class PlanConfig:
 
     @property
     def wall_s(self) -> int:
-        """Longest 100 GB slice. Rate sets use the slowest configured rate."""
-        if self.rate_sets is not None:
-            return wall_seconds(self.rate_sets.slowest_gbps)
-        return wall_seconds(self.target_rate_gbps)
+        """Base job run length. This is ``plan.duration_s``."""
+        return self.duration_s
 
 
 @dataclass(frozen=True)
@@ -387,7 +375,13 @@ TOP_LEVEL_KEYS = frozenset(
 SCITAG_MIN = 65
 SCITAG_MAX = 65535
 PLAN_KEYS = frozenset(
-    {"target_rate_gbps", "read_size_bytes", "max_session_bytes", "rate_sets"}
+    {
+        "target_rate_gbps",
+        "read_size_bytes",
+        "max_session_bytes",
+        "rate_sets",
+        "duration_s",
+    }
 )
 PAYLOAD_KEYS = frozenset(
     {"xrdhover_version", "cmssw", "required_os", "xrd_loglevel"}
@@ -666,7 +660,10 @@ def load_config(
         )
     else:
         max_session_bytes = DEFAULT_MAX_SESSION_BYTES
+    if "duration_s" not in plan:
+        raise ConfigError("missing required field: plan.duration_s")
     plan_config = PlanConfig(
+        duration_s=_require_int("plan.duration_s", plan["duration_s"], minimum=1),
         target_rate_gbps=_require_non_negative_float(
             "plan.target_rate_gbps",
             _opt(plan, "target_rate_gbps", DEFAULT_TARGET_RATE_GBPS),
@@ -683,7 +680,7 @@ def load_config(
     proxy_floor_s = plan_config.wall_s + DURATION_JITTER_S + 300
     if auth.proxy is not None and auth.proxy.min_ttl_s < proxy_floor_s:
         raise ConfigError(
-            "auth.proxy.min_ttl_s must be >= wall + jitter + 300 "
+            "auth.proxy.min_ttl_s must be >= duration_s + 1800 + 300 "
             f"({proxy_floor_s}s)"
         )
 

@@ -20,13 +20,23 @@ def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
 
 
 _PLAN_KEEP = frozenset(
-    {"target_rate_gbps", "read_size_bytes", "max_session_bytes", "rate_sets"}
+    {
+        "target_rate_gbps",
+        "read_size_bytes",
+        "max_session_bytes",
+        "rate_sets",
+        "duration_s",
+    }
 )
 
 
 def _plan_body(plan: dict | None) -> dict:
     src = dict(plan or {})
-    return {key: src[key] for key in _PLAN_KEEP if key in src}
+    body = {key: src[key] for key in _PLAN_KEEP if key in src}
+    # The loader has no default. Tests that omit the key still describe a
+    # campaign whose base wall is the historical 8000 s.
+    body.setdefault("duration_s", 8000)
+    return body
 
 
 def dump_controller(
@@ -83,7 +93,10 @@ def snapshot_controller(
     raw["state"] = state
     raw["reason"] = reason
     if plan is not None:
-        raw["plan"] = plan
+        merged = dict(plan)
+        current = raw.get("plan") if isinstance(raw.get("plan"), dict) else {}
+        merged.setdefault("duration_s", current.get("duration_s", 8000))
+        raw["plan"] = merged
     return yaml.safe_dump(raw)
 
 

@@ -127,7 +127,7 @@ rate_sets:
 n = floor(R / sum(set))
 ```
 
-Each rate in the set gets `n` jobs, in the order written. The leftover Gbps is more jobs at the smallest rate in the set, and it must be an integer multiple of that rate. Indexes follow that order: the `n` copies of each rate, then the extra copies of the smallest. A 9.2 Gbps cell under the 10 Gbps set above is 18 jobs at 0.4 and 20 at 0.1. A 100 Gbps cell uses `rest` and is 50 jobs at 2. Each job's wall is its own rate (2000 s at 0.4, 8000 s at 0.1, 400 s at 2). Jobs of one rate still spread across 30 minutes. `target_rate_gbps: 0` cannot be combined with `rate_sets`. When `rate_sets` is set, `target_rate_gbps` does not size the jobs. The proxy floor uses the slowest rate in the sets.
+Each rate in the set gets `n` jobs, in the order written. The leftover Gbps is more jobs at the smallest rate in the set, and it must be an integer multiple of that rate. Indexes follow that order: the `n` copies of each rate, then the extra copies of the smallest. A 9.2 Gbps cell under the 10 Gbps set above is 18 jobs at 0.4 and 20 at 0.1. A 100 Gbps cell uses `rest` and is 50 jobs at 2. Every job runs `plan.duration_s` as its base. A 0.4 Gbps job gets four times the bytes of a 0.1 Gbps job so both stay busy for that base. Jobs of one rate still spread across 30 minutes, and each later index gets the bytes for its longer time. `target_rate_gbps: 0` cannot be combined with `rate_sets`. When `rate_sets` is set, `target_rate_gbps` does not size the jobs. The proxy floor is `duration_s + 1800 + 300`.
 
 The bucket starts with one `read_size` of credit and can bank twenty seconds (`20 × target_rate_gbps × 1e9 / 8` bytes). At 0.1 Gbps and a 16 MiB read that is 12,500,000 bytes/s, a 16,777,216 byte start, and a 250,000,000 byte cap. The first read goes immediately. The steady pace is one read every 1.34 s. A stall shorter than twenty seconds is spent later as a spike. A read larger than the cap cannot be acquired.
 
@@ -138,27 +138,27 @@ target_rate = "0"
 X = number of complete 100 GB job lists prepare wrote for that cell
 ```
 
-Prepare keeps pulling files for a source, in matrix order, until a list cannot reach 100 GB. That partial tail is unused. A cell with no complete list cannot be planned. There is no jobs knob. Cells that share a source take the remaining lists in matrix order.
+Prepare keeps pulling files for a source, in matrix order, until a list cannot reach 100 GB. `plan.duration_s` is the wall for those lists. It does not change their size. That partial tail is unused. A cell with no complete list cannot be planned. There is no jobs knob. Cells that share a source take the remaining lists in matrix order.
 
-Each job receives its own files, `100_000_000_000` bytes (`SLICE_BYTES`), and no other job receives those files. A rewrite leaves every LFN in the submitted `files_<index>.txt` of a job still in the queue (Idle, Running, Transferring, Held, or Suspended) with that job. Those LFNs are not written into another index. A queued job whose file list is missing or unreadable is marked for removal. That source is not prepared, and the index is not submitted, while the queue still lists the job. A remove that marks fewer jobs than were requested leaves that source unprepared. A completed job no longer holds its files.
+Each paced job receives its own files. The byte target is `round(rate_gbps * 1e9 * duration / 8)` at the rate assigned to that index, including the extra minutes on a later index. A rate of 0 still receives `100_000_000_000` bytes (`SLICE_BYTES`). No other job receives those files. A rewrite leaves every LFN in the submitted `files_<index>.txt` of a job still in the queue (Idle, Running, Transferring, Held, or Suspended) with that job. Those LFNs are not written into another index. A queued job whose file list is missing or unreadable is marked for removal. That source is not prepared, and the index is not submitted, while the queue still lists the job. A remove that marks fewer jobs than were requested leaves that source unprepared. A completed job no longer holds its files.
 
 ### Derived values
 
-These are not YAML keys. The loader computes them from `target_rate_gbps` and the job lists.
+`plan.duration_s` is the base run length. The rest are not YAML keys. The loader computes them from `duration_s`, the rate assigned to each index, and the job lists.
 
 ```text
-bytes_per_job = 100_000_000_000
 X = R / target_rate_gbps                         # target_rate_gbps > 0, no rate_sets
 X = floor(R / sum(set)) of each rate, plus leftover / min(set)
                                                  # rate_sets
 X = count of complete 100 GB job lists           # target_rate_gbps = 0
 job_rate_gbps = target_rate_gbps                 # 0 when uncapped; one rate per index with rate_sets
 cell_hold_gbps = sum of the job rates           # equals R when paced
-wall_s = round(bytes_per_job * 8 / (target_rate_gbps * 1e9))
-wall_s = 8000                                    # target_rate_gbps = 0
-duration_s = wall_s                              # X = 1
-duration_s = wall_s + index * 1800 / (X - 1)     # index 0 .. X-1
-MaxWallTimeMins = max(1, ceil(duration_s / 60))
+wall_s = duration_s                              # the configured base
+duration = duration_s                            # one job, or index 0 of a rate group
+duration = duration_s + k * 1800 / (n - 1)       # index k of n jobs at that rate
+bytes = round(job_rate_gbps * 1e9 * duration / 8)  # paced
+bytes = 100_000_000_000                          # target_rate_gbps = 0
+MaxWallTimeMins = max(1, ceil(duration / 60))
 cell_room = X - idle
 dest_ceiling = sum of X at that dest
 campaign_ceiling = sum of X in the campaign
@@ -168,12 +168,13 @@ campaign_ceiling = sum of X in the campaign
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
+| `duration_s` | yes | | Base run length, seconds. Integer ≥ 1. No default. A paced job's list is `round(assigned_rate * 1e9 * duration / 8)`, using the rate `rate_sets` assigned to that index. A rate of 0 keeps 100 GB lists and uses this only as the wall. |
 | `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps, when `rate_sets` is omitted. `0` writes `target_rate: "0"` and takes `X` from the prepared 100 GB lists. Must be ≥ 0. |
-| `rate_sets` | no | omitted | Bands of job rates. A cell smaller than a key uses that set; `rest` is every other cell. Equal counts of the set, then more jobs at its smallest rate. |
+| `rate_sets` | no | omitted | Bands of job rates. A cell smaller than a key uses that set; `rest` is every other cell. Equal counts of the set, then more jobs at its smallest rate. Each index is sized from the rate this set assigned to it. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
 | `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are invalid values of this key. |
 
-Changing `target_rate_gbps` changes `X` and `wall_s`. That change is a new snapshot, so the next pass rewrites the lists. The pass also rewrites them one hour after the last rewrite.
+Changing `target_rate_gbps` changes `X`. Changing `duration_s` changes every paced list. Either change is a new snapshot, so the next pass rewrites the lists. The pass also rewrites them one hour after the last rewrite.
 
 ## `payload`
 
@@ -244,7 +245,7 @@ Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when C
 |---|---|---|---|
 | `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. |
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
-| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ wall + 1800 + 300 s. The extra 1800 s is the longest duration jitter. |
+| `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ `duration_s + 1800 + 300` s. The extra 1800 s is the longest duration jitter. |
 
 ## The pass
 

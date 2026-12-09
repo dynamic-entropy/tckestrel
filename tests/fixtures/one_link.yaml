@@ -2,6 +2,7 @@ campaign_id: test-onelink
 matrix: matrix.csv
 
 plan:
+  duration_s: 8000
   read_size_bytes: 8000000
   max_session_bytes: 32000000
 

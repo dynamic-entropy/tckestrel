@@ -552,6 +552,7 @@ def test_shortfall_does_not_block_refill(tmp_path: Path) -> None:
         source=SOURCE,
         dest=DEST,
         rate_gbps=0.4,
+        file_bytes=122_500_000_000,
         shortfall=True,
     )
     config = _config(
@@ -571,6 +572,7 @@ def test_unique_files_replenish_without_waiting(tmp_path: Path) -> None:
         source=SOURCE,
         dest=DEST,
         rate_gbps=0.4,
+        file_bytes=122_500_000_000,
         shortfall=False,
     )
     config = _config(

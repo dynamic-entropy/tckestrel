@@ -564,6 +564,7 @@ def _running_cells(
             record_complete_links(
                 prepare_dir(config.home),
                 open_rows,
+                duration_s=config.plan.duration_s,
                 target_rate_gbps=config.plan.target_rate_gbps,
                 datasets=selection,
                 rate_sets=config.plan.rate_sets,
@@ -574,6 +575,7 @@ def _running_cells(
             pending = short_cells(
                 prepare_dir(config.home),
                 open_rows,
+                duration_s=config.plan.duration_s,
                 target_rate_gbps=config.plan.target_rate_gbps,
                 rate_sets=config.plan.rate_sets,
             )
@@ -686,6 +688,7 @@ def _prepare_refresh(
         assigned = assign_cells(
             rows,
             catalog,
+            duration_s=config.plan.duration_s,
             target_rate_gbps=config.plan.target_rate_gbps,
             datasets=datasets,
             held=held,
@@ -701,10 +704,15 @@ def _prepare_refresh(
         raise PrepareError(f"shortfall for {names}; left the lists on disk")
     lists = prepare_dir(config.home)
     log_step(f"writing file lists under {lists}")
+    label = (
+        assigned[0].bytes_label()
+        if assigned and assigned[0].targets
+        else BYTES_PER_JOB
+    )
     write_prepare(
         lists,
         assigned,
-        BYTES_PER_JOB,
+        label,
         target_rate_gbps=config.plan.target_rate_gbps,
         retain_other_rows=True,
     )
@@ -734,6 +742,7 @@ def _prepare_short(
             prepare_dir(config.home),
             rows,
             catalog,
+            duration_s=config.plan.duration_s,
             target_rate_gbps=config.plan.target_rate_gbps,
             datasets=chosen,
             held=held,

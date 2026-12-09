@@ -1,9 +1,9 @@
 # CERN to FNAL. Jobs run at the dest and read the source disk RSE.
 # Each job holds target_rate_gbps. The matrix cell is that link's rate in Gbps.
-# T2_CH_CERN,10 at 0.1 Gbps is X = 100 lists, 100 GB each.
+# T2_CH_CERN,10 at 0.1 Gbps is X = 100 lists.
+# duration_s 8000 makes index 0 a 100 GB list. Later indexes are larger.
 # max_session_bytes is one Open..Close. read_size_bytes is one XRootD Read().
-# Wall is 8000 s at 0.1 Gbps. Later indexes run up to 30 min longer.
-# auth.proxy.min_ttl_s must be at least wall + 1800 + 300.
+# auth.proxy.min_ttl_s must be at least duration_s + 1800 + 300.
 
 campaign_id: cern-fnal
 # matrix.csv beside this file. Rows are source CMS sites. Columns are dest
@@ -22,8 +22,12 @@ matrix: matrix.csv
 scitag: 196
 
 plan:
+  # Base run length, seconds. Required. No default.
+  # A paced list is rate × this time. 8000 s at 0.1 Gbps is 100 GB for index 0.
+  # Later indexes of the same rate run up to 30 min longer and get more files.
+  duration_s: 8000
   # Per-job token bucket, Gbps. 0 turns the bucket off. X is then the number
-  # of complete 100 GB lists.
+  # of complete 100 GB lists. duration_s is only the wall in that case.
   target_rate_gbps: 0.1
   # One XRootD Read(). Default 8000000. Maximum 16777216.
   read_size_bytes: 16777216
@@ -103,5 +107,5 @@ auth:
   accounting_group: highprio
   proxy:
     # Remaining storage-proxy lifetime at execute, in seconds.
-    # At least wall + 1800 + 300.
+    # At least duration_s + 1800 + 300.
     min_ttl_s: 25200

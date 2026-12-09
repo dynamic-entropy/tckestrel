@@ -2,6 +2,7 @@ campaign_id: test-6cell-matrix
 matrix: matrix.csv
 
 plan:
+  duration_s: 8000
   read_size_bytes: 8000000
 
 submit:

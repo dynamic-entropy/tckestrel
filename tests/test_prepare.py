@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import re
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 
 from helpers import dump_controller
 from tckestrel.campaign import load_links
-from tckestrel.config import load_config
+from tckestrel.config import SLICE_BYTES, load_config
 from tckestrel.log import configure
 from tckestrel.plan import build_plan
 from tckestrel.prepare import (
@@ -65,6 +66,80 @@ def _files(rse: str, n: int, size: int) -> list[FileRecord]:
         FileRecord(lfn=f"/store/mc/f{i}.root", size_bytes=size, rse=rse)
         for i in range(n)
     ]
+
+
+def test_paced_lists_follow_the_rate_assigned_to_each_index(tmp_path: Path) -> None:
+    """A faster job gets a larger list. A later index of the same rate does too."""
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.9\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        plan={
+            "duration_s": 8000,
+            "target_rate_gbps": 0.1,
+            "rate_sets": {10: [0.4, 0.1], "rest": [1]},
+        },
+    )
+    # 1 job at 0.4 Gbps, then 5 at 0.1. The last of those five runs 9800 s.
+    expected = (
+        400_000_000_000,
+        100_000_000_000,
+        105_625_000_000,
+        111_250_000_000,
+        116_875_000_000,
+        122_500_000_000,
+    )
+    rse = "T2_CH_CERN_Disk"
+    files: list[FileRecord] = []
+    for index, need in enumerate(expected):
+        files.append(FileRecord(f"/store/mc/a{index}.root", need - 1, rse))
+        files.append(FileRecord(f"/store/mc/b{index}.root", 1, rse))
+    result = prepare_campaign(
+        yaml_path,
+        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: files}),
+    )
+    assert result.ok
+    cell = result.cells[0]
+    assert cell.n_jobs == 6
+    assert [job.selected_bytes for job in cell.jobs] == list(expected)
+    assert cell.jobs[0].selected_bytes > cell.jobs[1].selected_bytes
+    assert cell.jobs[-1].selected_bytes > cell.jobs[1].selected_bytes
+    assert cell.bytes_label() == expected[0]
+    assert cell.target_bytes() == sum(expected)
+    text = (tmp_path / "prepare" / "links.csv").read_text(encoding="utf-8")
+    assert f",6,{expected[0]}," in text
+    assert f",{sum(expected)}," in text
+
+
+def test_uncapped_lists_stay_100gb_when_duration_is_short(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,1\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        plan={"target_rate_gbps": 0, "duration_s": 60},
+    )
+    rse = "T2_CH_CERN_Disk"
+    short = prepare_campaign(
+        yaml_path,
+        catalog=ListCatalog(
+            {"T2_CH_CERN": rse},
+            {rse: [FileRecord("/store/mc/short.root", SLICE_BYTES - 1, rse)]},
+        ),
+    )
+    assert short.cells[0].shortfall is True
+    assert short.cells[0].n_jobs == 0
+    full = prepare_campaign(
+        yaml_path,
+        catalog=ListCatalog(
+            {"T2_CH_CERN": rse},
+            {rse: [FileRecord("/store/mc/full.root", SLICE_BYTES, rse)]},
+        ),
+    )
+    assert full.ok
+    assert full.cells[0].n_jobs == 1
+    assert full.cells[0].jobs[0].selected_bytes == SLICE_BYTES
 
 
 def test_job_count_is_rate_divided_by_100_mbps() -> None:
@@ -162,18 +237,20 @@ def test_prepare_replaces_job_lists_from_an_earlier_run(tmp_path: Path) -> None:
         plan={"target_rate_gbps": 0.1},
     )
     rse = "T2_CH_CERN_Disk"
+    # Each list has to meet the largest index at 0.1 Gbps over 8000 s.
+    fill = 122_500_000_000
     first = prepare_campaign(
         yaml_path,
-        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 6, 100)}),
-        bytes_per_job=200,
+        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 6, fill)}),
+        bytes_per_job=fill,
     )
     assert first.ok
     assert (out / "T2_CH_CERN__T1_US_FNAL" / "job_2.csv").is_file()
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
     second = prepare_campaign(
         yaml_path,
-        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 4, 100)}),
-        bytes_per_job=200,
+        catalog=ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 4, fill)}),
+        bytes_per_job=fill,
     )
     assert second.ok
     assert second.cells[0].n_jobs == 2
@@ -193,8 +270,11 @@ def test_prepare_lists_feed_the_plan(tmp_path: Path) -> None:
         plan={"target_rate_gbps": 0.1},
     )
     rse = "T2_CH_CERN_Disk"
-    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 4, 100)})
-    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=200)
+    fill = 122_500_000_000
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse}, {rse: _files(rse, 4, fill // 2)}
+    )
+    result = prepare_campaign(yaml_path, catalog=catalog, bytes_per_job=fill)
     assert result.ok
     link = load_links(out)[("T2_CH_CERN", "T1_US_FNAL")]
     assert link.n_files == 4
@@ -1363,6 +1443,91 @@ def test_uncapped_prepare_assigns_the_same_path_on_two_disks(tmp_path: Path) -> 
     by_source = {cell.source: cell for cell in result.cells}
     assert [row.lfn for row in by_source["T2_CH_CERN"].jobs[0].files] == [path]
     assert [row.lfn for row in by_source["T1_DE_KIT"].jobs[0].files] == [path]
+
+
+def test_a_missing_early_list_does_not_rebuild_a_complete_later_one(
+    tmp_path: Path,
+) -> None:
+    """job_1.csv that already meets its target stays, even when job_0.csv is absent.
+
+    The later list's LFNs stay reserved, so a catalog with only enough new
+    bytes for the hole fills that hole and does not fail the whole cell.
+    """
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "prepare"
+    cell = out / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    kept = "lfn,bytes,rse\n/store/mc/held.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_1.csv").write_text(kept, encoding="utf-8")
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {
+            rse: [
+                FileRecord("/store/mc/held.root", 200, rse),
+                FileRecord("/store/mc/fresh.root", 200, rse),
+            ]
+        },
+    )
+    cells = [("T2_CH_CERN", "T1_US_FNAL", 0.2)]
+    assert short_cells(out, cells, bytes_per_job=200, target_rate_gbps=0.1) == cells
+    prepare_missing(
+        out,
+        cells,
+        catalog,
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+    )
+    written = (cell / "job_0.csv").read_text(encoding="utf-8")
+    assert "/store/mc/fresh.root" in written
+    assert "/store/mc/held.root" not in written
+    assert (cell / "job_1.csv").read_text(encoding="utf-8") == kept
+    assert short_cells(out, cells, bytes_per_job=200, target_rate_gbps=0.1) == []
+    link = load_links(out)[("T2_CH_CERN", "T1_US_FNAL")]
+    assert link.n_files == 2
+    assert link.selected_bytes == 400
+    row = next(csv.DictReader((out / "links.csv").open(encoding="utf-8")))
+    assert row["n_jobs"] == "2"
+
+
+def test_replacing_a_short_list_does_not_count_it_twice(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "prepare"
+    cell = out / "T2_CH_CERN__T1_US_FNAL"
+    cell.mkdir(parents=True)
+    (cell / "job_0.csv").write_text(
+        "lfn,bytes,rse\n/store/mc/short.root,100,T2_CH_CERN_Disk\n",
+        encoding="utf-8",
+    )
+    kept = "lfn,bytes,rse\n/store/mc/held.root,200,T2_CH_CERN_Disk\n"
+    (cell / "job_1.csv").write_text(kept, encoding="utf-8")
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog(
+        {"T2_CH_CERN": rse},
+        {
+            rse: [
+                FileRecord("/store/mc/short.root", 100, rse),
+                FileRecord("/store/mc/held.root", 200, rse),
+                FileRecord("/store/mc/fresh.root", 200, rse),
+            ]
+        },
+    )
+    prepare_missing(
+        out,
+        [("T2_CH_CERN", "T1_US_FNAL", 0.2)],
+        catalog,
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+    )
+    assert "/store/mc/fresh.root" in (cell / "job_0.csv").read_text(encoding="utf-8")
+    assert (cell / "job_1.csv").read_text(encoding="utf-8") == kept
+    link = load_links(out)[("T2_CH_CERN", "T1_US_FNAL")]
+    assert link.n_files == 2
+    assert link.selected_bytes == 400
+    row = next(csv.DictReader((out / "links.csv").open(encoding="utf-8")))
+    assert row["n_jobs"] == "2"
 
 
 def test_prepare_missing_reserves_a_path_only_among_one_sources_destinations(

@@ -27,7 +27,7 @@ from tckestrel.config import (
 from tckestrel.datasets import DatasetError, resolve_datasets, tier_regexp
 from tckestrel.home import HomeError, remember_home
 from tckestrel.matrix import Cell, MatrixError, load_cells
-from tckestrel.plan import PlanError, jobs_for_rate, split_rates
+from tckestrel.plan import PlanError, assigned_rates, byte_targets, jobs_for_rate, split_rates
 from tckestrel.replicas import FileRecord, ReplicaError
 from tckestrel.rse_expression import RSESite
 from tckestrel.rucio_db import RucioDbError
@@ -74,6 +74,8 @@ class AssignedCell:
     jobs: list[JobList]
     shortfall: bool
     datasets: tuple[str, ...] = ()
+    # Per-index byte targets. Empty means the caller still passes one size.
+    targets: tuple[int, ...] = ()
 
     @property
     def n_jobs(self) -> int:
@@ -83,8 +85,20 @@ class AssignedCell:
     def selected_bytes(self) -> int:
         return sum(job.selected_bytes for job in self.jobs)
 
-    def target_bytes(self, bytes_per_job: int) -> int:
+    def target_bytes(self, bytes_per_job: int | None = None) -> int:
+        if self.targets:
+            return sum(self.targets[: self.n_jobs])
+        if bytes_per_job is None:
+            raise PrepareError("bytes_per_job must be >= 1")
         return self.n_jobs * bytes_per_job
+
+    def bytes_label(self, bytes_per_job: int | None = None) -> int:
+        """Index 0's target. A mixed-rate cell does not repeat this size."""
+        if self.targets:
+            return self.targets[0]
+        if bytes_per_job is None:
+            raise PrepareError("bytes_per_job must be >= 1")
+        return bytes_per_job
 
 
 @dataclass(frozen=True)
@@ -449,24 +463,67 @@ def _recorded_datasets(lists: Path, source: str, dest: str) -> str | None:
     return None
 
 
+def _fill_size(bytes_per_job: int | None) -> int:
+    """Uncapped list size. An explicit override wins; otherwise one 100 GB list."""
+    if bytes_per_job is None:
+        return SLICE_BYTES
+    if bytes_per_job < 1:
+        raise PrepareError("bytes_per_job must be >= 1")
+    return bytes_per_job
+
+
+def _job_targets(
+    rate_gbps: float,
+    *,
+    duration_s: int | None,
+    target_rate_gbps: float,
+    rate_sets: RateSets | None,
+    bytes_per_job: int | None,
+) -> list[int] | None:
+    """Byte target for each paced index. ``None`` means keep filling uncapped lists.
+
+    An explicit ``bytes_per_job`` is one size for every index. Otherwise each
+    index uses the rate ``rate_sets`` (or ``target_rate_gbps``) assigned to it
+    and that index's duration.
+    """
+    if target_rate_gbps == 0 and rate_sets is None:
+        return None
+    rates = assigned_rates(
+        rate_gbps,
+        target_rate_gbps=target_rate_gbps,
+        rate_sets=rate_sets,
+    )
+    if rates is None:
+        return None
+    if bytes_per_job is not None:
+        if bytes_per_job < 1:
+            raise PrepareError("bytes_per_job must be >= 1")
+        return [bytes_per_job] * len(rates)
+    if duration_s is None:
+        raise PrepareError("plan.duration_s is required to size job lists")
+    return list(byte_targets(duration_s, rates))
+
+
 def assign_cells(
     cells: list[tuple[str, str, float]],
     catalog: object,
     *,
-    bytes_per_job: int = BYTES_PER_JOB,
+    bytes_per_job: int | None = None,
+    duration_s: int | None = None,
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     held: dict[str, set[str]] | None = None,
     rate_sets: RateSets | None = None,
 ) -> list[AssignedCell]:
-    """Give every job on a source a disjoint list of at least ``bytes_per_job``.
+    """Give every job on a source a disjoint list.
 
-    A positive ``target_rate_gbps`` sets ``X = R / target_rate_gbps``. ``0``
-    keeps filling 100 GB lists from the shared source stream until one cannot
-    be filled. Cells that share a source take those lists in matrix order.
-    ``held`` LFNs are already with a job in the queue and are not assigned.
+    A positive rate sizes each index from the rate assigned to that index and
+    ``duration_s``. ``bytes_per_job`` overrides that size for every index.
+    A rate of ``0`` keeps filling 100 GB lists until one cannot be filled.
+    Cells that share a source take those lists in matrix order. ``held`` LFNs
+    are already with a job in the queue and are not assigned.
     """
-    if bytes_per_job < 1:
+    if bytes_per_job is not None and bytes_per_job < 1:
         raise PrepareError("bytes_per_job must be >= 1")
     if target_rate_gbps < 0:
         raise PrepareError("plan.target_rate_gbps must be >= 0")
@@ -479,6 +536,7 @@ def assign_cells(
             streams,
             rses,
             bytes_per_job,
+            duration_s,
             target_rate_gbps,
             datasets or {},
             held or {},
@@ -517,7 +575,8 @@ def _fill_cells(
     catalog: object,
     streams: dict[str, Iterator[FileRecord]],
     rses: dict[str, str],
-    bytes_per_job: int,
+    bytes_per_job: int | None,
+    duration_s: int | None,
     target_rate_gbps: float,
     datasets: dict[tuple[str, str], tuple[str, ...]],
     held: dict[str, set[str]],
@@ -532,47 +591,52 @@ def _fill_cells(
     for source, dest, rate in cells:
         reserved = used.setdefault(source, set())
         tiers = datasets.get((source, dest), ())
-        n_jobs = (
-            None
-            if target_rate_gbps == 0 and rate_sets is None
-            else job_count(rate, target_rate_gbps, rate_sets=rate_sets)
+        targets = _job_targets(
+            rate,
+            duration_s=duration_s,
+            target_rate_gbps=target_rate_gbps,
+            rate_sets=rate_sets,
+            bytes_per_job=bytes_per_job,
         )
         key = _stream_key(source, tiers)
         if key not in rses:
             rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
             kind = ",".join(tiers) if tiers else "every available file"
-            if n_jobs is None:
+            if targets is None:
                 log_step(
-                    f"{source} -> {dest}: 100 GB lists of {kind} from {rses[key]} "
-                    "until one cannot be filled"
+                    f"{source} -> {dest}: {_fill_size(bytes_per_job)} byte lists of "
+                    f"{kind} from {rses[key]} until one cannot be filled"
                 )
             else:
                 log_step(
-                    f"{source} -> {dest}: {n_jobs} job(s) of {kind}, "
-                    f"{n_jobs * bytes_per_job} bytes from {rses[key]}"
+                    f"{source} -> {dest}: {len(targets)} job(s) of {kind}, "
+                    f"{sum(targets)} bytes from {rses[key]}"
                 )
             streams[key] = _open_stream(catalog, rses[key], tiers)
         rse = rses[key]
         stream = streams[key]
         jobs: list[JobList] = []
         shortfall = False
-        if n_jobs is None:
+        if targets is None:
+            fill = _fill_size(bytes_per_job)
             while True:
-                chosen, ended = _take_job(stream, bytes_per_job, reserved)
+                chosen, ended = _take_job(stream, fill, reserved)
                 if ended:
                     for record in chosen:
                         reserved.discard(record.lfn)
                     shortfall = not jobs
                     break
                 jobs.append(JobList(chosen))
+            stored = tuple([fill] * len(jobs))
         else:
-            for _ in range(n_jobs):
-                chosen, ended = _take_job(stream, bytes_per_job, reserved)
+            for need in targets:
+                chosen, ended = _take_job(stream, need, reserved)
                 if ended:
                     shortfall = True
                 jobs.append(JobList(chosen))
                 if ended:
                     break
+            stored = tuple(targets)
         assigned.append(
             AssignedCell(
                 source=source,
@@ -582,6 +646,7 @@ def _fill_cells(
                 jobs=jobs,
                 shortfall=shortfall,
                 datasets=tiers,
+                targets=stored,
             )
         )
     return assigned
@@ -660,7 +725,7 @@ def _retained_summary_cells(
 def write_prepare(
     output: Path,
     cells: list[AssignedCell],
-    bytes_per_job: int,
+    bytes_per_job: int | None = None,
     *,
     target_rate_gbps: float = JOB_RATE_GBPS,
     retain_other_rows: bool = False,
@@ -717,6 +782,7 @@ def write_prepare(
             )
         )
         for cell in cells:
+            label = cell.bytes_label(bytes_per_job)
             writer.writerow(
                 (
                     cell.source,
@@ -724,7 +790,7 @@ def write_prepare(
                     format(cell.rate_gbps, ".12g"),
                     cell.rse,
                     cell.n_jobs,
-                    bytes_per_job,
+                    label,
                     cell.selected_bytes,
                     cell.target_bytes(bytes_per_job),
                     "true" if cell.shortfall else "false",
@@ -740,9 +806,14 @@ def write_prepare(
         for name in sorted(written):
             _publish_job(directory / name)
 
+    summary_bytes = (
+        bytes_per_job
+        if bytes_per_job is not None
+        else (cells[0].bytes_label() if cells and cells[0].targets else BYTES_PER_JOB)
+    )
     summary = {
         "job_rate_gbps": target_rate_gbps,
-        "bytes_per_job": bytes_per_job,
+        "bytes_per_job": summary_bytes,
         "cells": [
             {
                 "source": cell.source,
@@ -750,7 +821,7 @@ def write_prepare(
                 "rate_gbps": cell.rate_gbps,
                 "rse": cell.rse,
                 "n_jobs": cell.n_jobs,
-                "bytes_per_job": bytes_per_job,
+                "bytes_per_job": cell.bytes_label(bytes_per_job),
                 "selected_bytes": cell.selected_bytes,
                 "target_bytes": cell.target_bytes(bytes_per_job),
                 "shortfall": cell.shortfall,
@@ -772,7 +843,7 @@ def prepare_campaign(
     config_path: str | Path | None,
     *,
     catalog: object | None = None,
-    bytes_per_job: int = BYTES_PER_JOB,
+    bytes_per_job: int | None = None,
 ) -> PrepareResult:
     """Load the campaign and write lists when every cell can be filled."""
     from tckestrel.desired import DesiredError, open_campaign
@@ -809,7 +880,11 @@ def prepare_campaign(
         catalog = OracleCatalog(connection, progress=log_step)
         own_connection = True
     try:
-        log_step(f"selecting files, {bytes_per_job} bytes per job")
+        log_step(
+            "selecting files"
+            if bytes_per_job is None
+            else f"selecting files, {bytes_per_job} bytes per job"
+        )
         try:
             selection = expand_dataset_selection(
                 matrix, selection_for(config, catalog, matrix)
@@ -819,6 +894,7 @@ def prepare_campaign(
                 [(cell.source, cell.dest, cell.rate_gbps) for cell in matrix],
                 catalog,
                 bytes_per_job=bytes_per_job,
+                duration_s=config.plan.duration_s,
                 target_rate_gbps=config.plan.target_rate_gbps,
                 datasets=selection,
                 rate_sets=config.plan.rate_sets,
@@ -848,7 +924,8 @@ def short_cells(
     lists: Path,
     cells: list[tuple[str, str, float]],
     *,
-    bytes_per_job: int = BYTES_PER_JOB,
+    bytes_per_job: int | None = None,
+    duration_s: int | None = None,
     target_rate_gbps: float = JOB_RATE_GBPS,
     rate_sets: RateSets | None = None,
 ) -> list[tuple[str, str, float]]:
@@ -856,16 +933,21 @@ def short_cells(
     short: list[tuple[str, str, float]] = []
     for source, dest, rate in cells:
         directory = lists / f"{source}__{dest}"
-        have = _complete_lists(
-            directory,
-            bytes_per_job,
-            limit=1 if target_rate_gbps == 0 and rate_sets is None else None,
+        targets = _job_targets(
+            rate,
+            duration_s=duration_s,
+            target_rate_gbps=target_rate_gbps,
+            rate_sets=rate_sets,
+            bytes_per_job=bytes_per_job,
         )
-        if target_rate_gbps == 0 and rate_sets is None:
+        if targets is None:
+            have = _complete_lists(
+                directory, _fill_size(bytes_per_job), limit=1
+            )
             if have == 0:
                 short.append((source, dest, rate))
             continue
-        if have < job_count(rate, target_rate_gbps, rate_sets=rate_sets):
+        if _short_indexes(directory, targets):
             short.append((source, dest, rate))
     return short
 
@@ -875,7 +957,8 @@ def prepare_missing(
     cells: list[tuple[str, str, float]],
     catalog: object,
     *,
-    bytes_per_job: int = BYTES_PER_JOB,
+    bytes_per_job: int | None = None,
+    duration_s: int | None = None,
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     held: dict[str, set[str]] | None = None,
@@ -887,7 +970,7 @@ def prepare_missing(
     cannot be filled writes none of its new lists, returns those files to the
     catalog, and raises ``PrepareError`` after the other cells have been written.
     """
-    if bytes_per_job < 1:
+    if bytes_per_job is not None and bytes_per_job < 1:
         raise PrepareError("bytes_per_job must be >= 1")
     if target_rate_gbps < 0:
         raise PrepareError("plan.target_rate_gbps must be >= 0")
@@ -915,6 +998,7 @@ def prepare_missing(
                     rses,
                     used_by_source[source],
                     bytes_per_job,
+                    duration_s,
                     target_rate_gbps,
                     chosen.get((source, dest), ()),
                     _datasets_arg(datasets, source, dest),
@@ -933,7 +1017,8 @@ def record_complete_links(
     lists: Path,
     cells: list[tuple[str, str, float]],
     *,
-    bytes_per_job: int = BYTES_PER_JOB,
+    bytes_per_job: int | None = None,
+    duration_s: int | None = None,
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     rate_sets: RateSets | None = None,
@@ -948,6 +1033,7 @@ def record_complete_links(
                 dest,
                 rate,
                 bytes_per_job,
+                duration_s,
                 target_rate_gbps,
                 _datasets_arg(datasets, source, dest),
                 rate_sets,
@@ -967,7 +1053,8 @@ def _prepare_one(
     streams: dict[str, Iterator[FileRecord]],
     rses: dict[str, str],
     used: set[str],
-    bytes_per_job: int,
+    bytes_per_job: int | None,
+    duration_s: int | None,
     target_rate_gbps: float,
     tiers: tuple[str, ...],
     datasets_text: str | None,
@@ -980,39 +1067,51 @@ def _prepare_one(
         dest,
         rate,
         bytes_per_job,
+        duration_s,
         target_rate_gbps,
         datasets_text,
         rate_sets,
     ):
         return
-    if target_rate_gbps == 0 and rate_sets is None:
-        wanted = None
-    else:
-        wanted = job_count(rate, target_rate_gbps, rate_sets=rate_sets)
+    targets = _job_targets(
+        rate,
+        duration_s=duration_s,
+        target_rate_gbps=target_rate_gbps,
+        rate_sets=rate_sets,
+        bytes_per_job=bytes_per_job,
+    )
     key = _stream_key(source, tiers)
     if key not in rses:
         rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
         streams[key] = _open_stream(catalog, rses[key], tiers)
     fresh: list[list[FileRecord]] = []
     try:
-        if wanted is None:
+        if targets is None:
+            fill = _fill_size(bytes_per_job)
             while True:
-                chosen, ended = _take_unused(streams[key], bytes_per_job, used)
+                chosen, ended = _take_unused(streams[key], fill, used)
                 if ended:
                     break
                 fresh.append(chosen)
             if not fresh:
                 raise PrepareError(f"{source},{dest} prepared no 100 GB job lists")
+            label = fill
+            start = _next_job_index(directory)
+            indexes = list(range(start, start + len(fresh)))
+            target_total = None
         else:
-            existing = _complete_lists(directory, bytes_per_job)
-            need = wanted - existing
-            for _ in range(need):
-                chosen, ended = _take_unused(streams[key], bytes_per_job, used)
+            holes = _short_indexes(directory, targets)
+            for index in holes:
+                chosen, ended = _take_unused(streams[key], targets[index], used)
                 if ended:
                     raise PrepareError(
-                        f"{source},{dest} needs {need} more job lists and the catalog ran out"
+                        f"{source},{dest} job_{index}.csv needs {targets[index]} bytes "
+                        "and the catalog ran out"
                     )
                 fresh.append(chosen)
+            label = targets[0]
+            indexes = holes
+            target_total = sum(targets)
     except PrepareError:
         _release(fresh, used)
         _reopen_stream(catalog, streams, rses, key, tiers)
@@ -1022,9 +1121,19 @@ def _prepare_one(
         f"writing {len(fresh)} job lists for {source} -> {dest} "
         f"({selected} bytes) under {directory}"
     )
-    start = _next_job_index(directory)
     prior_jobs, prior_files, prior_bytes = _visible_totals(directory)
-    paths = [directory / f"job_{start + offset}.csv" for offset in range(len(fresh))]
+    replaced_jobs = 0
+    replaced_files = 0
+    replaced_bytes = 0
+    for index in indexes:
+        path = directory / f"job_{index}.csv"
+        if not path.is_file():
+            continue
+        rows, nbytes = _csv_totals(path)
+        replaced_jobs += 1
+        replaced_files += rows
+        replaced_bytes += nbytes
+    paths = [directory / f"job_{index}.csv" for index in indexes]
     for path, files in zip(paths, fresh, strict=True):
         _stage_job(path, files)
     _upsert_link(
@@ -1033,21 +1142,25 @@ def _prepare_one(
         dest,
         rate,
         rses[key],
-        bytes_per_job,
+        label,
+        target_bytes=target_total,
         datasets=datasets_text,
     )
     for path in paths:
         _publish_job(path)
+    # A replaced list was already in the prior totals. Do not add it again,
+    # and do not re-read the file this pass just published.
     _upsert_link(
         lists,
         source,
         dest,
         rate,
         rses[key],
-        bytes_per_job,
-        n_jobs=prior_jobs + len(fresh),
-        n_files=prior_files + sum(len(files) for files in fresh),
-        selected_bytes=prior_bytes + selected,
+        label,
+        n_jobs=prior_jobs - replaced_jobs + len(fresh),
+        n_files=prior_files - replaced_files + sum(len(files) for files in fresh),
+        selected_bytes=prior_bytes - replaced_bytes + selected,
+        target_bytes=target_total,
         datasets=datasets_text,
     )
     log_step(f"wrote {len(fresh)} job lists for {source} -> {dest}")
@@ -1058,22 +1171,30 @@ def _record_complete(
     source: str,
     dest: str,
     rate: float,
-    bytes_per_job: int,
+    bytes_per_job: int | None,
+    duration_s: int | None,
     target_rate_gbps: float,
     datasets_text: str | None = None,
     rate_sets: RateSets | None = None,
 ) -> bool:
     """Record a cell whose lists are already complete. Return whether it was."""
     directory = lists / f"{source}__{dest}"
-    existing = _complete_lists(
-        directory,
-        bytes_per_job,
-        limit=1 if target_rate_gbps == 0 and rate_sets is None else None,
+    targets = _job_targets(
+        rate,
+        duration_s=duration_s,
+        target_rate_gbps=target_rate_gbps,
+        rate_sets=rate_sets,
+        bytes_per_job=bytes_per_job,
     )
-    if target_rate_gbps == 0 and rate_sets is None:
-        done = existing > 0
+    if targets is None:
+        fill = _fill_size(bytes_per_job)
+        done = _complete_lists(directory, fill, limit=1) > 0
+        label = fill
+        target_total = None
     else:
-        done = existing >= job_count(rate, target_rate_gbps, rate_sets=rate_sets)
+        done = not _short_indexes(directory, targets)
+        label = targets[0]
+        target_total = sum(targets)
     if not done:
         return False
     _upsert_link(
@@ -1082,7 +1203,8 @@ def _record_complete(
         dest,
         rate,
         _rse_on_disk(directory),
-        bytes_per_job,
+        label,
+        target_bytes=target_total,
         datasets=datasets_text,
     )
     return True
@@ -1121,6 +1243,20 @@ def _close_stream(stream: Iterator[FileRecord]) -> None:
     close = getattr(stream, "close", None)
     if close is not None:
         close()
+
+
+def _short_indexes(directory: Path, targets: list[int]) -> list[int]:
+    """Indexes that are absent or below that index's byte target.
+
+    A complete list at a later index stays. Only these indexes are rewritten.
+    """
+    paths = dict(_numbered_jobs(directory))
+    short: list[int] = []
+    for index, need in enumerate(targets):
+        path = paths.get(index)
+        if path is None or _list_bytes(path) < need:
+            short.append(index)
+    return short
 
 
 def _complete_lists(
@@ -1173,14 +1309,22 @@ def _visible_totals(directory: Path) -> tuple[int, int, int]:
     return len(jobs), n_files, selected_bytes
 
 
-def _list_bytes(path: Path) -> int:
-    total = 0
+def _csv_totals(path: Path) -> tuple[int, int]:
+    """Rows and bytes in one visible ``job_N.csv``."""
+    n_files = 0
+    selected_bytes = 0
     with path.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         for row in reader:
+            n_files += 1
             raw = (row.get("bytes") or "").strip()
             if raw:
-                total += int(raw)
+                selected_bytes += int(raw)
+    return n_files, selected_bytes
+
+
+def _list_bytes(path: Path) -> int:
+    _rows, total = _csv_totals(path)
     return total
 
 
@@ -1245,6 +1389,7 @@ def _upsert_link(
     n_jobs: int | None = None,
     n_files: int | None = None,
     selected_bytes: int | None = None,
+    target_bytes: int | None = None,
     datasets: str | None = None,
 ) -> None:
     directory = lists / f"{source}__{dest}"
@@ -1258,7 +1403,9 @@ def _upsert_link(
         "n_jobs": str(n_jobs),
         "bytes_per_job": str(bytes_per_job),
         "selected_bytes": str(selected_bytes),
-        "target_bytes": str(n_jobs * bytes_per_job),
+        "target_bytes": str(
+            n_jobs * bytes_per_job if target_bytes is None else target_bytes
+        ),
         "shortfall": "false",
         "n_files": str(n_files),
         "file_list": f"{source}__{dest}",

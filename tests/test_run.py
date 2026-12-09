@@ -1336,7 +1336,7 @@ def test_refresh_does_not_assign_a_queued_jobs_lfn_to_another_index(
             for name in ("held.root", "a.root", "b.root"):
                 yield FileRecord(
                     lfn=f"/store/mc/{name}",
-                    size_bytes=100_000_000_000,
+                    size_bytes=122_500_000_000,
                     rse=rse,
                 )
 
@@ -1447,9 +1447,10 @@ def test_missing_submitted_list_is_removed_then_prepared(
                 "T2_US_UCSD_Disk": ("held.root", "fresh.root"),
             }[rse]
             for name in names:
+                # Index 1 of two 0.1 Gbps jobs runs 9800 s and needs 122.5 GB.
                 yield FileRecord(
                     lfn=f"/store/mc/{name}",
-                    size_bytes=100_000_000_000,
+                    size_bytes=122_500_000_000,
                     rse=rse,
                 )
 
@@ -1855,9 +1856,10 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
             return "T2_CH_CERN_Disk"
 
         def iter_files(self, rse: str, regexp: str | None = None):
+            # Index 1 of two 0.1 Gbps jobs runs 9800 s and needs 122.5 GB.
             yield FileRecord(
                 lfn="/store/mc/next.root",
-                size_bytes=100_000_000_000,
+                size_bytes=122_500_000_000,
                 rse=rse,
             )
 

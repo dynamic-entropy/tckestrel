@@ -204,7 +204,7 @@ Stderr lines in the log use the logging format above. The unit does not set a le
 | `+DESIRED_Sites` | dest CMS site (where the job runs). Must be a currently advertised `GLIDEIN_CMSSite` (`condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite`). |
 | `+REQUIRED_OS` | `payload.required_os` (default `rhel9`) |
 | `+DesiredOS` | `REQUIRED_OS` (CMS Connect, same as test.jdl) |
-| `+MaxWallTimeMins` | `ceil(duration_s / 60)` for that index. Index 0 is the 100 GB wall (8000 s → 134). The last index of a cell adds 1800 s. |
+| `+MaxWallTimeMins` | `ceil(duration / 60)` for that index. The base is `plan.duration_s` (8000 s → 134). The last index of a rate adds 1800 s. |
 
 ## Tests
 

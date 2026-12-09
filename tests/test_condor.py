@@ -147,7 +147,9 @@ def test_submit_cell_records_the_requested_index(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
-    campaign = write_link_campaign(tmp_path, n_files=2, rate_gbps=0.2)
+    campaign = write_link_campaign(
+        tmp_path, n_files=2, file_bytes=122_500_000_000, rate_gbps=0.2
+    )
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
     yaml_path = dump_controller(
@@ -712,7 +714,9 @@ def test_submit_plan_submits_one_job_per_index(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     set_x509_proxy(tmp_path, monkeypatch)
-    campaign = write_link_campaign(tmp_path, n_files=2, rate_gbps=0.2)
+    campaign = write_link_campaign(
+        tmp_path, n_files=2, file_bytes=122_500_000_000, rate_gbps=0.2
+    )
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
     yaml_path = dump_controller(
@@ -775,6 +779,46 @@ def test_submit_plan_submits_one_job_per_index(
         ("100.0", "T2_CH_CERN__T1_US_FNAL__0"),
         ("101.0", "T2_CH_CERN__T1_US_FNAL__1"),
     ]
+
+
+def test_max_wall_time_follows_duration_s(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    set_x509_proxy(tmp_path, monkeypatch)
+    write_link_campaign(tmp_path, n_files=2, rate_gbps=0.2)
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,0.2\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=matrix,
+        plan={"duration_s": 3600, "target_rate_gbps": 0.1, "read_size_bytes": 1},
+    )
+    config = load_config(yaml_path)
+    backend = MappingBackend(
+        lambda rse, lfns: {
+            lfn: f"root://eoscms.cern.ch:1094//eos/cms{lfn}" for lfn in lfns
+        }
+    )
+    jobs = submit_plan(
+        config,
+        backend=backend,
+        cache=PrefixCache(tmp_path / "cache.json"),
+        condor=RecordingCondor(),
+        payload=_payload(tmp_path),
+        submit=True,
+    )
+    assert jobs[0].rendered.workload["duration"] == "1h"
+    assert jobs[1].rendered.workload["duration"] == "90m"
+    text0 = jobs[0].submit_file.read_text(encoding="utf-8")
+    text1 = jobs[1].submit_file.read_text(encoding="utf-8")
+    assert any(
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 60")
+        for line in text0.splitlines()
+    )
+    assert any(
+        line.startswith("+MaxWallTimeMins") and line.endswith("= 90")
+        for line in text1.splitlines()
+    )
 
 
 def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

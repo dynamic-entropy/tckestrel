@@ -272,7 +272,11 @@ def test_resolve_stamps_full_sidecar(tmp_path: Path) -> None:
 
 def test_n_jobs_does_not_shrink_the_sidecar(tmp_path: Path) -> None:
     config, backend = _link_config(
-        tmp_path, n_files=4, rate_gbps=2.0, target_rate_gbps=1.0
+        tmp_path,
+        n_files=4,
+        file_bytes=1_225_000_000_000,
+        rate_gbps=2.0,
+        target_rate_gbps=1.0,
     )
     assert planned_job_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(1.0)
     assert planned_cell_rate(config, "T2_CH_CERN", "T1_US_FNAL") == pytest.approx(2.0)

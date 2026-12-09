@@ -286,6 +286,63 @@ def test_submit_arch_linux_amd64_alias(tmp_path: Path, fixtures_dir: Path) -> No
     assert load_config(yaml_path).submit.requirements.arch == "X86_64"
 
 
+def _plan_yaml(path: Path, plan: dict) -> Path:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["plan"] = plan
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return path
+
+
+def test_duration_s_is_required(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(tmp_path / "controller.yaml", matrix=fixtures_dir / "matrix.csv")
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["plan"].pop("duration_s", None)
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ConfigError, match="missing required field: plan.duration_s"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("value", [0, -1, 1.5, True, "8000s"])
+def test_duration_s_rejects_bad_values(
+    tmp_path: Path, fixtures_dir: Path, value: object
+) -> None:
+    path = _plan_yaml(
+        dump_controller(tmp_path / "controller.yaml", matrix=fixtures_dir / "matrix.csv"),
+        {"duration_s": value},
+    )
+    with pytest.raises(ConfigError, match="plan.duration_s"):
+        load_config(path)
+
+
+def test_wall_s_is_the_configured_duration(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = _plan_yaml(
+        dump_controller(tmp_path / "controller.yaml", matrix=fixtures_dir / "matrix.csv"),
+        {"duration_s": 3600, "target_rate_gbps": 0.4, "rate_sets": {"rest": [0.1, 2]}},
+    )
+    config = load_config(path)
+    assert config.plan.duration_s == 3600
+    assert config.plan.wall_s == 3600
+
+
+def test_proxy_floor_follows_duration_s(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "short.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"duration_s": 1000},
+        auth={"proxy": {"min_ttl_s": 3099}},
+    )
+    with pytest.raises(ConfigError, match=r"duration_s \+ 1800 \+ 300 \(3100s\)"):
+        load_config(path)
+    ok = dump_controller(
+        tmp_path / "ok.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"duration_s": 1000},
+        auth={"proxy": {"min_ttl_s": 3100}},
+    )
+    assert load_config(ok).auth.proxy is not None
+    assert load_config(ok).auth.proxy.min_ttl_s == 3100
+
+
 def test_target_rate_zero_is_uncapped(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "uncapped.yaml",
@@ -344,7 +401,7 @@ def test_proxy_ttl_covers_the_wall(tmp_path: Path, fixtures_dir: Path) -> None:
         matrix=fixtures_dir / "matrix.csv",
         auth={"proxy": {"min_ttl_s": 8000}},
     )
-    with pytest.raises(ConfigError, match="wall \\+ jitter \\+ 300"):
+    with pytest.raises(ConfigError, match=r"duration_s \+ 1800 \+ 300"):
         load_config(path)
     longer = dump_controller(
         tmp_path / "still-short.yaml",
