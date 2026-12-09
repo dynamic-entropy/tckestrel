@@ -105,8 +105,11 @@ def planned_cell_rate(config: Config, source: str, dest: str) -> float:
 
 
 def planned_job_rate(config: Config, source: str, dest: str) -> float:
-    """Per-job token bucket written as xrdhover ``target_rate``."""
-    return planned_cell(config, source, dest).job_rate_gbps
+    """Per-job token bucket when every job in the cell holds the same rate."""
+    cell = planned_cell(config, source, dest)
+    if cell.job_rates and any(rate != cell.job_rates[0] for rate in cell.job_rates):
+        raise ResolveError(f"{source},{dest} has more than one job rate")
+    return cell.job_rate_gbps
 
 
 def resolve_cell(

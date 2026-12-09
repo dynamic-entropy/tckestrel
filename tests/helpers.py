@@ -19,7 +19,9 @@ def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
     return path
 
 
-_PLAN_KEEP = frozenset({"target_rate_gbps", "read_size_bytes", "max_session_bytes"})
+_PLAN_KEEP = frozenset(
+    {"target_rate_gbps", "read_size_bytes", "max_session_bytes", "rate_sets"}
+)
 
 
 def _plan_body(plan: dict | None) -> dict:

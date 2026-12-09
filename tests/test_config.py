@@ -424,3 +424,55 @@ def test_scitag_rejects_values_outside_the_flow_range(
     )
     with pytest.raises(ConfigError, match=r"scitag must be an integer in \[65, 65535\]"):
         load_config(path)
+
+
+def test_rate_sets_select_the_smallest_bound_above_the_cell(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={
+            "rate_sets": {
+                100: [1, 0.4, 0.2, 0.1],
+                10: [0.4, 0.1],
+                "rest": 2,
+            }
+        },
+    )
+    sets = load_config(path).plan.rate_sets
+    assert sets is not None
+    assert sets.for_rate(9.2) == (0.4, 0.1)
+    assert sets.for_rate(10) == (1, 0.4, 0.2, 0.1)
+    assert sets.for_rate(100) == (2,)
+    assert load_config(path).plan.wall_s == 8000
+
+
+def test_rate_sets_require_rest_and_reject_uncapped(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    missing = dump_controller(
+        tmp_path / "missing.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"rate_sets": {10: [0.4, 0.1]}},
+    )
+    with pytest.raises(ConfigError, match="missing rest"):
+        load_config(missing)
+    uncapped = dump_controller(
+        tmp_path / "uncapped.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"target_rate_gbps": 0, "rate_sets": {"rest": 2}},
+    )
+    with pytest.raises(ConfigError, match="cannot be set when"):
+        load_config(uncapped)
+
+
+def test_rate_sets_reject_nan(tmp_path: Path, fixtures_dir: Path) -> None:
+    path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        plan={"rate_sets": {"rest": 2}},
+    )
+    path.write_text(path.read_text(encoding="utf-8").replace("rest: 2", "rest: .nan"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="must be > 0"):
+        load_config(path)

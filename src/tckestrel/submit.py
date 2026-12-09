@@ -92,6 +92,7 @@ def make_spec(
     *,
     proc_index: int = 0,
     n_jobs: int = 1,
+    duration_s: int | None = None,
 ) -> JobSpec:
     return JobSpec(
         executable=executable.resolve(),
@@ -115,7 +116,9 @@ def make_spec(
         opsys=config.submit.requirements.opsys,
         xrd_loglevel=config.payload.xrd_loglevel,
         max_wall_time_mins=wall_time_mins(
-            job_duration_s(config.plan.wall_s, proc_index, n_jobs)
+            duration_s
+            if duration_s is not None
+            else job_duration_s(config.plan.wall_s, proc_index, n_jobs)
         ),
         proc_index=proc_index,
     )
@@ -169,6 +172,7 @@ def submit_cell(
             binary.path,
             proc_index=index,
             n_jobs=planned.n_jobs,
+            duration_s=planned.duration_s(index),
         )
         (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
         if spec.event_log is not None:

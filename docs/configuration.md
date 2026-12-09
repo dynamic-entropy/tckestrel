@@ -114,6 +114,21 @@ X = R / target_rate_gbps
 
 `R` must be a positive integer multiple of `target_rate_gbps` (tolerance `1e-6`). Each job’s token bucket refills at exactly `target_rate_gbps`. `X` jobs sum to `R`. CERN→FNAL at 10 Gbps and 0.1 Gbps is 100 jobs. `job.json` `target_rate` is that rate as an SI bit string (`0.1` → `"100Mbps"`). Prepare must have written at least `X` job lists for that cell.
 
+`plan.rate_sets` replaces that single rate. Each key except `rest` is an exclusive upper bound in Gbps: a cell smaller than the bound uses that set, and the smallest such bound wins. A cell that is not smaller than any bound uses `rest`. `rest` is required. A set is a number, a list of numbers, or a comma-separated string (`0.4,0.1`).
+
+```yaml
+rate_sets:
+  10: [0.4, 0.1]
+  100: [1, 0.4, 0.2, 0.1]
+  rest: [2]
+```
+
+```text
+n = floor(R / sum(set))
+```
+
+Each rate in the set gets `n` jobs, in the order written. The leftover Gbps is more jobs at the smallest rate in the set, and it must be an integer multiple of that rate. Indexes follow that order: the `n` copies of each rate, then the extra copies of the smallest. A 9.2 Gbps cell under the 10 Gbps set above is 18 jobs at 0.4 and 20 at 0.1. A 100 Gbps cell uses `rest` and is 50 jobs at 2. Each job's wall is its own rate (2000 s at 0.4, 8000 s at 0.1, 400 s at 2). Jobs of one rate still spread across 30 minutes. `target_rate_gbps: 0` cannot be combined with `rate_sets`. When `rate_sets` is set, `target_rate_gbps` does not size the jobs. The proxy floor uses the slowest rate in the sets.
+
 The bucket starts with one `read_size` of credit and can bank twenty seconds (`20 × target_rate_gbps × 1e9 / 8` bytes). At 0.1 Gbps and a 16 MiB read that is 12,500,000 bytes/s, a 16,777,216 byte start, and a 250,000,000 byte cap. The first read goes immediately. The steady pace is one read every 1.34 s. A stall shorter than twenty seconds is spent later as a spike. A read larger than the cap cannot be acquired.
 
 Uncapped (`target_rate_gbps: 0`):
@@ -133,10 +148,12 @@ These are not YAML keys. The loader computes them from `target_rate_gbps` and th
 
 ```text
 bytes_per_job = 100_000_000_000
-X = R / target_rate_gbps                         # target_rate_gbps > 0
+X = R / target_rate_gbps                         # target_rate_gbps > 0, no rate_sets
+X = floor(R / sum(set)) of each rate, plus leftover / min(set)
+                                                 # rate_sets
 X = count of complete 100 GB job lists           # target_rate_gbps = 0
-job_rate_gbps = target_rate_gbps                 # 0 when uncapped
-cell_hold_gbps = X * job_rate_gbps               # equals R when paced
+job_rate_gbps = target_rate_gbps                 # 0 when uncapped; one rate per index with rate_sets
+cell_hold_gbps = sum of the job rates           # equals R when paced
 wall_s = round(bytes_per_job * 8 / (target_rate_gbps * 1e9))
 wall_s = 8000                                    # target_rate_gbps = 0
 duration_s = wall_s                              # X = 1
@@ -151,7 +168,8 @@ campaign_ceiling = sum of X in the campaign
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps. `0` writes `target_rate: "0"` and takes `X` from the prepared 100 GB lists. Must be ≥ 0. |
+| `target_rate_gbps` | no | `0.1` | Per-job token bucket, Gbps, when `rate_sets` is omitted. `0` writes `target_rate: "0"` and takes `X` from the prepared 100 GB lists. Must be ≥ 0. |
+| `rate_sets` | no | omitted | Bands of job rates. A cell smaller than a key uses that set; `rest` is every other cell. Equal counts of the set, then more jobs at its smallest rate. |
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
 | `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are invalid values of this key. |
 

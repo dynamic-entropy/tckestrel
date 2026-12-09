@@ -75,17 +75,45 @@ def wall_seconds(target_rate_gbps: float) -> int:
 
 
 @dataclass(frozen=True)
+class RateSets:
+    """Job-rate bands. A cell smaller than a bound uses that bound's rates.
+
+    Bounds are exclusive upper limits in Gbps, ascending. A cell that is not
+    smaller than any bound uses ``rest``.
+    """
+
+    bounds: tuple[tuple[float, tuple[float, ...]], ...]
+    rest: tuple[float, ...]
+
+    def for_rate(self, cell_gbps: float) -> tuple[float, ...]:
+        for bound, rates in self.bounds:
+            if cell_gbps < bound:
+                return rates
+        return self.rest
+
+    @property
+    def slowest_gbps(self) -> float:
+        rates = [rate for _, band in self.bounds for rate in band]
+        rates.extend(self.rest)
+        return min(rates)
+
+
+@dataclass(frozen=True)
 class PlanConfig:
     target_rate_gbps: float = DEFAULT_TARGET_RATE_GBPS
     read_size_bytes: int = DEFAULT_READ_SIZE_BYTES
     max_session_bytes: int = DEFAULT_MAX_SESSION_BYTES
+    rate_sets: RateSets | None = None
 
     @property
     def uncapped(self) -> bool:
-        return self.target_rate_gbps == 0
+        return self.target_rate_gbps == 0 and self.rate_sets is None
 
     @property
     def wall_s(self) -> int:
+        """Longest 100 GB slice. Rate sets use the slowest configured rate."""
+        if self.rate_sets is not None:
+            return wall_seconds(self.rate_sets.slowest_gbps)
         return wall_seconds(self.target_rate_gbps)
 
 
@@ -207,7 +235,7 @@ def _require_positive_float(name: str, value: object) -> float:
         number = float(value)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{name} must be a number") from exc
-    if number <= 0:
+    if not math.isfinite(number) or number <= 0:
         raise ConfigError(f"{name} must be > 0")
     return number
 
@@ -358,7 +386,9 @@ TOP_LEVEL_KEYS = frozenset(
 )
 SCITAG_MIN = 65
 SCITAG_MAX = 65535
-PLAN_KEYS = frozenset({"target_rate_gbps", "read_size_bytes", "max_session_bytes"})
+PLAN_KEYS = frozenset(
+    {"target_rate_gbps", "read_size_bytes", "max_session_bytes", "rate_sets"}
+)
 PAYLOAD_KEYS = frozenset(
     {"xrdhover_version", "cmssw", "required_os", "xrd_loglevel"}
 )
@@ -504,6 +534,64 @@ def _optional_scitag(raw: dict) -> int | None:
     return value
 
 
+def _rate_list(name: str, value: object) -> tuple[float, ...]:
+    """One job-rate band: a number, a list of numbers, or ``0.4,0.1``."""
+    if isinstance(value, bool):
+        raise ConfigError(f"{name} must be a list of rates in Gbps")
+    if isinstance(value, (int, float)):
+        items: list[object] = [value]
+    elif isinstance(value, str):
+        items = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, list):
+        items = list(value)
+    else:
+        raise ConfigError(f"{name} must be a list of rates in Gbps")
+    if not items:
+        raise ConfigError(f"{name} must list at least one rate")
+    rates: list[float] = []
+    for index, item in enumerate(items):
+        if isinstance(item, bool):
+            raise ConfigError(f"{name}[{index}] must be a rate in Gbps")
+        rates.append(_require_positive_float(f"{name}[{index}]", item))
+    return tuple(rates)
+
+
+def _load_rate_sets(plan: dict) -> RateSets | None:
+    """``plan.rate_sets``. Absent keeps one ``target_rate_gbps`` for every job."""
+    if "rate_sets" not in plan or plan["rate_sets"] in (None, ""):
+        return None
+    raw = plan["rate_sets"]
+    if not isinstance(raw, dict) or not raw:
+        raise ConfigError("plan.rate_sets must be a mapping")
+    bounds: list[tuple[float, tuple[float, ...]]] = []
+    rest: tuple[float, ...] | None = None
+    seen: set[float] = set()
+    for key, value in raw.items():
+        if key == "rest":
+            rest = _rate_list("plan.rate_sets.rest", value)
+            continue
+        if isinstance(key, bool) or not isinstance(key, (int, float, str)):
+            raise ConfigError(
+                f"plan.rate_sets key {key!r} must be a rate in Gbps or rest"
+            )
+        try:
+            bound = float(key)
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"plan.rate_sets key {key!r} must be a rate in Gbps or rest"
+            ) from exc
+        if not math.isfinite(bound) or bound <= 0:
+            raise ConfigError(f"plan.rate_sets.{key} must be > 0")
+        if bound in seen:
+            raise ConfigError(f"plan.rate_sets bound {bound} is repeated")
+        seen.add(bound)
+        bounds.append((bound, _rate_list(f"plan.rate_sets.{key}", value)))
+    if rest is None:
+        raise ConfigError("plan.rate_sets missing rest")
+    bounds.sort(key=lambda item: item[0])
+    return RateSets(bounds=tuple(bounds), rest=rest)
+
+
 def _optional_xrd_loglevel(raw: object) -> str | None:
     text = _optional_text(raw)
     if text is None:
@@ -585,7 +673,12 @@ def load_config(
         ),
         read_size_bytes=read_size_bytes,
         max_session_bytes=max_session_bytes,
+        rate_sets=_load_rate_sets(plan),
     )
+    if plan_config.target_rate_gbps == 0 and plan_config.rate_sets is not None:
+        raise ConfigError(
+            "plan.rate_sets cannot be set when plan.target_rate_gbps is 0"
+        )
     auth = _load_auth(raw)
     proxy_floor_s = plan_config.wall_s + DURATION_JITTER_S + 300
     if auth.proxy is not None and auth.proxy.min_ttl_s < proxy_floor_s:

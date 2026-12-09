@@ -49,7 +49,7 @@ def _cell_fields(row: PlannedCell, *, uncapped: bool = False) -> list[str]:
         row.dest,
         f"{row.rate_gbps:.12g}",
         str(row.n_jobs),
-        "uncapped" if uncapped else f"{row.job_rate_gbps:.12g}",
+        "uncapped" if uncapped else row.rate_label(),
         rse,
         n_files,
         shortfall,

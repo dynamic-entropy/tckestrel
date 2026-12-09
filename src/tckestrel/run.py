@@ -566,6 +566,7 @@ def _running_cells(
                 open_rows,
                 target_rate_gbps=config.plan.target_rate_gbps,
                 datasets=selection,
+                rate_sets=config.plan.rate_sets,
             )
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
@@ -574,6 +575,7 @@ def _running_cells(
                 prepare_dir(config.home),
                 open_rows,
                 target_rate_gbps=config.plan.target_rate_gbps,
+                rate_sets=config.plan.rate_sets,
             )
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
@@ -687,6 +689,7 @@ def _prepare_refresh(
             target_rate_gbps=config.plan.target_rate_gbps,
             datasets=datasets,
             held=held,
+            rate_sets=config.plan.rate_sets,
         )
     except Exception as exc:
         raise PrepareError(str(exc)) from exc
@@ -734,6 +737,7 @@ def _prepare_short(
             target_rate_gbps=config.plan.target_rate_gbps,
             datasets=chosen,
             held=held,
+            rate_sets=config.plan.rate_sets,
         )
     finally:
         connection.close()

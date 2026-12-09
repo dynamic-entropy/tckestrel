@@ -124,6 +124,56 @@ def test_uncapped_x_is_the_slice_count(tmp_path: Path) -> None:
     assert len(cell.file_slices) == 3
 
 
+def test_rate_sets_fill_the_leftover_with_the_smallest_rate(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_DE_KIT,T1_IT_CNAF,T1_US_FNAL\n"
+        "T2_CH_CERN,9.2,10.8,100\n",
+        encoding="utf-8",
+    )
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="bands",
+        matrix=matrix,
+        plan={
+            "target_rate_gbps": 0.1,
+            "rate_sets": {
+                10: [0.4, 0.1],
+                100: [1, 0.4, 0.2, 0.1],
+                "rest": 2,
+            },
+        },
+    )
+    rows = {row.dest: row for row in build_plan(load_config(yaml_path))}
+    kit = rows["T1_DE_KIT"]
+    assert kit.n_jobs == 38
+    assert kit.job_rates == (0.4,) * 18 + (0.1,) * 20
+    assert kit.hold_rate_gbps == pytest.approx(9.2)
+    assert kit.rate_label() == "18x0.4+20x0.1"
+    assert kit.duration_s(0) == 2000
+    assert kit.duration_s(17) == 3800
+    assert kit.duration_s(18) == 8000
+    assert kit.duration_s(37) == 9800
+    cnaf = rows["T1_IT_CNAF"]
+    assert cnaf.job_rates == (1.0,) * 6 + (0.4,) * 6 + (0.2,) * 6 + (0.1,) * 12
+    assert cnaf.hold_rate_gbps == pytest.approx(10.8)
+    assert rows["T1_US_FNAL"].job_rates == (2.0,) * 50
+    assert rows["T1_US_FNAL"].duration_s(0) == 400
+
+
+def test_rate_sets_reject_a_leftover_the_smallest_rate_cannot_fill(tmp_path: Path) -> None:
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,9.25\n", encoding="utf-8")
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        campaign_id="bands",
+        matrix=matrix,
+        plan={"rate_sets": {10: "0.4,0.1", "rest": [2]}},
+    )
+    with pytest.raises(PlanError, match="not a multiple of 0.1"):
+        build_plan(load_config(yaml_path))
+
+
 def test_uncapped_without_sidecar_is_impossible(tmp_path: Path) -> None:
     matrix = tmp_path / "matrix.csv"
     matrix.write_text("source,T1_US_FNAL\nT2_CH_CERN,100\n", encoding="utf-8")

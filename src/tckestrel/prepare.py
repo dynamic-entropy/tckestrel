@@ -22,11 +22,12 @@ from tckestrel.config import (
     SLICE_BYTES,
     Config,
     ConfigError,
+    RateSets,
 )
 from tckestrel.datasets import DatasetError, resolve_datasets, tier_regexp
 from tckestrel.home import HomeError, remember_home
 from tckestrel.matrix import Cell, MatrixError, load_cells
-from tckestrel.plan import PlanError, jobs_for_rate
+from tckestrel.plan import PlanError, jobs_for_rate, split_rates
 from tckestrel.replicas import FileRecord, ReplicaError
 from tckestrel.rse_expression import RSESite
 from tckestrel.rucio_db import RucioDbError
@@ -95,9 +96,20 @@ class PrepareResult:
         return bool(self.cells) and not any(cell.shortfall for cell in self.cells)
 
 
-def job_count(rate_gbps: float, target_rate_gbps: float = JOB_RATE_GBPS) -> int:
-    """``X = R / plan.target_rate_gbps``. ``R`` must be a positive integer multiple."""
+def job_count(
+    rate_gbps: float,
+    target_rate_gbps: float = JOB_RATE_GBPS,
+    *,
+    rate_sets: RateSets | None = None,
+) -> int:
+    """How many jobs a cell needs.
+
+    ``rate_sets`` splits the cell across those bands. Otherwise
+    ``X = R / target_rate_gbps`` and ``R`` must be a positive integer multiple.
+    """
     try:
+        if rate_sets is not None:
+            return len(split_rates(rate_gbps, rate_sets.for_rate(rate_gbps)))
         return jobs_for_rate(rate_gbps, target_rate_gbps)
     except PlanError as exc:
         raise PrepareError(str(exc)) from exc
@@ -445,6 +457,7 @@ def assign_cells(
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     held: dict[str, set[str]] | None = None,
+    rate_sets: RateSets | None = None,
 ) -> list[AssignedCell]:
     """Give every job on a source a disjoint list of at least ``bytes_per_job``.
 
@@ -469,6 +482,7 @@ def assign_cells(
             target_rate_gbps,
             datasets or {},
             held or {},
+            rate_sets,
         )
     finally:
         for stream in streams.values():
@@ -507,6 +521,7 @@ def _fill_cells(
     target_rate_gbps: float,
     datasets: dict[tuple[str, str], tuple[str, ...]],
     held: dict[str, set[str]],
+    rate_sets: RateSets | None = None,
 ) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
     # Destinations of one source share a reservation. A replica on another disk is a different read.
@@ -517,7 +532,11 @@ def _fill_cells(
     for source, dest, rate in cells:
         reserved = used.setdefault(source, set())
         tiers = datasets.get((source, dest), ())
-        n_jobs = None if target_rate_gbps == 0 else job_count(rate, target_rate_gbps)
+        n_jobs = (
+            None
+            if target_rate_gbps == 0 and rate_sets is None
+            else job_count(rate, target_rate_gbps, rate_sets=rate_sets)
+        )
         key = _stream_key(source, tiers)
         if key not in rses:
             rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
@@ -802,6 +821,7 @@ def prepare_campaign(
                 bytes_per_job=bytes_per_job,
                 target_rate_gbps=config.plan.target_rate_gbps,
                 datasets=selection,
+                rate_sets=config.plan.rate_sets,
             )
         except (ReplicaError, RucioDbError, DatasetError) as exc:
             raise PrepareError(str(exc)) from exc
@@ -830,6 +850,7 @@ def short_cells(
     *,
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
+    rate_sets: RateSets | None = None,
 ) -> list[tuple[str, str, float]]:
     """Cells whose complete lists are still below ``X``."""
     short: list[tuple[str, str, float]] = []
@@ -838,13 +859,13 @@ def short_cells(
         have = _complete_lists(
             directory,
             bytes_per_job,
-            limit=1 if target_rate_gbps == 0 else None,
+            limit=1 if target_rate_gbps == 0 and rate_sets is None else None,
         )
-        if target_rate_gbps == 0:
+        if target_rate_gbps == 0 and rate_sets is None:
             if have == 0:
                 short.append((source, dest, rate))
             continue
-        if have < job_count(rate, target_rate_gbps):
+        if have < job_count(rate, target_rate_gbps, rate_sets=rate_sets):
             short.append((source, dest, rate))
     return short
 
@@ -858,6 +879,7 @@ def prepare_missing(
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     held: dict[str, set[str]] | None = None,
+    rate_sets: RateSets | None = None,
 ) -> None:
     """Write lists a cell is still short of. Existing ``job_N.csv`` files stay.
 
@@ -896,6 +918,7 @@ def prepare_missing(
                     target_rate_gbps,
                     chosen.get((source, dest), ()),
                     _datasets_arg(datasets, source, dest),
+                    rate_sets,
                 )
             except PrepareError as exc:
                 failures.append(str(exc))
@@ -913,6 +936,7 @@ def record_complete_links(
     bytes_per_job: int = BYTES_PER_JOB,
     target_rate_gbps: float = JOB_RATE_GBPS,
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    rate_sets: RateSets | None = None,
 ) -> None:
     """Write ``links.csv`` rows for cells whose lists are already complete."""
     failures: list[str] = []
@@ -926,6 +950,7 @@ def record_complete_links(
                 bytes_per_job,
                 target_rate_gbps,
                 _datasets_arg(datasets, source, dest),
+                rate_sets,
             )
         except PrepareError as exc:
             failures.append(str(exc))
@@ -946,6 +971,7 @@ def _prepare_one(
     target_rate_gbps: float,
     tiers: tuple[str, ...],
     datasets_text: str | None,
+    rate_sets: RateSets | None = None,
 ) -> None:
     directory = lists / f"{source}__{dest}"
     if _record_complete(
@@ -956,12 +982,13 @@ def _prepare_one(
         bytes_per_job,
         target_rate_gbps,
         datasets_text,
+        rate_sets,
     ):
         return
-    if target_rate_gbps == 0:
+    if target_rate_gbps == 0 and rate_sets is None:
         wanted = None
     else:
-        wanted = job_count(rate, target_rate_gbps)
+        wanted = job_count(rate, target_rate_gbps, rate_sets=rate_sets)
     key = _stream_key(source, tiers)
     if key not in rses:
         rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
@@ -1034,18 +1061,19 @@ def _record_complete(
     bytes_per_job: int,
     target_rate_gbps: float,
     datasets_text: str | None = None,
+    rate_sets: RateSets | None = None,
 ) -> bool:
     """Record a cell whose lists are already complete. Return whether it was."""
     directory = lists / f"{source}__{dest}"
     existing = _complete_lists(
         directory,
         bytes_per_job,
-        limit=1 if target_rate_gbps == 0 else None,
+        limit=1 if target_rate_gbps == 0 and rate_sets is None else None,
     )
-    if target_rate_gbps == 0:
+    if target_rate_gbps == 0 and rate_sets is None:
         done = existing > 0
     else:
-        done = existing >= job_count(rate, target_rate_gbps)
+        done = existing >= job_count(rate, target_rate_gbps, rate_sets=rate_sets)
     if not done:
         return False
     _upsert_link(

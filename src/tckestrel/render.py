@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
-from tckestrel.config import Config, job_duration_s
+from tckestrel.config import Config
 from tckestrel.home import job_dir
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.resolve import ResolvedSlice, cache_file, resolve_cell
@@ -146,20 +146,18 @@ def build_workload(
     job_id: str,
     *,
     seed: int = 1,
-    duration_s: int | None = None,
+    job_index: int = 0,
 ) -> dict[str, object]:
     if not resolved.endpoint.startswith("root://"):
         raise RenderError(f"endpoint is not root:// : {resolved.endpoint}")
-    rate = format_target_rate(cell.job_rate_gbps)
+    rate = format_target_rate(cell.rate_at(job_index))
     read_size = format_size(config.plan.read_size_bytes)
     session = format_size(config.plan.max_session_bytes)
     name = link_id(resolved.source, resolved.dest)
     workload: dict[str, object] = {
         "schema_version": 1,
         "run_id": run_id_for(resolved.source, resolved.dest),
-        "duration": format_duration(
-            config.plan.wall_s if duration_s is None else duration_s
-        ),
+        "duration": format_duration(cell.duration_s(job_index)),
         "seed": seed,
         "auth": {"mode": "x509"},
         "targets": [
@@ -283,13 +281,8 @@ def render_cell(
     issued = job_id or link_id(stamped.source, stamped.dest)
     dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, index)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    duration_s = (
-        job_duration_s(config.plan.wall_s, only_index, planned.n_jobs)
-        if only_index is not None
-        else config.plan.wall_s
-    )
     workload = build_workload(
-        config, planned, stamped, issued, seed=seed, duration_s=duration_s
+        config, planned, stamped, issued, seed=seed, job_index=index
     )
     job_json = dest_dir / WORKLOAD_NAME
     lists = write_index_filelists(

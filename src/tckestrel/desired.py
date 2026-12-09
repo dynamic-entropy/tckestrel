@@ -17,7 +17,7 @@ import yaml
 from tckestrel.config import Config, ConfigError, load_config, resolve_path
 from tckestrel.home import controlroom
 from tckestrel.matrix import Cell, MatrixError, load_cells
-from tckestrel.plan import PlanError, jobs_for_rate
+from tckestrel.plan import PlanError, jobs_for_rate, rates_for_cell
 
 _STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{6}Z$")
 _STATES = frozenset({"running", "paused", "stopped"})
@@ -108,10 +108,13 @@ def _adopt_snapshot(
         raise DesiredError(str(exc)) from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise DesiredError(f"matrix.csv: {exc}") from exc
-    if adopted.plan.target_rate_gbps > 0:
+    if adopted.plan.rate_sets is not None or adopted.plan.target_rate_gbps > 0:
         for cell in cells:
             try:
-                jobs_for_rate(cell.rate_gbps, adopted.plan.target_rate_gbps)
+                if adopted.plan.rate_sets is not None:
+                    rates_for_cell(cell.rate_gbps, adopted)
+                else:
+                    jobs_for_rate(cell.rate_gbps, adopted.plan.target_rate_gbps)
             except PlanError as exc:
                 raise DesiredError(str(exc)) from exc
     return DesiredState(
