@@ -29,6 +29,28 @@ def ad_string(value: str) -> str:
     return f'"{escaped}"'
 
 
+def accounting_items(group: str, user: str | None) -> dict[str, str]:
+    """Submit keywords for an accounting group.
+
+    ``accounting_group`` plus ``accounting_group_user`` makes condor_submit
+    set ``AccountingGroup`` to ``<group>.<user>``. A bare ``highprio`` with
+    ``+AccountingGroup = "highprio"`` stays submitter ``highprio@cms``,
+    accounting group ``<none>``. A name that already contains a dot is
+    pinned with ``+AccountingGroup`` and no user suffix.
+    """
+    if "." in group:
+        return {
+            "accounting_group": group,
+            "+AccountingGroup": ad_string(group),
+        }
+    if not user:
+        raise JdlError("accounting group requires accounting_group_user")
+    return {
+        "accounting_group": group,
+        "accounting_group_user": user,
+    }
+
+
 def _transfer_inputs(spec: JobSpec) -> str:
     names = f"job.json, files_{spec.proc_index}.txt, stamp_proc.py"
     if spec.payload is not None:
@@ -77,8 +99,9 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
             raise JdlError("MaxWallTimeMins must be >= 1")
         items["+MaxWallTimeMins"] = str(spec.max_wall_time_mins)
     if spec.accounting_group:
-        items["accounting_group"] = spec.accounting_group
-        items["+AccountingGroup"] = ad_string(spec.accounting_group)
+        items.update(
+            accounting_items(spec.accounting_group, spec.accounting_group_user)
+        )
     if spec.proxy is not None:
         items["use_x509userproxy"] = "true"
         items["x509userproxy"] = str(spec.proxy)

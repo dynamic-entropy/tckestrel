@@ -243,6 +243,24 @@ def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
     assert items["+AccountingGroup"] == '"group_CMS.analysis"'
 
 
+def test_bare_accounting_group_sets_group_user(tmp_path: Path) -> None:
+    spec = JobSpec(
+        executable=tmp_path / "xrdhover",
+        job_dir=tmp_path / "job",
+        dest="T1_UK_RAL",
+        campaign_id="c",
+        source="S",
+        run_id="c/S__T1_UK_RAL",
+        job_id="1",
+        accounting_group="highprio",
+        accounting_group_user="rchauhan",
+    )
+    items = submit_items(spec)
+    assert items["accounting_group"] == "highprio"
+    assert items["accounting_group_user"] == "rchauhan"
+    assert "+AccountingGroup" not in items
+
+
 def test_submit_text_uses_spec_arch(tmp_path: Path) -> None:
     spec = JobSpec(
         executable=tmp_path / "xrdhover",

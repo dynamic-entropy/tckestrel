@@ -103,8 +103,11 @@ submit:
     disk_mb: 1024
 
 auth:
-  # Condor accounting_group.
+  # Condor accounting group. A name with no dot is submitted with
+  # accounting_group_user, so condor_submit sets AccountingGroup to
+  # highprio.rchauhan and the job is in the highprio group.
   accounting_group: highprio
+  accounting_group_user: rchauhan
   proxy:
     # Remaining storage-proxy lifetime at execute, in seconds.
     # At least duration_s + 1800 + 300.

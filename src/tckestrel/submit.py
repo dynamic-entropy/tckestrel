@@ -112,6 +112,7 @@ def make_spec(
         cmssw=config.payload.cmssw,
         keep_claim_idle_s=config.submit.keep_claim_idle_s,
         accounting_group=config.auth.accounting_group,
+        accounting_group_user=config.auth.accounting_group_user,
         arch=config.submit.requirements.arch,
         opsys=config.submit.requirements.opsys,
         xrd_loglevel=config.payload.xrd_loglevel,

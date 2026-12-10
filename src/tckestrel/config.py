@@ -148,6 +148,7 @@ class AuthConfig:
     """Job accounting and xrdhover proxy TTL. Condor client auth is process env only."""
 
     accounting_group: str | None = None
+    accounting_group_user: str | None = None
     proxy: ProxyConfig | None = None
 
 
@@ -398,7 +399,7 @@ SUBMIT_KEYS = frozenset(
         "requirements",
     }
 )
-AUTH_KEYS = frozenset({"accounting_group", "proxy"})
+AUTH_KEYS = frozenset({"accounting_group", "accounting_group_user", "proxy"})
 PROXY_KEYS = frozenset({"min_ttl_s"})
 PREPARE_KEYS = frozenset({"datasets"})
 DATASET_KEYS = frozenset({"src_expression", "dest_expression", "types"})
@@ -486,8 +487,24 @@ def _load_auth(raw: dict) -> AuthConfig:
         proxy = ProxyConfig(
             min_ttl_s=_require_int("auth.proxy.min_ttl_s", min_ttl, minimum=1)
         )
+    group = _optional_text(_opt(auth, "accounting_group"))
+    user = _optional_text(_opt(auth, "accounting_group_user"))
+    if user and not group:
+        raise ConfigError(
+            "auth.accounting_group_user requires auth.accounting_group"
+        )
+    if group and "." not in group and not user:
+        raise ConfigError(
+            "auth.accounting_group_user is required when "
+            "auth.accounting_group has no dot"
+        )
+    if group and "." in group and user:
+        raise ConfigError(
+            "auth.accounting_group_user is only for a group name with no dot"
+        )
     return AuthConfig(
-        accounting_group=_optional_text(_opt(auth, "accounting_group")),
+        accounting_group=group,
+        accounting_group_user=user,
         proxy=proxy,
     )
 

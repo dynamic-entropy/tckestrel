@@ -25,7 +25,8 @@ class JobSpec:
     """One workload to submit.
 
     Condor matchmaking fields (``arch``, ``opsys``, ``required_os``,
-    ``keep_claim_idle_s``, ``accounting_group``, ``event_log``) stay here.
+    ``keep_claim_idle_s``, ``accounting_group``, ``accounting_group_user``,
+    ``event_log``) stay here.
     Only the HTCondor adapter reads them.
     """
 
@@ -46,6 +47,7 @@ class JobSpec:
     cmssw: str = DEFAULT_CMSSW
     keep_claim_idle_s: int = DEFAULT_KEEP_CLAIM_IDLE_S
     accounting_group: str | None = None
+    accounting_group_user: str | None = None
     arch: str = DEFAULT_CONDOR_ARCH
     opsys: str = "LINUX"
     xrd_loglevel: str | None = None

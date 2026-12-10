@@ -128,7 +128,34 @@ def test_load_accounting_group(tmp_path: Path, fixtures_dir: Path) -> None:
     )
     config = load_config(yaml_path)
     assert config.auth.accounting_group == "group_CMS.analysis"
+    assert config.auth.accounting_group_user is None
     assert config.auth.proxy is None
+
+
+def test_load_bare_accounting_group_requires_user(
+    tmp_path: Path, fixtures_dir: Path
+) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={"accounting_group": "highprio"},
+    )
+    with pytest.raises(ConfigError, match="accounting_group_user is required"):
+        load_config(yaml_path)
+
+
+def test_load_accounting_group_user(tmp_path: Path, fixtures_dir: Path) -> None:
+    yaml_path = dump_controller(
+        tmp_path / "controller.yaml",
+        matrix=fixtures_dir / "matrix.csv",
+        auth={
+            "accounting_group": "highprio",
+            "accounting_group_user": "rchauhan",
+        },
+    )
+    config = load_config(yaml_path)
+    assert config.auth.accounting_group == "highprio"
+    assert config.auth.accounting_group_user == "rchauhan"
 
 
 def test_load_submit_arch(tmp_path: Path, fixtures_dir: Path) -> None:

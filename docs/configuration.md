@@ -70,7 +70,8 @@ submit:
     disk_mb: 1024
 
 auth:
-  accounting_group: group_CMS.<your-group>
+  accounting_group: highprio
+  accounting_group_user: <login>
   proxy:
     min_ttl_s: 25200
 ```
@@ -225,7 +226,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 | `remove` | Remove every job in the campaign (optional source and dest). |
 | `remove_jobs(ids)` | Remove specific job ids. |
 
-`JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, event log) is on that spec. Only the HTCondor adapter reads it.
+`JobSpec` is the workload (executable, job dir, payload, campaign labels, resources, wall time, proxy). Condor matchmaking (`arch`, `opsys`, `required_os`, `keep_claim_idle_s`, `accounting_group`, `accounting_group_user`, event log) is on that spec. Only the HTCondor adapter reads it.
 
 `JobRecord.id` is the backend key. A job in the queue is Idle, Running, Transferring, Held, or Suspended. Completed is not a slot; the loop reads it only for the setup check while `condor_q` still has the job. Removed is not a state the loop holds: Condor JobStatus 3 means the schedd is finishing a delete. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
@@ -243,7 +244,8 @@ Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when C
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `accounting_group` | no | unset | Condor `accounting_group` / `+AccountingGroup`. |
+| `accounting_group` | no | unset | Condor accounting group. A name with no dot is submitted as `accounting_group = <name>` together with `accounting_group_user`. `condor_submit` then sets `AccountingGroup` to `<name>.<user>`, so `highprio` with user `rchauhan` runs in the `highprio` group. Pinning `+AccountingGroup` to the bare name leaves the submitter `highprio@cms` in accounting group `<none>`. A name that already contains a dot is submitted unchanged, and `accounting_group_user` must be omitted. |
+| `accounting_group_user` | yes, when `accounting_group` has no dot | unset | Condor `accounting_group_user`. Written next to a group name that has no dot. `condor_submit` composes `AccountingGroup` as `<accounting_group>.<accounting_group_user>`. |
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
 | `proxy.min_ttl_s` | yes, if `proxy:` is set | | Remaining storage-proxy TTL at Execute. Must be ≥ `duration_s + 1800 + 300` s. The extra 1800 s is the longest duration jitter. |
 
