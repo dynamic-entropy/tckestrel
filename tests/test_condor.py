@@ -403,12 +403,14 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "undefined",
             "undefined",
             "slot1@wn-a.example",
+            "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1",
             "undefined",
         ]
     )
     assert job is not None
     assert job.status == "Running"
     assert job.remote_host == "slot1@wn-a.example"
+    assert job.iwd == "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1"
     assert job.glidein_site == "T2_ES_CIEMAT"
     assert job.memory_usage_mb == 412
     assert job.resident_set_kb == 400000
@@ -451,6 +453,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "undefined",
             "127",
             "1700000000",
+            "undefined",
             "undefined",
             "Error from slot1: job used too much memory",
         ]

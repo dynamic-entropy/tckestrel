@@ -147,6 +147,7 @@ Q_RESOURCE_ATTRS = [
     "ExitCode",
     "JobStartDate",
     "RemoteHost",
+    "Iwd",
     "HoldReason",
 ]
 Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS, *Q_RESOURCE_ATTRS]
@@ -234,6 +235,7 @@ def _job_from_ad(ad: object) -> JobRecord:
         exit_code=_opt_int(ad, "ExitCode"),
         job_start_date=_opt_int(ad, "JobStartDate"),
         remote_host=_opt_str(ad, "RemoteHost"),
+        iwd=_opt_str(ad, "Iwd"),
     )
 
 

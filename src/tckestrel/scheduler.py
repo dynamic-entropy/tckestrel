@@ -109,6 +109,7 @@ class JobRecord:
     exit_code: int | None = None
     job_start_date: int | None = None
     remote_host: str | None = None
+    iwd: str | None = None
 
 
 def worker_node(remote_host: str | None) -> str | None:

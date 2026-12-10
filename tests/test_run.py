@@ -1483,6 +1483,7 @@ def test_missing_submitted_list_is_removed_then_prepared(
             started_at=0.0,
             prepared_at=1_000.0,
             prepared_snapshot=desired.name,
+            applied_target_rate_gbps=0.1,
         ),
     )
     backend = _Backend(
@@ -1915,6 +1916,7 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
             started_at=0.0,
             prepared_at=1_000.0,
             prepared_snapshot=desired.name,
+            applied_target_rate_gbps=0.1,
         ),
     )
     backend = Keeps(

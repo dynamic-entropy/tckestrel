@@ -22,14 +22,17 @@ from tckestrel.controller import (
     LoopState,
     PendingRelease,
     absent_links,
+    cell_key,
     commit_state,
     format_tick,
     jobs_in_queue,
+    parse_job_index,
     plan_tick,
+    setup_stop_reason,
     stopped_actions,
 )
 from tckestrel.desired import DesiredError, DesiredState, load_desired, seed_latest
-from tckestrel.home import HomeError, controlroom, prepare_dir, run_dir
+from tckestrel.home import HomeError, controlroom, job_dir, prepare_dir, run_dir
 from tckestrel.matrix import MatrixError
 from tckestrel.metrics import write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
@@ -82,6 +85,28 @@ class TickResult:
     live_jobs: list[JobRecord]
 
 
+_RATE_TOLERANCE = 1e-9
+
+
+def submit_directory(
+    state: LoopState, home: Path, source: str, dest: str, index: int
+) -> Path:
+    """A fresh initialdir for one submit. The previous directory stays put."""
+    state.next_generation += 1
+    return job_dir(home, source, dest, index) / str(state.next_generation)
+
+
+def _rate_differs(state: LoopState, target_rate_gbps: float) -> bool:
+    saved = state.applied_target_rate_gbps
+    if saved is None:
+        return True
+    return abs(saved - target_rate_gbps) > _RATE_TOLERANCE
+
+
+def _rate_handoff_due(state: LoopState, config: Config) -> bool:
+    return bool(state.reset_ids) or _rate_differs(state, config.plan.target_rate_gbps)
+
+
 def run_tick(
     config: Config,
     cells: list[PlannedCell],
@@ -91,15 +116,135 @@ def run_tick(
     submit_one: Callable[[str, str, int], None],
 ) -> TickResult:
     """Reconcile the live queue, decide, remove faults, submit the deficit."""
+    queued = _queue(condor, config.campaign_id)
+    pending = list(state.reset_ids)
+    present = {job.id for job in queued}
+    state.reset_ids = [item for item in pending if item.id in present]
+    if pending and not state.reset_ids:
+        if state.handoff_rate_gbps is not None:
+            state.applied_target_rate_gbps = state.handoff_rate_gbps
+        state.handoff_rate_gbps = None
     live = _hold_pending(
-        _reconcile(condor, config.campaign_id), state, config.campaign_id
+        jobs_in_queue(queued), state, config.campaign_id
     )
     _remove_absent(condor, config.campaign_id, cells, live)
     absent = set(absent_links(cells, live))
     visible = [job for job in live if (job.source, job.dest) not in absent]
+    if _rate_handoff_due(state, config):
+        actions = _rate_handoff(config, cells, visible, state, now, condor, submit_one)
+        return TickResult(actions=actions, live_jobs=live)
     actions = plan_tick(cells, visible, state)
     _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
+
+
+def _rate_handoff(
+    config: Config,
+    cells: list[PlannedCell],
+    visible: list[JobRecord],
+    state: LoopState,
+    now: float,
+    condor: object,
+    submit_one: Callable[[str, str, int], None],
+) -> list[CellAction]:
+    """Submit the new indexes, then remove the jobs saved before that submit.
+
+    A same-pass replenish would see the pre-submit queue and submit again.
+    The rate those jobs were submitted with is stored once the saved ids
+    have left the schedd. A newer config rate waits until that store.
+    """
+    from tckestrel.render import run_id_for
+
+    if _rate_differs(state, config.plan.target_rate_gbps) and not state.reset_ids:
+        state.handoff_rate_gbps = config.plan.target_rate_gbps
+        for job in visible:
+            if job.status not in QUEUE_STATUS:
+                continue
+            index = parse_job_index(job)
+            state.reset_ids.append(
+                PendingRelease(
+                    id=job.id,
+                    source=job.source,
+                    dest=job.dest,
+                    index=index if index is not None else -1,
+                )
+            )
+        save_state(state_path(config), state)
+    reset_ids = {item.id for item in state.reset_ids}
+    kept: set[tuple[str, str, int]] = set()
+    for job in visible:
+        if job.id in reset_ids or job.status not in QUEUE_STATUS:
+            continue
+        index = parse_job_index(job)
+        if index is None or index < 0:
+            continue
+        kept.add((job.source, job.dest, index))
+    held = {
+        (item.source, item.dest, item.index)
+        for item in state.pending_release
+        if item.index >= 0
+    }
+    actions: list[CellAction] = []
+    for cell in cells:
+        jobs = [
+            job
+            for job in visible
+            if job.source == cell.source and job.dest == cell.dest
+        ]
+        key = cell_key(cell.source, cell.dest)
+        stop_reason = state.stopped.get(key) or setup_stop_reason(
+            jobs, state, cell.source, cell.dest
+        )
+        if stop_reason:
+            indexes: tuple[int, ...] = ()
+        else:
+            indexes = tuple(
+                index
+                for index in range(_submit_limit_for(cell))
+                if (cell.source, cell.dest, index) not in kept
+                and (cell.source, cell.dest, index) not in held
+            )
+        remove = tuple(
+            item.id
+            for item in state.reset_ids
+            if item.source == cell.source and item.dest == cell.dest
+        )
+        actions.append(
+            CellAction(
+                source=cell.source,
+                dest=cell.dest,
+                run_id=run_id_for(cell.source, cell.dest),
+                target_gbps=cell.rate_gbps,
+                n_target=cell.n_jobs,
+                n_idle=sum(1 for job in jobs if job.status == "Idle"),
+                n_running=sum(1 for job in jobs if job.status == "Running"),
+                n_held=sum(1 for job in jobs if job.status == "Held"),
+                n_inflight=sum(
+                    1
+                    for job in jobs
+                    if job.status in QUEUE_STATUS and job.status != "Held"
+                ),
+                achieved_gbps=0.0,
+                credited_gbps=0.0,
+                submit_n=len(indexes),
+                job_indexes=indexes,
+                remove=remove,
+                stop_reason=stop_reason,
+                reason="stopped" if stop_reason else "rate",
+            )
+        )
+    _apply(condor, actions, state, now, submit_one, submit_first=True)
+    if not state.reset_ids and state.handoff_rate_gbps is not None:
+        state.applied_target_rate_gbps = state.handoff_rate_gbps
+        state.handoff_rate_gbps = None
+    return actions
+
+
+def _submit_limit_for(cell: PlannedCell) -> int:
+    """Indexes this handoff may submit. Matches the replenish list check."""
+    if cell.lists_known:
+        return min(cell.n_jobs, len(cell.file_slices))
+    return cell.n_jobs
 
 
 def _remove_absent(
@@ -175,15 +320,29 @@ def _apply(
     state: LoopState,
     now: float,
     submit_one: Callable[[str, str, int], None],
+    *,
+    submit_first: bool = False,
 ) -> None:
     remover = getattr(condor, "remove_jobs", None)
-    for action in actions:
-        if action.remove:
-            if remover is None:
-                raise LoopError("job backend cannot remove individual jobs")
-            remover(list(action.remove))
+
+    def remove(action: CellAction) -> None:
+        if not action.remove:
+            return
+        if remover is None:
+            raise LoopError("job backend cannot remove individual jobs")
+        remover(list(action.remove))
+
+    def submit(action: CellAction) -> None:
         for index in action.job_indexes:
             submit_one(action.source, action.dest, index)
+
+    for action in actions:
+        if submit_first:
+            submit(action)
+            remove(action)
+        else:
+            remove(action)
+            submit(action)
         commit_state(state, [action], now)
 
 
@@ -249,11 +408,14 @@ def _one_pass(
         if catalog is None or store is None:
             catalog = default_backend()
             store = PrefixCache(cache_file(active))
+        out_dir = submit_directory(state, active.home, source, dest, index)
+        save_state(state_path(active), state)
         submit_cell(
             active,
             source,
             dest,
             job_id=f"{link_id(source, dest)}__{index}",
+            out_dir=out_dir,
             backend=catalog,
             cache=store,
             site_map=site,
@@ -376,7 +538,8 @@ def _held_lfns(
         index = parse_job_index(job)
         if index is None:
             continue
-        path = job_dir(home, job.source, job.dest, index) / f"files_{index}.txt"
+        root = Path(job.iwd) if job.iwd else job_dir(home, job.source, job.dest, index)
+        path = root / f"files_{index}.txt"
         if not path.is_file():
             lost.append(job)
             log.warning(

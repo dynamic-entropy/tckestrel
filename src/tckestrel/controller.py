@@ -19,7 +19,7 @@ _SETUP_EXIT = frozenset({2, 127})
 # A job still in the queue. Held keeps its index and is not in flight.
 # Condor JobStatus 3 (Removed) is the schedd finishing a delete, so it is
 # not a job here. JobStatus 4 (Completed) is not a slot either; the setup
-# check reads it only while condor_q has not moved it to history.
+# check reads it only while the queue listing has not moved it to history.
 QUEUE_STATUS = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
 _INFLIGHT = QUEUE_STATUS - {"Held"}
 _SETUP_WALL_S = 90.0
@@ -67,6 +67,10 @@ class LoopState:
     prepared_at: float | None = None
     prepared_snapshot: str = ""
     pending_release: list[PendingRelease] = field(default_factory=list)
+    applied_target_rate_gbps: float | None = None
+    handoff_rate_gbps: float | None = None
+    reset_ids: list[PendingRelease] = field(default_factory=list)
+    next_generation: int = 0
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -77,15 +81,11 @@ class LoopState:
             "last_errors": self.last_errors,
             "prepared_at": self.prepared_at,
             "prepared_snapshot": self.prepared_snapshot,
-            "pending_release": [
-                {
-                    "id": item.id,
-                    "source": item.source,
-                    "dest": item.dest,
-                    "index": item.index,
-                }
-                for item in self.pending_release
-            ],
+            "pending_release": [_release_json(item) for item in self.pending_release],
+            "applied_target_rate_gbps": self.applied_target_rate_gbps,
+            "handoff_rate_gbps": self.handoff_rate_gbps,
+            "reset_ids": [_release_json(item) for item in self.reset_ids],
+            "next_generation": self.next_generation,
         }
 
     @classmethod
@@ -114,6 +114,10 @@ class LoopState:
             prepared_at=prepared,
             prepared_snapshot=snapshot,
             pending_release=_pending_release(raw.get("pending_release")),
+            applied_target_rate_gbps=_optional_rate(raw.get("applied_target_rate_gbps")),
+            handoff_rate_gbps=_optional_rate(raw.get("handoff_rate_gbps")),
+            reset_ids=_pending_release(raw.get("reset_ids")),
+            next_generation=_optional_generation(raw.get("next_generation")),
         )
 
 
@@ -359,11 +363,7 @@ def _plan_cell(
     n_suspended = sum(1 for job in jobs if job.status == "Suspended")
     n_inflight = n_idle + n_running + n_transfer + n_suspended
 
-    setup = [job for job in jobs if _is_setup(job)]
-    if setup:
-        stop_reason = state.stopped.get(key) or _setup_reason(setup[0])
-    else:
-        stop_reason = ""
+    stop_reason = setup_stop_reason(jobs, state, cell.source, cell.dest)
 
     if stop_reason:
         remove = tuple(
@@ -522,6 +522,20 @@ def _cap_submit(
     return submit_n, reason
 
 
+def setup_stop_reason(
+    jobs: list[JobRecord], state: LoopState, source: str, dest: str
+) -> str:
+    """Why this cell stays stopped, or empty when it may run.
+
+    A setup job still in the queue keeps a saved stop. An empty queue does
+    not: the next plan clears ``state.stopped`` and refills the cell.
+    """
+    setup = [job for job in jobs if _is_setup(job)]
+    if not setup:
+        return ""
+    return state.stopped.get(cell_key(source, dest)) or _setup_reason(setup[0])
+
+
 def _is_setup(job: JobRecord) -> bool:
     if job.exit_code in _SETUP_EXIT:
         return True
@@ -542,6 +556,37 @@ def _setup_reason(job: JobRecord) -> str:
     if job.hold_reason and any(token in job.hold_reason for token in _SETUP_TOKENS):
         return "setup hold"
     return "setup completed with no results"
+
+
+def _release_json(item: PendingRelease) -> dict[str, object]:
+    return {
+        "id": item.id,
+        "source": item.source,
+        "dest": item.dest,
+        "index": item.index,
+    }
+
+
+def _optional_rate(raw: object) -> float | None:
+    if raw is None:
+        return None
+    try:
+        rate = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if rate < 0:
+        return None
+    return rate
+
+
+def _optional_generation(raw: object) -> int:
+    if isinstance(raw, bool) or raw is None:
+        return 0
+    try:
+        generation = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+    return generation if generation >= 0 else 0
 
 
 def _pending_release(raw: object) -> list[PendingRelease]:

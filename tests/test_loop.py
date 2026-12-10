@@ -11,10 +11,12 @@ from tckestrel.config import load_config
 from tckestrel.controller import (
     CellAction,
     LoopState,
+    PendingRelease,
     cell_key,
     commit_state,
     plan_tick,
 )
+from tckestrel.home import job_dir
 from tckestrel.metrics import encode_loop_metrics, write_tick_metrics
 from tckestrel.run import run_tick
 from tckestrel.plan import build_plan
@@ -85,7 +87,7 @@ def test_tick_metrics_use_the_live_queue_only(tmp_path: Path) -> None:
         ):
             return [done]
 
-    state = LoopState(started_at=NOW)
+    state = LoopState(started_at=NOW, applied_target_rate_gbps=0.1)
     tick = run_tick(
         config,
         build_plan(config),
@@ -117,7 +119,7 @@ def test_removed_is_not_a_job(tmp_path: Path) -> None:
     gone = _job(1, status="Removed")
     condor = RecordingCondor()
     condor.jobs = [running, gone]
-    state = LoopState(started_at=NOW)
+    state = LoopState(started_at=NOW, applied_target_rate_gbps=0.1)
     tick = run_tick(
         config,
         build_plan(config),
@@ -174,7 +176,7 @@ def test_history_setup_does_not_block_the_target(tmp_path: Path) -> None:
         config,
         build_plan(config),
         SplitCondor(),
-        LoopState(started_at=NOW),
+        LoopState(started_at=NOW, applied_target_rate_gbps=0.1),
         NOW,
         lambda *_args: None,
     ).actions[0]
@@ -288,7 +290,7 @@ def test_replenish_asks_for_the_next_job_index(tmp_path: Path) -> None:
     condor = RecordingCondor()
     condor.jobs = list(jobs)
     asked: list[int] = []
-    state = LoopState(started_at=NOW - 100)
+    state = LoopState(started_at=NOW - 100, applied_target_rate_gbps=0.1)
 
     actions = run_tick(
         config,
@@ -370,7 +372,7 @@ def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
     ]
     condor = RecordingCondor()
     condor.jobs = list(jobs)
-    state = LoopState(started_at=NOW)
+    state = LoopState(started_at=NOW, applied_target_rate_gbps=0.1)
     actions = run_tick(
         config,
         build_plan(config),
@@ -619,12 +621,313 @@ def test_a_link_missing_from_the_matrix_is_removed(tmp_path: Path) -> None:
         config,
         build_plan(config),
         condor,
-        LoopState(started_at=NOW),
+        LoopState(started_at=NOW, applied_target_rate_gbps=0.1),
         NOW,
         lambda source, dest, index: None,
     )
     assert condor.removed
     assert "T1_US_FNAL" in condor.removed[0]
     assert "T2_CH_CERN" in condor.removed[0]
+
+
+def test_a_rate_change_submits_a_new_directory_and_removes_the_old_job(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.2})
+    legacy = job_dir(config.home, SOURCE, DEST, 0)
+    legacy.mkdir(parents=True)
+    marker = legacy / "files_0.txt"
+    marker.write_text("old\n", encoding="utf-8")
+    condor = RecordingCondor()
+    condor.jobs = [_job(0, status="Running", campaign_id=config.campaign_id)]
+    state = LoopState(started_at=NOW, applied_target_rate_gbps=0.1)
+    dirs: list[Path] = []
+    order: list[str] = []
+    original_remove = condor.remove_jobs
+
+    def remove_jobs(ids: list[str]) -> int:
+        order.append("remove")
+        return original_remove(ids)
+
+    condor.remove_jobs = remove_jobs  # type: ignore[method-assign]
+
+    def submit(source: str, dest: str, index: int) -> None:
+        from tckestrel.run import submit_directory
+
+        order.append("submit")
+        path = submit_directory(state, config.home, source, dest, index)
+        dirs.append(path)
+
+    action = run_tick(
+        config, build_plan(config), condor, state, NOW, submit
+    ).actions[0]
+    assert action.reason == "rate"
+    assert action.job_indexes == (0,)
+    assert action.remove == ("1.0",)
+    assert order == ["submit", "remove"]
+    assert len(dirs) == 1
+    assert dirs[0] == legacy / "1"
+    assert marker.read_text(encoding="utf-8") == "old\n"
+    assert state.applied_target_rate_gbps == pytest.approx(0.1)
+    assert state.handoff_rate_gbps == pytest.approx(0.2)
+    assert [item.id for item in state.reset_ids] == ["1.0"]
+
+
+def test_a_saved_id_that_is_still_listed_is_not_submitted_again(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.2})
+    old = _job(0, status="Running", campaign_id=config.campaign_id)
+    replacement = _job(0, id="9.0", status="Idle", campaign_id=config.campaign_id)
+
+    class Keep:
+        def __init__(self) -> None:
+            self.jobs = [old, replacement]
+            self.calls: list[list[str]] = []
+
+        def query(self, campaign_id: str, source: str | None = None, dest: str | None = None):
+            return [job for job in self.jobs if job.campaign_id == campaign_id]
+
+        def remove_jobs(self, ids: list[str]) -> int:
+            self.calls.append(list(ids))
+            return len(ids)
+
+        def remove(self, campaign_id: str, source: str | None = None, dest: str | None = None) -> int:
+            return 0
+
+    condor = Keep()
+    state = LoopState(
+        started_at=NOW,
+        applied_target_rate_gbps=0.1,
+        handoff_rate_gbps=0.2,
+        reset_ids=[PendingRelease(id=old.id, source=SOURCE, dest=DEST, index=0)],
+    )
+    asked: list[int] = []
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, _dest, index: asked.append(index),
+    ).actions[0]
+    assert asked == []
+    assert action.job_indexes == ()
+    assert action.remove == (old.id,)
+    assert condor.calls == [[old.id]]
+    assert state.applied_target_rate_gbps == pytest.approx(0.1)
+    assert state.handoff_rate_gbps == pytest.approx(0.2)
+
+
+def test_a_saved_id_that_has_left_stores_the_rate_and_keeps_the_replacement(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.2})
+    condor = RecordingCondor()
+    condor.jobs = [_job(0, id="9.0", status="Idle", campaign_id=config.campaign_id)]
+    state = LoopState(
+        started_at=NOW,
+        applied_target_rate_gbps=0.1,
+        handoff_rate_gbps=0.2,
+        reset_ids=[PendingRelease(id="1.0", source=SOURCE, dest=DEST, index=0)],
+    )
+    asked: list[int] = []
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, _dest, index: asked.append(index),
+    ).actions[0]
+    assert asked == []
+    assert action.submit_n == 0
+    assert action.remove == ()
+    assert state.reset_ids == []
+    assert state.applied_target_rate_gbps == pytest.approx(0.2)
+    assert state.handoff_rate_gbps is None
+
+
+def test_an_empty_queue_with_no_saved_rate_submits_and_stores_the_rate(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.2})
+    condor = RecordingCondor()
+    state = LoopState(started_at=NOW)
+    asked: list[int] = []
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, _dest, index: asked.append(index),
+    ).actions[0]
+    assert asked == [0]
+    assert action.reason == "rate"
+    assert action.remove == ()
+    assert state.reset_ids == []
+    assert state.applied_target_rate_gbps == pytest.approx(0.2)
+    assert state.handoff_rate_gbps is None
+
+
+def test_a_later_rate_adopts_the_submitted_rate_and_replaces_again(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.4})
+    condor = RecordingCondor()
+    condor.jobs = [_job(0, id="9.0", status="Idle", campaign_id=config.campaign_id)]
+    state = LoopState(
+        started_at=NOW,
+        applied_target_rate_gbps=0.1,
+        handoff_rate_gbps=0.2,
+        reset_ids=[PendingRelease(id="1.0", source=SOURCE, dest=DEST, index=0)],
+    )
+    asked: list[int] = []
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, _dest, index: asked.append(index),
+    ).actions[0]
+    assert asked == [0]
+    assert action.remove == ("9.0",)
+    assert state.applied_target_rate_gbps == pytest.approx(0.2)
+    assert state.handoff_rate_gbps == pytest.approx(0.4)
+    assert [item.id for item in state.reset_ids] == ["9.0"]
+
+
+def test_pending_release_blocks_its_index_until_the_job_leaves(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.2})
+    held = _job(0, status="Running", campaign_id=config.campaign_id)
+    condor = RecordingCondor()
+    condor.jobs = [held]
+    state = LoopState(
+        started_at=NOW,
+        applied_target_rate_gbps=0.1,
+        pending_release=[PendingRelease(id=held.id, source=SOURCE, dest=DEST, index=0)],
+    )
+    asked: list[int] = []
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, _dest, index: asked.append(index),
+    ).actions[0]
+    assert asked == [1]
+    assert action.job_indexes == (1,)
+    assert held.id in action.remove
+
+    condor.jobs = []
+    state.pending_release = []
+    state.reset_ids = [PendingRelease(id="8.0", source=SOURCE, dest=DEST, index=1)]
+    condor.jobs = [
+        _job(1, id="8.0", status="Running", campaign_id=config.campaign_id),
+        _job(1, id="7.0", status="Idle", campaign_id=config.campaign_id),
+    ]
+
+    class Keep:
+        def query(self, campaign_id: str, source: str | None = None, dest: str | None = None):
+            return [job for job in condor.jobs if job.campaign_id == campaign_id]
+
+        def remove_jobs(self, ids: list[str]) -> int:
+            return len(ids)
+
+        def remove(self, campaign_id: str, source: str | None = None, dest: str | None = None) -> int:
+            return 0
+
+    again: list[int] = []
+    follow = run_tick(
+        config,
+        build_plan(config),
+        Keep(),
+        state,
+        NOW + 1,
+        lambda _source, _dest, index: again.append(index),
+    ).actions[0]
+    assert again == [0]
+    assert follow.job_indexes == (0,)
+
+
+def test_a_rate_change_leaves_a_stopped_cell_stopped(tmp_path: Path) -> None:
+    other = "T1_US_FNAL"
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        f"source,{DEST},{other}\n{SOURCE},0.2,0.2\n",
+        encoding="utf-8",
+    )
+    config = load_config(
+        dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=matrix,
+            plan={"target_rate_gbps": 0.2},
+        )
+    )
+    condor = RecordingCondor()
+    condor.jobs = [
+        _job(
+            0,
+            status="Completed",
+            exit_code=2,
+            remote_wall_s=8.0,
+            campaign_id=config.campaign_id,
+        ),
+        _job(0, id="5.0", status="Running", campaign_id=config.campaign_id),
+        _job(
+            0,
+            id="6.0",
+            status="Running",
+            dest=other,
+            run_id=f"{SOURCE}__{other}",
+            job_id=f"{SOURCE}__{other}__0",
+            campaign_id=config.campaign_id,
+        ),
+    ]
+    state = LoopState(started_at=NOW, applied_target_rate_gbps=0.1)
+    state.stopped[cell_key(SOURCE, DEST)] = "setup exit 2"
+    asked: list[tuple[str, int]] = []
+    actions = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, dest, index: asked.append((dest, index)),
+    ).actions
+    stopped = next(action for action in actions if action.dest == DEST)
+    healthy = next(action for action in actions if action.dest == other)
+    assert asked == [(other, 0)]
+    assert stopped.job_indexes == ()
+    assert stopped.reason == "stopped"
+    assert stopped.stop_reason == "setup exit 2"
+    assert state.stopped[cell_key(SOURCE, DEST)] == "setup exit 2"
+    assert healthy.reason == "rate"
+    assert healthy.job_indexes == (0,)
+
+
+def test_the_same_rate_leaves_a_live_job_in_place(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.2})
+    condor = RecordingCondor()
+    condor.jobs = [_job(0, status="Running", campaign_id=config.campaign_id)]
+    state = LoopState(started_at=NOW, applied_target_rate_gbps=0.2)
+    asked: list[int] = []
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda _source, _dest, index: asked.append(index),
+    ).actions[0]
+    assert asked == []
+    assert action.remove == ()
+    assert action.reason == "hold"
+    assert state.applied_target_rate_gbps == pytest.approx(0.2)
 
 
