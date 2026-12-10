@@ -146,6 +146,8 @@ Import the JSON, then pick the Prometheus that scrapes the schedd `:9100`.
 | [xrdhover-dc27-per-job.json](../../xrdhover/dashboards/xrdhover-dc27-per-job.json) | One series per `job_id`. The same `source` and `dest` multi-selects, then `host` and `job_id`. |
 | [tckestrel-dc27.json](../dashboards/tckestrel-dc27.json) | `tckestrel_*` inventory and `tckestrel_loop_*` decisions. `source` and `dest` filter the job counts, the loop, and the worker and usage series. Hold-reason and the requested CPU, memory, and disk gauges stay on the campaign. |
 
+The three dashboards share a **Bin** dropdown (Auto, 1m, 5m, 15m, default Auto). Auto's floor is 1 minute. Time-series panels average each line over that step, sampling every 30 seconds inside the bin, so a 1-minute bin is two scrapes. Stats stay on the latest sample. The xrdhover 2-minute rate window and the 120-second freshness join stay inside the average. The 120-second check applies to each sample in the bin, so a series can stay visible for one more bin.
+
 Gauge panels keep a group whose `xrdhover_push_time_seconds` is younger
 than 120 seconds. Both the gauge and the push time use
 `last_over_time(...[2m])`. 120 seconds is two missed 30-second chirps plus

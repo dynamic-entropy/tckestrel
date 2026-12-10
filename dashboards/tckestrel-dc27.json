@@ -65,7 +65,8 @@
             "fillOpacity": 20,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": false
+            "spanNulls": false,
+            "lineInterpolation": "stepBefore"
           },
           "unit": "short"
         }
@@ -97,13 +98,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (status) (tckestrel_jobs{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{status}}",
           "refId": "A"
         }
       ],
       "title": "Job status",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     },
     {
       "datasource": {
@@ -374,7 +376,8 @@
             "fillOpacity": 10,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": false
+            "spanNulls": false,
+            "lineInterpolation": "stepBefore"
           },
           "unit": "short"
         }
@@ -406,7 +409,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "count by (dest) (sum by (dest, machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))",
+          "expr": "avg_over_time( (count by (dest) (sum by (dest, machine) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})))[$__interval:30s] )",
           "legendFormat": "{{dest}} nodes",
           "refId": "A"
         },
@@ -415,13 +418,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (dest) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (dest) (tckestrel_jobs_on_worker{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{dest}} jobs",
           "refId": "B"
         }
       ],
       "title": "Nodes and jobs per dest",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     },
     {
       "datasource": {
@@ -522,7 +526,9 @@
             "drawStyle": "line",
             "fillOpacity": 0,
             "lineWidth": 1,
-            "showPoints": "never"
+            "showPoints": "never",
+            "lineInterpolation": "stepBefore",
+            "spanNulls": false
           },
           "unit": "short"
         },
@@ -589,7 +595,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (dest) (tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (avg by (dest) (tckestrel_cpus_usage{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{dest}}",
           "refId": "A"
         },
@@ -598,13 +604,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "tckestrel_cpus_requested{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
+          "expr": "avg_over_time( (tckestrel_cpus_requested{job=~\"$job\", campaign_id=~\"$campaign_id\"})[$__interval:30s] )",
           "legendFormat": "requested",
           "refId": "B"
         }
       ],
       "title": "CPU",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     },
     {
       "datasource": {
@@ -622,7 +629,9 @@
             "drawStyle": "line",
             "fillOpacity": 0,
             "lineWidth": 1,
-            "showPoints": "never"
+            "showPoints": "never",
+            "lineInterpolation": "stepBefore",
+            "spanNulls": false
           },
           "unit": "bytes"
         },
@@ -689,7 +698,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (dest) (tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (avg by (dest) (tckestrel_memory_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{dest}}",
           "refId": "A"
         },
@@ -698,13 +707,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "tckestrel_memory_requested_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
+          "expr": "avg_over_time( (tckestrel_memory_requested_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})[$__interval:30s] )",
           "legendFormat": "requested",
           "refId": "B"
         }
       ],
       "title": "Memory",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     },
     {
       "datasource": {
@@ -722,7 +732,9 @@
             "drawStyle": "line",
             "fillOpacity": 0,
             "lineWidth": 1,
-            "showPoints": "never"
+            "showPoints": "never",
+            "lineInterpolation": "stepBefore",
+            "spanNulls": false
           },
           "unit": "bytes"
         },
@@ -789,7 +801,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "avg by (dest) (tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (avg by (dest) (tckestrel_disk_usage_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{dest}}",
           "refId": "A"
         },
@@ -798,13 +810,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "tckestrel_disk_requested_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"}",
+          "expr": "avg_over_time( (tckestrel_disk_requested_bytes{job=~\"$job\", campaign_id=~\"$campaign_id\"})[$__interval:30s] )",
           "legendFormat": "requested",
           "refId": "B"
         }
       ],
       "title": "Disk",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     },
     {
       "collapsed": false,
@@ -835,7 +848,8 @@
             "fillOpacity": 10,
             "lineWidth": 2,
             "showPoints": "never",
-            "spanNulls": false
+            "spanNulls": false,
+            "lineInterpolation": "stepBefore"
           },
           "unit": "Gbps"
         }
@@ -867,7 +881,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_target_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (source, dest) (tckestrel_loop_target_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{source}} {{dest}} target",
           "refId": "A"
         },
@@ -876,7 +890,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_achieved_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (source, dest) (tckestrel_loop_achieved_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{source}} {{dest}} achieved",
           "refId": "B"
         },
@@ -885,13 +899,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_credited_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (source, dest) (tckestrel_loop_credited_gbps{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{source}} {{dest}} credited",
           "refId": "C"
         }
       ],
       "title": "Rate hold",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     },
     {
       "datasource": {
@@ -910,7 +925,8 @@
             "fillOpacity": 40,
             "lineWidth": 1,
             "showPoints": "never",
-            "spanNulls": false
+            "spanNulls": false,
+            "lineInterpolation": "stepBefore"
           },
           "unit": "short"
         }
@@ -942,7 +958,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_submit{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (source, dest) (tckestrel_loop_submit{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{source}} {{dest}} submit",
           "refId": "A"
         },
@@ -951,13 +967,14 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (source, dest) (tckestrel_loop_remove{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"})",
+          "expr": "avg_over_time( (sum by (source, dest) (tckestrel_loop_remove{job=~\"$job\", campaign_id=~\"$campaign_id\", source=~\"$source\", dest=~\"$dest\"}))[$__interval:30s] )",
           "legendFormat": "{{source}} {{dest}} remove",
           "refId": "B"
         }
       ],
       "title": "Actuation",
-      "type": "timeseries"
+      "type": "timeseries",
+      "interval": "$bin"
     }
   ],
   "refresh": "30s",
@@ -1074,6 +1091,42 @@
         "refresh": 2,
         "sort": 1,
         "type": "query"
+      },
+      {
+        "current": {
+          "selected": true,
+          "text": "auto",
+          "value": "1m"
+        },
+        "hide": 0,
+        "includeAll": false,
+        "label": "Bin",
+        "multi": false,
+        "name": "bin",
+        "options": [
+          {
+            "selected": true,
+            "text": "auto",
+            "value": "1m"
+          },
+          {
+            "selected": false,
+            "text": "1m",
+            "value": "1m"
+          },
+          {
+            "selected": false,
+            "text": "5m",
+            "value": "5m"
+          },
+          {
+            "selected": false,
+            "text": "15m",
+            "value": "15m"
+          }
+        ],
+        "query": "auto : 1m,1m,5m,15m",
+        "type": "custom"
       }
     ]
   },

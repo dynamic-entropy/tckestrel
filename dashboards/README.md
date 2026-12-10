@@ -14,5 +14,7 @@ and `tckestrel_loop_<campaign_id>.prom` on each tick. One `tckestrel run` owns
 
 The JSON defaults the `job` variable to `si`.
 
+Time-series panels use a **Bin** dropdown: Auto (default, floor 1m), 1m, 5m, or 15m. Each point is the average of that line over Grafana's step, held flat across the bin. A 1-minute bin is the average of two 30-second scrapes. The Worker nodes, Jobs / node, and Max jobs / node stats, and the Dest × status and Jobs per worker tables, stay on the latest sample.
+
 Import: Grafana → **Dashboards → New → Import** → upload the JSON → pick
 that Prometheus datasource.
