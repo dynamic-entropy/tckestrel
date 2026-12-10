@@ -195,8 +195,8 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `backend` | no | `condor` | Job scheduler. `condor` is the only supported value. An unknown value fails while loading the YAML. |
-| `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. A set path turns ClassAds on. The loop writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
-| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`). Chirp ClassAds and `.prom` puts share this clock. The loop writes its own `.prom` files at the end of each pass, then sleeps 60 seconds. |
+| `prom_path` | yes | | node_exporter textfile directory on the schedd. Copied to `metrics.prom_path`. Each job puts `xrdhover_{run_id}__{token}__{index}.prom` there (`token` encodes the campaign id, `_` as `_u` and `/` as `_s`; an id with neither is unchanged), and the loop reads those files for achieved rate, errors, and bytes. The loop also writes `tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom` there. [monitoring.md](monitoring.md). |
+| `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`) and puts the `.prom` file. The loop writes its own `.prom` files at the end of each pass, then sleeps 60 seconds. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Schedd name. Submit, query, and remove use `-name`. |
 | `spool` | no | `false` | `condor_submit -spool`. Set it when the job directory is on another machine. The schedd cannot read that disk. On vocms059 the directory is `/home/grid/rchauhan` and this stays false. Requires `condor_schedd`. |
@@ -230,7 +230,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 
 `JobRecord.id` is the backend key. A job in the queue is Idle, Running, Transferring, Held, or Suspended. Completed is not a slot; the loop reads it only for the setup check while `condor_q` still has the job. Removed is not a state the loop holds: Condor JobStatus 3 means the schedd is finishing a delete. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills the optional fields from chirp ClassAds, `MachineAttrGLIDEIN_CMSSite0`, and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`.
+The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills hold, exit, and site fields from the schedd, including `MachineAttrGLIDEIN_CMSSite0` and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). Achieved rate, errors, and bytes come from `xrdhover_{job_id}.prom`. `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`.
 
 ## `auth`
 

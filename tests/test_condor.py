@@ -113,7 +113,9 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     assert items["+TckestrelSource"] == '"T2_CH_CERN"'
     assert items["+TckestrelDest"] == '"T1_US_FNAL"'
     assert items["+TckestrelRunId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL"'
-    assert items["+TckestrelJobId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL__0"'
+    assert items["+TckestrelJobId"] == (
+        '"test-6cell/T2_CH_CERN__T1_US_FNAL__test-6cell__0"'
+    )
     assert items["request_cpus"] == "1"
     assert items["request_memory"] == "1024MB"
     assert items["request_disk"] == "2048MB"
@@ -139,7 +141,9 @@ def test_submit_text_single_job_uses_proc_index(tmp_path: Path) -> None:
     assert items["transfer_input_files"] == (
         f"job.json, files_4.txt, stamp_proc.py, {tmp_path / 'xrdhover'}"
     )
-    assert items["+TckestrelJobId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL__4"'
+    assert items["+TckestrelJobId"] == (
+        '"test-6cell/T2_CH_CERN__T1_US_FNAL__test-6cell__4"'
+    )
     assert items["environment"] == '"TCKESTREL_INDEX=4"'
 
 
@@ -187,7 +191,7 @@ def test_submit_cell_records_the_requested_index(
     )
     assert "files_1.txt" in text
     assert "files_0.txt" not in text
-    assert '"T2_CH_CERN__T1_US_FNAL__1"' in text
+    assert '"T2_CH_CERN__T1_US_FNAL__x__1"' in text
     assert (out / "files_1.txt").is_file()
     assert not (out / "files_0.txt").exists()
     assert "arguments" in text and f"-C {DEFAULT_CMSSW}" in text
@@ -339,26 +343,14 @@ def test_job_from_q_fields_chirp() -> None:
             "T2_ES_CIEMAT",
             "T2_CH_CERN__T2_ES_CIEMAT",
             "T2_CH_CERN__T2_ES_CIEMAT",
-            "24800000",
-            "25000000",
-            "3200000000",
-            "40",
-            "0",
-            "0",
-            "8",
-            "180.5",
         ]
     )
     assert job is not None
     assert job.id == "1391501.0"
     assert job.status == "Running"
     assert job.dest == "T2_ES_CIEMAT"
-    assert job.chirp_achieved_rate == 24800000
-    assert job.chirp_target_rate == 25000000
-    assert job.chirp_bytes_total == 3200000000
-    assert job.chirp_sessions_ok == 40
-    assert job.chirp_sessions_fail == 0
-    assert job.chirp_wall_s == 180.5
+    assert job.chirp_achieved_rate is None
+    assert job.chirp_bytes_total is None
 
 
 def test_job_from_q_fields_undefined_chirp() -> None:
@@ -398,14 +390,6 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "T2_ES_CIEMAT",
             "T2_CH_CERN__T2_ES_CIEMAT",
             "T2_CH_CERN__T2_ES_CIEMAT",
-            "24800000",
-            "25000000",
-            "3200000000",
-            "40",
-            "0",
-            "0",
-            "8",
-            "180.5",
             "T2_ES_CIEMAT",
             "412",
             "400000",
@@ -456,7 +440,6 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "T2_ES_CIEMAT",
             "T2_CH_CERN__T2_ES_CIEMAT",
             "T2_CH_CERN__T2_ES_CIEMAT",
-            *[ "undefined" ] * 8,
             "undefined",
             "1100",
             "undefined",
@@ -724,7 +707,7 @@ def test_submit_plan_queues_n_per_cell(
         ("T1_US_FNAL", "T2_US_UCSD"),
     }
     assert {spec.job_id for spec in recorder.submitted} == {
-        f"{src}__{dst}" for src, dst in dests
+        f"{src}__{dst}__test-6cell__0" for src, dst in dests
     }
     assert {spec.run_id for spec in recorder.submitted} == {
         f"{src}__{dst}" for src, dst in dests
@@ -762,8 +745,8 @@ def test_submit_plan_submits_one_job_per_index(
     )
     assert len(jobs) == 2
     assert [job.spec.job_id for job in jobs] == [
-        "T2_CH_CERN__T1_US_FNAL__0",
-        "T2_CH_CERN__T1_US_FNAL__1",
+        "T2_CH_CERN__T1_US_FNAL__x__0",
+        "T2_CH_CERN__T1_US_FNAL__x__1",
     ]
     assert jobs[0].rendered.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/f0.root\n"
@@ -793,12 +776,12 @@ def test_submit_plan_submits_one_job_per_index(
     assert "TCKESTREL_INDEX=1" in text1
     assert "TCKESTREL_WALL_S" not in text0
     assert "TCKESTREL_NJOBS" not in text1
-    assert '"T2_CH_CERN__T1_US_FNAL__1"' in text1
+    assert '"T2_CH_CERN__T1_US_FNAL__x__1"' in text1
     assert "stamp_proc.py" in text0
     assert len(recorder.submitted) == 2
     assert [(job.id, job.job_id) for job in recorder.jobs] == [
-        ("100.0", "T2_CH_CERN__T1_US_FNAL__0"),
-        ("101.0", "T2_CH_CERN__T1_US_FNAL__1"),
+        ("100.0", "T2_CH_CERN__T1_US_FNAL__x__0"),
+        ("101.0", "T2_CH_CERN__T1_US_FNAL__x__1"),
     ]
 
 
@@ -856,6 +839,27 @@ def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.Mon
     doc = json.loads(path.read_text(encoding="utf-8"))
     assert doc["seed"] == 5
     assert doc["metrics"]["job_id"] == "T2_CH_CERN__T1_UK_RAL__4"
+
+
+def test_stamp_proc_keeps_the_campaign_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "job.json"
+    path.write_text(
+        json.dumps(
+            {
+                "run_id": "T2_CH_CERN__T1_UK_RAL",
+                "seed": 1,
+                "metrics": {"job_id": "T2_CH_CERN__T1_UK_RAL__test-6cell__0"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TCKESTREL_INDEX", "4")
+    stamp(path, int(os.environ["TCKESTREL_INDEX"]))
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    assert doc["metrics"]["job_id"] == "T2_CH_CERN__T1_UK_RAL__test-6cell__4"
 
 
 def test_stamp_proc_leaves_duration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

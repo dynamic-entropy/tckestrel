@@ -13,6 +13,7 @@ from tckestrel.scheduler import (
     SchedulerError,
     SubmitResult,
     open_backend,
+    scoped_job_id,
 )
 from tckestrel.config import Config, job_duration_s
 from tckestrel.home import run_dir
@@ -211,8 +212,7 @@ def submit_plan(
     """Submit ``X`` jobs per matrix cell. Each holds ``plan.target_rate_gbps``.
 
     The matrix is the cell selector. Each index is its own ``condor_submit``
-    (one ``queue``). A cell with ``X = 1`` uses ``link_id``. A larger cell
-    uses ``{link_id}__{index}``, the same id the replenish loop submits.
+    (one ``queue``). The job id is ``{link_id}__{campaign_id}__{index}``.
     """
     _xrdhover_proxy()
     store = cache if cache is not None else PrefixCache(cache_file(config))
@@ -236,7 +236,7 @@ def submit_plan(
         )
         issued = link_id(row.source, row.dest)
         for index in range(row.n_jobs):
-            job_id = issued if row.n_jobs == 1 else f"{issued}__{index}"
+            job_id = scoped_job_id(issued, config.campaign_id, index)
             jobs.append(
                 submit_cell(
                     config,

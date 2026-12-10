@@ -20,6 +20,37 @@ class SchedulerError(RuntimeError):
     """Job submit, query, or remove failed."""
 
 
+def campaign_token(campaign_id: str) -> str:
+    """Filename token. Distinct campaign ids stay distinct.
+
+    ``_`` is written ``_u`` and ``/`` is written ``_s``. The result contains
+    no ``__``, so it still fits ``{run_id}__{token}__{index}``. An id with
+    neither character is unchanged, so a file already named for that
+    campaign keeps its name.
+    """
+    out: list[str] = []
+    for char in campaign_id:
+        if char == "_":
+            out.append("_u")
+        elif char == "/":
+            out.append("_s")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def scoped_job_id(run_id: str, campaign_id: str, index: int) -> str:
+    """``{run_id}__{campaign}__{index}``.
+
+    ``run_id`` is the link, ``{source}__{dest}``. The campaign token is what
+    keeps two campaigns on that link from sharing one ``.prom`` file.
+    """
+    token = campaign_token(campaign_id)
+    if not token:
+        return f"{run_id}__{index}"
+    return f"{run_id}__{token}__{index}"
+
+
 @dataclass(frozen=True)
 class JobSpec:
     """One workload to submit.
@@ -75,9 +106,9 @@ class JobRecord:
     """One job as the control loop and metrics see it.
 
     ``id`` is the backend key (``cluster.proc`` for HTCondor). Rate, byte,
-    session, hold, exit, and actual-site fields are optional. Only the
-    HTCondor adapter fills them, from chirp ClassAds and
-    ``MachineAttrGLIDEIN_CMSSite0`` and ``RemoteHost``.
+    and session fields are optional. The loop fills them from the job's
+    ``.prom`` file. Hold, exit, and actual-site fields come from the
+    schedd (``MachineAttrGLIDEIN_CMSSite0``, ``RemoteHost``).
     """
 
     id: str

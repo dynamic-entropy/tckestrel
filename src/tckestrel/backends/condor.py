@@ -106,17 +106,6 @@ def _rm_output_is_ambiguous(err: str, stdout: str) -> bool:
     )
 
 
-CHIRP_ATTRS = [
-    "ChirpXrdhoverAchievedRate",
-    "ChirpXrdhoverTargetRate",
-    "ChirpXrdhoverBytesTotal",
-    "ChirpXrdhoverSessionsOk",
-    "ChirpXrdhoverSessionsFail",
-    "ChirpXrdhoverErrorsTotal",
-    "ChirpXrdhoverInflight",
-    "ChirpXrdhoverWallS",
-]
-
 Q_IDENTITY_ATTRS = [
     "ClusterId",
     "ProcId",
@@ -129,8 +118,8 @@ Q_IDENTITY_ATTRS = [
     "TckestrelJobId",
 ]
 
-# After chirp so existing identity+chirp ``condor_q -af`` lines still parse.
 # HoldReason last: it can contain spaces; ``-af:t`` keeps it one field.
+# Rates come from the job's ``.prom`` file, not from this query.
 Q_RESOURCE_ATTRS = [
     "MachineAttrGLIDEIN_CMSSite0",
     "MemoryUsage",
@@ -150,7 +139,7 @@ Q_RESOURCE_ATTRS = [
     "Iwd",
     "HoldReason",
 ]
-Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *CHIRP_ATTRS, *Q_RESOURCE_ATTRS]
+Q_AF_ATTRS = [*Q_IDENTITY_ATTRS, *Q_RESOURCE_ATTRS]
 
 
 def _cli_undefined(value: str) -> bool:

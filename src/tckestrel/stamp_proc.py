@@ -1,7 +1,9 @@
 """Stamp a job.json with this Condor proc's seed and job id.
 
 The wrapper runs this when ``TCKESTREL_INDEX`` is set. ``seed`` is ``index + 1``.
-``metrics.job_id`` is ``{run_id}__{index}``. Duration is already in the file.
+``metrics.job_id`` keeps a campaign token already in the file:
+``{run_id}__{campaign}__{index}``. A file without that token stays
+``{run_id}__{index}``. Duration is already in the file.
 """
 
 from __future__ import annotations
@@ -10,6 +12,16 @@ import json
 import os
 import sys
 from pathlib import Path
+
+
+def _job_id(run: str, current: str, index: int) -> str:
+    """Keep ``{run}__{campaign}`` and replace the trailing index."""
+    prefix = f"{run}__"
+    if current.startswith(prefix):
+        head, sep, last = current[len(prefix) :].rpartition("__")
+        if sep and head and last.isdigit():
+            return f"{run}__{head}__{index}"
+    return f"{run}__{index}"
 
 
 def stamp(path: Path, index: int) -> None:
@@ -21,7 +33,7 @@ def stamp(path: Path, index: int) -> None:
     metrics = doc.get("metrics")
     if not isinstance(metrics, dict):
         raise ValueError("job.json has no metrics object")
-    metrics["job_id"] = f"{run}__{index}"
+    metrics["job_id"] = _job_id(run, str(metrics.get("job_id") or ""), index)
     path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
 
 

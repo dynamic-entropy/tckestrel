@@ -6,7 +6,7 @@ import math
 import os
 from pathlib import Path
 
-from tckestrel.scheduler import JobSpec
+from tckestrel.scheduler import JobSpec, scoped_job_id
 
 LOG_DIR = "logs"
 WRAPPER_NAME = "run_xrdhover.sh"
@@ -90,7 +90,9 @@ def submit_items(spec: JobSpec) -> dict[str, str]:
         "+TckestrelSource": ad_string(spec.source),
         "+TckestrelDest": ad_string(spec.dest),
         "+TckestrelRunId": ad_string(spec.run_id),
-        "+TckestrelJobId": ad_string(f"{spec.run_id}__{spec.proc_index}"),
+        "+TckestrelJobId": ad_string(
+            scoped_job_id(spec.run_id, spec.campaign_id, spec.proc_index)
+        ),
         "+DESIRED_Sites": ad_string(spec.dest),
         "want_io_proxy": "true",
     }

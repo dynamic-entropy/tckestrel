@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tckestrel.config import Config
 from tckestrel.controller import QUEUE_STATUS, CellAction, LoopState
-from tckestrel.scheduler import JobRecord, worker_node
+from tckestrel.scheduler import JobRecord, campaign_token, worker_node
 
 
 class MetricsError(RuntimeError):
@@ -187,7 +187,7 @@ def write_metrics_file(path: Path, body: str) -> None:
 
 
 def loop_metrics_filename(campaign_id: str) -> str:
-    safe = campaign_id.replace("/", "_") or "campaign"
+    safe = campaign_token(campaign_id) or "campaign"
     return f"tckestrel_loop_{safe}.prom"
 
 

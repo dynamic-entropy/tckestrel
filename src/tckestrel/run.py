@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
+from tckestrel.chirp_cleanup import cleanup_prom_files
 from tckestrel.campaign import CampaignError
 from tckestrel.config import Config, ConfigError, load_config
 from tckestrel.controller import (
@@ -38,9 +39,16 @@ from tckestrel.metrics import write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing, plan_for_cells
 from tckestrel.prepare import PrepareError, prepare_missing
+from tckestrel.prom_read import attach_prom, campaign_run_ids
 from tckestrel.render import RenderError, link_id, workload_seed
 from tckestrel.resolve import ResolveError, cache_file, default_backend
-from tckestrel.scheduler import JobBackend, JobRecord, SchedulerError, open_backend
+from tckestrel.scheduler import (
+    JobBackend,
+    JobRecord,
+    SchedulerError,
+    open_backend,
+    scoped_job_id,
+)
 from tckestrel.submit import SubmitError, format_submit, submit_cell, submit_plan
 
 log = logging.getLogger(__name__)
@@ -124,17 +132,37 @@ def run_tick(
         if state.handoff_rate_gbps is not None:
             state.applied_target_rate_gbps = state.handoff_rate_gbps
         state.handoff_rate_gbps = None
-    live = _hold_pending(
-        jobs_in_queue(queued), state, config.campaign_id
+    live = attach_prom(
+        _hold_pending(jobs_in_queue(queued), state, config.campaign_id),
+        config.submit.prom_path,
     )
     _remove_absent(condor, config.campaign_id, cells, live)
     absent = set(absent_links(cells, live))
     visible = [job for job in live if (job.source, job.dest) not in absent]
+    # Before submit. A job started during this pass can put its .prom file
+    # before the pass ends, and that id is not in the queue snapshot yet.
+    live_ids = {job.job_id for job in live if job.job_id}
+    prom_dir = Path(config.submit.prom_path)
+    cleanup_prom_files(
+        prom_dir,
+        live_ids,
+        only_run_ids=campaign_run_ids(cells, live),
+        campaign_id=config.campaign_id,
+        seen_job_ids=set(state.prom_job_ids),
+    )
+    # A legacy id is remembered until its file is gone. A failed unlink would
+    # otherwise drop the id, and the next tick would no longer select it.
+    stuck = [
+        key
+        for key in state.prom_job_ids
+        if key not in live_ids and (prom_dir / f"xrdhover_{key}.prom").is_file()
+    ]
+    state.prom_job_ids = sorted(live_ids.union(stuck))
     if _rate_handoff_due(state, config):
         actions = _rate_handoff(config, cells, visible, state, now, condor, submit_one)
-        return TickResult(actions=actions, live_jobs=live)
-    actions = plan_tick(cells, visible, state)
-    _apply(condor, actions, state, now, submit_one)
+    else:
+        actions = plan_tick(cells, visible, state)
+        _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
 
 
@@ -308,7 +336,13 @@ def _hold_pending(
                 source=item.source,
                 campaign_id=campaign_id,
                 run_id=f"{item.source}__{item.dest}",
-                job_id=f"{item.source}__{item.dest}__{item.index}",
+                job_id=(
+                    scoped_job_id(
+                        f"{item.source}__{item.dest}", campaign_id, item.index
+                    )
+                    if item.index >= 0
+                    else f"{item.source}__{item.dest}__{item.index}"
+                ),
             )
         )
     return live + held
@@ -414,7 +448,7 @@ def _one_pass(
             active,
             source,
             dest,
-            job_id=f"{link_id(source, dest)}__{index}",
+            job_id=scoped_job_id(link_id(source, dest), active.campaign_id, index),
             out_dir=out_dir,
             backend=catalog,
             cache=store,

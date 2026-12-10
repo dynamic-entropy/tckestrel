@@ -63,7 +63,7 @@ def dump_controller(
         "matrix": "matrix.csv",
         "plan": _plan_body(plan),
         "submit": {
-            "prom_path": "/home/grid/rchauhan/prom/",
+            "prom_path": str(path.parent / "prom"),
             **(submit or {}),
         },
     }

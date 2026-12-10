@@ -71,6 +71,9 @@ class LoopState:
     handoff_rate_gbps: float | None = None
     reset_ids: list[PendingRelease] = field(default_factory=list)
     next_generation: int = 0
+    # Job ids this loop has seen in its own queue. Cleanup deletes a
+    # pre-token ``{run_id}__{index}`` file only after that id leaves.
+    prom_job_ids: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -86,6 +89,7 @@ class LoopState:
             "handoff_rate_gbps": self.handoff_rate_gbps,
             "reset_ids": [_release_json(item) for item in self.reset_ids],
             "next_generation": self.next_generation,
+            "prom_job_ids": list(self.prom_job_ids),
         }
 
     @classmethod
@@ -118,6 +122,7 @@ class LoopState:
             handoff_rate_gbps=_optional_rate(raw.get("handoff_rate_gbps")),
             reset_ids=_pending_release(raw.get("reset_ids")),
             next_generation=_optional_generation(raw.get("next_generation")),
+            prom_job_ids=_str_list(raw.get("prom_job_ids")),
         )
 
 
@@ -165,13 +170,14 @@ def cell_key(source: str, dest: str) -> str:
 
 
 def parse_job_index(job: JobRecord) -> int | None:
+    """Index from ``{source}__{dest}__{index}`` or ``{source}__{dest}__{campaign}__{index}``."""
     prefix = f"{job.source}__{job.dest}__"
     if not job.job_id.startswith(prefix):
         return None
-    tail = job.job_id[len(prefix) :]
-    if not tail.isdigit():
+    index_text = job.job_id[len(prefix) :].rsplit("__", 1)[-1]
+    if not index_text.isdigit():
         return None
-    return int(tail)
+    return int(index_text)
 
 
 def stopped_actions(
@@ -622,6 +628,12 @@ def _int_map(raw: object) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return out
+
+
+def _str_list(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, str) and item]
 
 
 def _str_map(raw: object) -> dict[str, str]:

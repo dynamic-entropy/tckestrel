@@ -1,4 +1,4 @@
-"""Delay-aware tick: fake Condor and chirp ClassAds."""
+"""Delay-aware tick: fake Condor. Rates come from .prom files."""
 
 from pathlib import Path
 
@@ -748,6 +748,34 @@ def test_a_saved_id_that_has_left_stores_the_rate_and_keeps_the_replacement(
     assert state.handoff_rate_gbps is None
 
 
+def test_a_file_written_by_the_new_job_survives_the_tick(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    prom.mkdir()
+    config = _config(
+        tmp_path,
+        0.2,
+        plan={"target_rate_gbps": 0.2},
+        submit={"prom_path": str(prom)},
+    )
+    stale = prom / f"xrdhover_{RUN}__x__9.prom"
+    stale.write_text("x\n", encoding="utf-8")
+    written = prom / f"xrdhover_{RUN}__x__0.prom"
+
+    def submit(_source: str, _dest: str, _index: int) -> None:
+        written.write_text("x\n", encoding="utf-8")
+
+    run_tick(
+        config,
+        build_plan(config),
+        RecordingCondor(),
+        LoopState(started_at=NOW),
+        NOW,
+        submit,
+    )
+    assert written.is_file()
+    assert not stale.exists()
+
+
 def test_an_empty_queue_with_no_saved_rate_submits_and_stores_the_rate(
     tmp_path: Path,
 ) -> None:
@@ -929,5 +957,92 @@ def test_the_same_rate_leaves_a_live_job_in_place(tmp_path: Path) -> None:
     assert action.remove == ()
     assert action.reason == "hold"
     assert state.applied_target_rate_gbps == pytest.approx(0.2)
+
+
+def test_prom_file_supplies_the_rate_and_finished_files_go(tmp_path: Path) -> None:
+    prom = tmp_path / "prom"
+    prom.mkdir()
+    config = _config(
+        tmp_path,
+        0.1,
+        plan={"target_rate_gbps": 0.1},
+        submit={"prom_path": str(prom)},
+    )
+    job = _job(0, status="Running", campaign_id=config.campaign_id)
+    live = prom / f"xrdhover_{job.job_id}.prom"
+    live.write_text(
+        'xrdhover_achieved_rate_bytes{job_id="j"} 12500000\n'
+        'xrdhover_bytes_read_total{job_id="j"} 80\n',
+        encoding="utf-8",
+    )
+    stale = prom / f"xrdhover_{RUN}__x__9.prom"
+    stale.write_text('xrdhover_achieved_rate_bytes{job_id="j"} 1\n', encoding="utf-8")
+    same_link = prom / f"xrdhover_{RUN}__other__0.prom"
+    same_link.write_text('xrdhover_achieved_rate_bytes{job_id="j"} 1\n', encoding="utf-8")
+    legacy = prom / f"xrdhover_{RUN}__9.prom"
+    legacy.write_text('xrdhover_achieved_rate_bytes{job_id="j"} 1\n', encoding="utf-8")
+    other = prom / "xrdhover_T2_US_UCSD__T1_DE_KIT__0.prom"
+    other.write_text('xrdhover_achieved_rate_bytes{job_id="j"} 1\n', encoding="utf-8")
+    condor = RecordingCondor()
+    condor.jobs = [job]
+    state = LoopState(
+        started_at=NOW,
+        applied_target_rate_gbps=0.1,
+        prom_job_ids=[f"{RUN}__9"],
+    )
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda *_args: None,
+    ).actions[0]
+    assert action.achieved_gbps == pytest.approx(0.1)
+    assert action.reason == "hold"
+    assert live.is_file()
+    assert not stale.exists()
+    assert not legacy.exists()
+    assert same_link.is_file()
+    assert other.is_file()
+
+
+def test_a_failed_legacy_delete_stays_remembered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prom = tmp_path / "prom"
+    prom.mkdir()
+    config = _config(
+        tmp_path,
+        0.1,
+        plan={"target_rate_gbps": 0.1},
+        submit={"prom_path": str(prom)},
+    )
+    legacy_id = f"{RUN}__9"
+    legacy = prom / f"xrdhover_{legacy_id}.prom"
+    legacy.write_text("x\n", encoding="utf-8")
+    real_unlink = Path.unlink
+    fail = True
+
+    def unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if fail and self.name == legacy.name:
+            raise OSError("busy")
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    condor = RecordingCondor()
+    condor.jobs = [_job(0, status="Running", campaign_id=config.campaign_id)]
+    state = LoopState(
+        started_at=NOW,
+        applied_target_rate_gbps=0.1,
+        prom_job_ids=[legacy_id],
+    )
+    run_tick(config, build_plan(config), condor, state, NOW, lambda *_args: None)
+    assert legacy.is_file()
+    assert legacy_id in state.prom_job_ids
+    fail = False
+    run_tick(config, build_plan(config), condor, state, NOW, lambda *_args: None)
+    assert not legacy.exists()
+    assert legacy_id not in state.prom_job_ids
 
 

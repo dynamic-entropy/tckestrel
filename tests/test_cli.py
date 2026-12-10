@@ -210,7 +210,7 @@ def test_submit_cli_queues_with_mock(
     assert code == 0
     assert "submitted 100.0" in captured.out
     assert len(recorder.submitted) == 1
-    assert recorder.submitted[0].job_id == _LINK
+    assert recorder.submitted[0].job_id == f"{_LINK}__test-onelink__0"
 
 
 def test_submit_cli_queues_plan(
@@ -326,7 +326,7 @@ def test_format_jobs_prints_chirp_rates() -> None:
                 chirp_bytes_total=3_200_000_000,
                 chirp_sessions_ok=40,
                 chirp_sessions_fail=0,
-                chirp_wall_s=180.5,
+                remote_wall_s=180.5,
             )
         ]
     )

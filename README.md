@@ -189,7 +189,7 @@ Stderr lines in the log use the logging format above. The unit does not set a le
 | `transfer_executable` | `true` |
 | `arguments` | `-C CMSSW_20_1_0_pre2 -- run job.json` (`payload.cmssw`) |
 | `transfer_input_files` | `job.json`, `files_{index}.txt`, `stamp_proc.py`, and the xrdhover binary. The wrapper copies `files_{index}.txt` to `files.txt`. |
-| `queue` | one job. The replenish loop calls `condor_submit` once per index. `+TckestrelJobId` is `{run_id}__{index}`. |
+| `queue` | one job. The replenish loop calls `condor_submit` once per index. `+TckestrelJobId` is `{run_id}__{campaign_id}__{index}`. |
 | `should_transfer_output` | `YES` (`results/` and stdout/stderr back to the job dir) |
 | `when_to_transfer_output` | `ON_EXIT_OR_EVICT` |
 | `output` / `error` | `logs/$(Cluster).$(Process).{out,err}` under the job dir |

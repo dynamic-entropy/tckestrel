@@ -19,6 +19,7 @@ from tckestrel.home import HomeError
 from tckestrel.run import run_command
 from tckestrel.matrix import MatrixError
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
+from tckestrel.prom_read import attach_prom
 
 HEADERS = (
     "source",
@@ -115,7 +116,7 @@ def format_jobs(rows: list[JobRecord]) -> str:
             _fmt_opt(row.chirp_target_rate, ".4g"),
             _fmt_opt(row.chirp_bytes_total, "d"),
             _fmt_ok_fail(row.chirp_sessions_ok, row.chirp_sessions_fail),
-            _fmt_opt(row.chirp_wall_s, ".1f"),
+            _fmt_opt(row.remote_wall_s, ".1f"),
         ]
         for row in rows
     ]
@@ -162,7 +163,10 @@ def format_workers(rows: list[JobRecord]) -> str:
 def _cmd_jobs(config_path: str | None) -> int:
     try:
         config = _campaign(config_path)
-        rows = open_backend(config).query(config.campaign_id)
+        rows = attach_prom(
+            open_backend(config).query(config.campaign_id),
+            config.submit.prom_path,
+        )
     except (ConfigError, HomeError, DesiredError, CondorError) as exc:
         _log_error("jobs", exc)
         return 1

@@ -192,7 +192,7 @@ def test_render_link_ids(fixtures_dir: Path, tmp_path: Path) -> None:
         backend=backend,
         cache=PrefixCache(tmp_path / "cache.json"),
     )
-    assert first.job_id == second.job_id == "T2_CH_CERN__T1_US_FNAL"
+    assert first.job_id == second.job_id == "T2_CH_CERN__T1_US_FNAL__test-6cell__0"
     assert first.run_id == second.run_id == "T2_CH_CERN__T1_US_FNAL"
 
 

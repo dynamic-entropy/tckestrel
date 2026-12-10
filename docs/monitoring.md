@@ -18,7 +18,6 @@ flowchart LR
     xrdhover[xrdhover snapshot]
   end
   subgraph schedd [schedd]
-    classads[Condor ClassAds]
     prom["textfile directory"]
     loop[tckestrel run]
     node[node_exporter :9100]
@@ -27,23 +26,24 @@ flowchart LR
     prometheus[External Prometheus]
     grafana[Grafana]
   end
-  xrdhover -->|condor_chirp set_job_attr| classads
   xrdhover -->|condor_chirp put| prom
-  classads --> loop
+  prom --> loop
   loop -->|tckestrel.prom and tckestrel_loop_*.prom| prom
   prom --> node
   node -->|scrape :9100| prometheus
   prometheus --> grafana
 ```
 
-Two clocks stay apart. The control loop reads the ClassAds. Grafana reads
-the files after Prometheus scrapes node_exporter. The loop does not query
-Prometheus.
+The control loop reads `xrdhover_{job_id}.prom` on the schedd. Grafana reads
+the same files after Prometheus scrapes node_exporter. The loop does not
+query Prometheus, and it does not read rate ClassAds.
 
 `submit.prom_path` in the campaign YAML is the textfile directory. It is
 required. That string is copied into each job as `metrics.prom_path`.
 xrdhover strips a trailing slash and writes `xrdhover_{job_id}.prom`
-there. `job_id` is already `{run_id}__{index}`, so the link appears once.
+there. `job_id` is `{run_id}__{token}__{index}`. `token` encodes the
+campaign id: `_` is written `_u` and `/` is written `_s`. An id with
+neither character is unchanged, so a file already on disk keeps its name.
 The schedd shadow creates the file as the job owner.
 
 `tckestrel run` writes `tckestrel.prom` and
@@ -69,22 +69,26 @@ with N = 200 looks like this:
 
 | File | Who writes it | Scraped |
 | --- | --- | --- |
-| `xrdhover_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. `job_id` is `{run_id}__{index}`. |
+| `xrdhover_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. `job_id` is `{run_id}__{campaign_id}__{index}`. |
 | `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, worker nodes, slot CPU, memory, disk, holds. |
-| `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. `/` in the campaign id becomes `_`. |
+| `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. The campaign id uses the same token as `job_id`. |
 | `*.prom.tmp`, `*.pid`, `*.log` | Local writers beside the prom file | No. The collector only reads names ending in `.prom`. |
 
 `run_id` is the link, `{source}__{dest}`, shared by every job on that cell.
-Prometheus label `src_dst` is that string. `job_id` is `{run_id}__{index}`
-when N is greater than 1, so the N jobs stay separate series. The filename
-concatenates both, and `job_id` already starts with `run_id`, so the link
-appears twice. `tckestrel.prom` is one file per schedd directory. A second
-loop writing that directory replaces it. The loop file is per campaign.
+Prometheus label `src_dst` is that string. `job_id` is
+`{run_id}__{campaign_id}__{index}`, so the N jobs stay separate series and
+a second campaign on the same link has a different file. `job_id` already
+starts with `run_id`, so the link appears once. `tckestrel.prom` is one
+file per schedd directory. A second loop writing that directory replaces
+it. The loop file is per campaign.
 
-A clean exit runs `condor_chirp remove` and the xrdhover file disappears.
-A job that is evicted or killed leaves the file. The freshness window
-below drops it from Grafana after 120 seconds. Nothing in the running loop
-deletes those leftovers.
+A clean exit leaves the xrdhover file. The next pass deletes a file whose
+name carries this campaign's token when that job id is no longer in the
+queue. A file with another campaign's token stays, including on the same
+link. A file named `{run_id}__{index}` (no campaign token) is deleted only
+after this loop has seen that id in its own queue and the id has since
+left. The freshness window below drops a stale file from Grafana after
+120 seconds.
 
 The schedd cron deletes directories at depth 2 under the grid home whose
 ctime is older than 45 days. When the textfile directory sits at that
@@ -111,17 +115,15 @@ sequenceDiagram
   participant s as schedd
   participant n as node_exporter
   participant p as Prometheus
-  x->>s: set_job_attr × 10
   x->>s: put xrdhover_*.prom
-  Note over s: tckestrel run reads the ClassAds
+  Note over s: tckestrel run reads that file
   n->>s: read *.prom on each scrape
   p->>n: GET :9100/metrics
 ```
 
-The xrdhover timer waits until that chirp work finishes, then sleeps
-`submit.snapshot_interval_s`. That value defaults to 30 seconds. Each
-`condor_chirp` can block for up to 10 seconds, so ten ClassAd updates plus
-one put can stretch a tick. `tckestrel run` writes both of its `.prom`
+The xrdhover timer waits until the `.prom` put finishes, then sleeps
+`submit.snapshot_interval_s`. That value defaults to 30 seconds. One
+`condor_chirp put` can block for up to 10 seconds. `tckestrel run` writes both of its `.prom`
 files at the end of a pass, then sleeps 60 seconds before the next pass.
 
 The `.prom` lines carry no timestamps. node_exporter stamps each series
@@ -173,15 +175,10 @@ means no accepted file is in the directory yet.
 ```sh
 grep prom_path examples/controller.yaml
 ls -la <textfile directory>/xrdhover_*.prom
-condor_q -pool <collector> -name <schedd> \
-  -af ClusterId ProcId JobStatus \
-      ChirpXrdhoverAchievedRate ChirpXrdhoverBytesTotal
 ```
 
-`<collector>` and `<schedd>` are `submit.condor_pool` and `submit.condor_schedd`.
-The ClassAd query shows the control-loop gauges. Those numbers are not the
-textfile collector. The first of each appears within one snapshot after
-the job is Running.
+The loop reads those files. The first sample appears within one snapshot
+after the job is Running.
 
 ## Troubleshooting
 
@@ -189,7 +186,7 @@ the job is Running.
 | --- | --- |
 | No `xrdhover_*.prom` while the job is Running | `want_io_proxy = true` in the JDL. `condor_chirp` on the worker. `{job_dir}/logs/` for `chirp:`. |
 | Files exist, `:9100` has no `xrdhover_` series | File mode. `0664` and `0666` are skipped. `node_textfile_scrape_error` and the node_exporter log. |
-| ClassAds empty in `condor_q` | The job is Running, not Idle. `set_job_attr` needs `want_io_proxy`. |
+| `tckestrel jobs` shows `-` for achieved while the job is Running | The `.prom` file is missing, unreadable, or has no `xrdhover_achieved_rate_bytes` line. `want_io_proxy` is what lets `condor_chirp put` write it. |
 | `tckestrel.prom` missing | `tckestrel run` is running on the schedd, and `submit.prom_path` is this directory. |
 | Job Completed in seconds, no `results/` | Setup (`libXrdCl`, the wrapper). Not a collector failure. [xrdhover.md](xrdhover.md). |
 | Dashboard panels empty | The Prometheus datasource is CMS monitoring, and the dashboard `job` variable is `si`. |

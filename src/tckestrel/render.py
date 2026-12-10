@@ -14,6 +14,7 @@ from tckestrel.home import job_dir
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.resolve import ResolvedSlice, cache_file, resolve_cell
 from tckestrel.rucio_backend import RucioBackend
+from tckestrel.scheduler import scoped_job_id
 
 FILELIST_NAME = "files.txt"
 WORKLOAD_NAME = "job.json"
@@ -278,7 +279,9 @@ def render_cell(
         site_map=site_map,
     )
     index = 0 if only_index is None else only_index
-    issued = job_id or link_id(stamped.source, stamped.dest)
+    issued = job_id or scoped_job_id(
+        run_id_for(stamped.source, stamped.dest), config.campaign_id, index
+    )
     dest_dir = out_dir if out_dir is not None else default_out_dir(config, source, dest, index)
     dest_dir.mkdir(parents=True, exist_ok=True)
     workload = build_workload(
