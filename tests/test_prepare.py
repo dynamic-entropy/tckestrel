@@ -610,6 +610,35 @@ def test_a_failed_cell_leaves_its_files_for_the_next_cell(tmp_path: Path) -> Non
     assert "T1_US_FNAL" not in links
 
 
+def test_prepare_missing_continues_after_a_cell_rate_is_not_a_multiple(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    out = tmp_path / "prepare"
+    rse = "T2_CH_CERN_Disk"
+    catalog = ListCatalog({"T2_CH_CERN": rse}, {rse: _files(rse, 1, 200)})
+    with pytest.raises(PrepareError, match="0.15"):
+        prepare_missing(
+            out,
+            [
+                ("T2_CH_CERN", "T1_US_FNAL", 0.15),
+                ("T2_CH_CERN", "T1_DE_KIT", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+    first = out / "T2_CH_CERN__T1_US_FNAL"
+    second = out / "T2_CH_CERN__T1_DE_KIT"
+    assert list(first.glob("job_*.csv")) == []
+    written = (second / "job_0.csv").read_text(encoding="utf-8")
+    assert "f0.root" in written
+    links = (out / "links.csv").read_text(encoding="utf-8")
+    assert "T1_DE_KIT" in links
+    assert "T1_US_FNAL" not in links
+
+
 def test_prepare_missing_records_a_link_for_lists_already_complete(tmp_path: Path) -> None:
     from tckestrel.prepare import prepare_missing
 

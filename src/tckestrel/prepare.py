@@ -488,11 +488,14 @@ def _job_targets(
     """
     if target_rate_gbps == 0 and rate_sets is None:
         return None
-    rates = assigned_rates(
-        rate_gbps,
-        target_rate_gbps=target_rate_gbps,
-        rate_sets=rate_sets,
-    )
+    try:
+        rates = assigned_rates(
+            rate_gbps,
+            target_rate_gbps=target_rate_gbps,
+            rate_sets=rate_sets,
+        )
+    except PlanError as exc:
+        raise PrepareError(str(exc)) from exc
     if rates is None:
         return None
     if bytes_per_job is not None:
@@ -501,7 +504,10 @@ def _job_targets(
         return [bytes_per_job] * len(rates)
     if duration_s is None:
         raise PrepareError("plan.duration_s is required to size job lists")
-    return list(byte_targets(duration_s, rates))
+    try:
+        return list(byte_targets(duration_s, rates))
+    except PlanError as exc:
+        raise PrepareError(str(exc)) from exc
 
 
 def assign_cells(
