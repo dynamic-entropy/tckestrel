@@ -1,11 +1,11 @@
-# CERN to FNAL. Jobs run at the dest and read the source disk RSE.
-# Each job holds target_rate_gbps. The matrix cell is that link's rate in Gbps.
-# T2_CH_CERN,10 at 0.1 Gbps is X = 100 lists.
-# duration_s 8000 makes index 0 a 100 GB list. Later indexes are larger.
-# max_session_bytes is one Open..Close. read_size_bytes is one XRootD Read().
-# auth.proxy.min_ttl_s must be at least duration_s + 1800 + 300.
+# This is an example config. It names one campaign, points at the rate matrix
+# beside it, and sets how each job reads and where that job is submitted.
+# Copy it to $TCKESTREL_HOME/controller.yaml and change the values.
+# A commented key is an option left unset. Unknown keys are rejected, and
+# the error names the key. plan and submit are required. payload, auth, and
+# prepare are optional.
 
-campaign_id: cern-fnal
+campaign_id: my-campaign
 # matrix.csv beside this file. Rows are source CMS sites. Columns are dest
 # CMS sites and become DESIRED_Sites. A cell is the link rate in Gbps.
 # 0 or blank is no link.
@@ -28,7 +28,20 @@ plan:
   duration_s: 8000
   # Per-job token bucket, Gbps. 0 turns the bucket off. X is then the number
   # of complete 100 GB lists. duration_s is only the wall in that case.
+  # With this above 0 and rate_sets omitted, X = cell rate / target_rate_gbps.
+  # The cell rate must be a positive integer multiple of this value.
   target_rate_gbps: 0.1
+  # Bands of job rates, Gbps. Omit the key and every job uses target_rate_gbps.
+  # A key other than rest is an exclusive upper bound. A cell smaller than
+  # that bound uses that set, and the smallest such bound wins. rest is
+  # required and covers every other cell. A set is a number, a list, or a
+  # comma-separated string (0.4,0.1). Each rate gets floor(R / sum(set))
+  # jobs, in the order written, then more jobs at the smallest rate for the
+  # leftover. That leftover must be a multiple of the smallest rate.
+  # target_rate_gbps: 0 cannot be combined with rate_sets.
+  # rate_sets:
+  #   10: [0.4, 0.1]
+  #   rest: 2
   # One XRootD Read(). Default 8000000. Maximum 16777216.
   read_size_bytes: 16777216
   # Bytes of one Open..Close. At least 1.
@@ -67,8 +80,8 @@ payload:
 #     # candidate. The winner is the candidate whose set sits inside every
 #     # other candidate. Two candidates where neither contains the other
 #     # are an error. A pair that no rule covers keeps every file.
-#     - src_expression: "T2_CH_CERN"
-#       dest_expression: "T1_US_FNAL"
+#     - src_expression: "tier=1"
+#       dest_expression: "tier=2"
 #       types: AOD, MINIAOD
 #     - src_expression: "tier=2"
 #       dest_expression: "*"
