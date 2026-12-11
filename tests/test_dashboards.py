@@ -81,6 +81,54 @@ def test_dashboard_binning() -> None:
                     assert "sum_over_time" not in inner
                     if xrdhover:
                         assert "xrdhover_" in inner and "[2m]" in inner
+                        assert "tckestrel_job_running" in inner
+                        assert "[3h]" in inner
+                        assert "< 120" in inner
+                        assert (
+                            'and on (job, job_id) (last_over_time(tckestrel_job_running'
+                            '{job=~"$job", source=~"$source", dest=~"$dest"}[2m]) == 1)'
+                        ) in inner
+                        if "rate(" in inner:
+                            assert "[3h:30s]" in inner
+                            assert "< 60" in inner
+                            assert "< 120)[3h:30s]" not in inner
+                            assert "< 120))[3h:30s]" not in inner
+                            assert "< 120)))[3h:30s]" not in inner
+                        if "xrdhover_site_" in inner:
+                            # Each series keeps its own sample timestamp. A site
+                            # scraped earlier than the newest push drops out. A site
+                            # scraped with that push stays, including after the
+                            # whole snapshot goes stale.
+                            assert "timestamp(last_over_time(" not in inner
+                            assert any(
+                                (
+                                    "max_over_time(timestamp("
+                                    f"{metric}"
+                                    '{job=~"$job", source=~"$source", dest=~"$dest"})[3h:30s])'
+                                )
+                                in inner
+                                for metric in (
+                                    "xrdhover_site_achieved_rate_bytes",
+                                    "xrdhover_site_sessions_total",
+                                )
+                            )
+                            assert (
+                                "== on (job, src_dst, job_id, host) group_left "
+                                "max by (job, src_dst, job_id, host) (max_over_time(timestamp("
+                                'xrdhover_push_time_seconds{job=~"$job", source=~"$source", '
+                                'dest=~"$dest"})[3h:30s])))'
+                            ) in inner
+                        if "per-job" in path.name and "[3h]" in inner:
+                            assert (
+                                'max by (job, src_dst, job_id) (last_over_time('
+                                'xrdhover_push_time_seconds{job=~"$job", source=~"$source", '
+                                'dest=~"$dest", job_id=~"$job_id"}[3h]))'
+                            ) in inner
+                            assert (
+                                'max by (job, src_dst, job_id) (last_over_time('
+                                'xrdhover_push_time_seconds{job=~"$job", source=~"$source", '
+                                'dest=~"$dest", host=~"$host"'
+                            ) not in inner
                     else:
                         assert "tckestrel_" in inner and "[2m]" not in inner
             elif kind in ("stat", "table"):
@@ -88,3 +136,7 @@ def test_dashboard_binning() -> None:
                 for expr in exprs:
                     assert "avg_over_time" not in expr
                     assert "$__interval" not in expr
+                    if xrdhover:
+                        assert "tckestrel_job_running" not in expr
+                        assert "[3h]" not in expr
+                        assert "< 120" in expr

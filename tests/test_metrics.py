@@ -25,6 +25,45 @@ def _job(**kwargs: object) -> JobRecord:
     return JobRecord(**fields)  # type: ignore[arg-type]
 
 
+def test_encode_running_job_gauge_skips_idle_and_transferring() -> None:
+    text = encode_metrics(
+        [
+            _job(status="Running", job_id="T2_CH_CERN__T2_ES_CIEMAT__camp__0"),
+            _job(
+                id="2.0",
+                status="Idle",
+                job_id="T2_CH_CERN__T2_ES_CIEMAT__camp__1",
+            ),
+            _job(
+                id="3.0",
+                status="Transferring",
+                job_id="T2_CH_CERN__T2_ES_CIEMAT__camp__2",
+            ),
+            _job(
+                id="4.0",
+                status="Running",
+                dest="T1_US_FNAL",
+                run_id="T2_CH_CERN__T1_US_FNAL",
+                job_id="T2_CH_CERN__T1_US_FNAL__camp__0",
+            ),
+        ],
+        "camp",
+    )
+    assert (
+        'tckestrel_job_running{campaign_id="camp",source="T2_CH_CERN",'
+        'dest="T2_ES_CIEMAT",src_dst="T2_CH_CERN__T2_ES_CIEMAT",'
+        'job_id="T2_CH_CERN__T2_ES_CIEMAT__camp__0"} 1'
+    ) in text
+    assert (
+        'tckestrel_job_running{campaign_id="camp",source="T2_CH_CERN",'
+        'dest="T1_US_FNAL",src_dst="T2_CH_CERN__T1_US_FNAL",'
+        'job_id="T2_CH_CERN__T1_US_FNAL__camp__0"} 1'
+    ) in text
+    assert text.count("tckestrel_job_running{") == 2
+    assert "camp__1" not in text
+    assert "camp__2" not in text
+
+
 def test_encode_idle_skips_usage() -> None:
     text = encode_metrics([_job()], "camp")
     assert (

@@ -60,7 +60,8 @@ def encode_metrics(
     """Prometheus text for one campaign scrape.
 
     Usage gauges are one series per Running job (``source``, ``dest``, and
-    ``cluster``). Worker counts are split by source as well as dest.
+    ``cluster``). ``tckestrel_job_running`` is 1 for each Running job.
+    Worker counts are split by source as well as dest.
     Requested gauges stay one series per campaign. ``cells`` are the pairs
     this tick is reporting. Each is written at 0 for every queue status the
     jobs do not currently hold, so a stop does not leave the previous count.
@@ -82,6 +83,24 @@ def encode_metrics(
             campaign_id=campaign_id, source=source, dest=dest, status=status
         )
         lines.append(f"tckestrel_jobs{labels} {counts[(source, dest, status)]}")
+
+    lines.append(
+        "# HELP tckestrel_job_running 1 while this job's queue status is Running."
+    )
+    lines.append("# TYPE tckestrel_job_running gauge")
+    for job in jobs:
+        if job.status != "Running":
+            continue
+        source = job.source or "unknown"
+        dest = job.dest or "unknown"
+        labels = _labels(
+            campaign_id=campaign_id,
+            source=source,
+            dest=dest,
+            src_dst=job.run_id or f"{source}__{dest}",
+            job_id=job.job_id,
+        )
+        lines.append(f"tckestrel_job_running{labels} 1")
 
     lines.append(
         "# HELP tckestrel_job_holds Held jobs by Condor HoldReason."

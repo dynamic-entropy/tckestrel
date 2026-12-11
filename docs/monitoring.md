@@ -70,7 +70,7 @@ with N = 200 looks like this:
 | File | Who writes it | Scraped |
 | --- | --- | --- |
 | `xrdhover_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. `job_id` is `{run_id}__{campaign_id}__{index}`. |
-| `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, worker nodes, slot CPU, memory, disk, holds. |
+| `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, one `tckestrel_job_running` series per Running job, worker nodes, slot CPU, memory, disk, holds. |
 | `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. The campaign id uses the same token as `job_id`. |
 | `*.prom.tmp`, `*.pid`, `*.log` | Local writers beside the prom file | No. The collector only reads names ending in `.prom`. |
 
@@ -148,12 +148,26 @@ Import the JSON, then pick the Prometheus that scrapes the schedd `:9100`.
 | [xrdhover-dc27-per-job.json](../../xrdhover/dashboards/xrdhover-dc27-per-job.json) | One series per `job_id`. The same `source` and `dest` multi-selects, then `host` and `job_id`. |
 | [tckestrel-dc27.json](../dashboards/tckestrel-dc27.json) | `tckestrel_*` inventory and `tckestrel_loop_*` decisions. `source` and `dest` filter the job counts, the loop, and the worker and usage series. Hold-reason and the requested CPU, memory, and disk gauges stay on the campaign. |
 
-The three dashboards share a **Bin** dropdown (Auto, 1m, 5m, 15m, default Auto). Auto's floor is 1 minute. Time-series panels average each line over that step, sampling every 30 seconds inside the bin, so a 1-minute bin is two scrapes. Stats stay on the latest sample. The xrdhover 2-minute rate window and the 120-second freshness join stay inside the average. The 120-second check applies to each sample in the bin, so a series can stay visible for one more bin.
+The three dashboards share a **Bin** dropdown (Auto, 1m, 5m, 15m, default Auto). Auto's floor is 1 minute. Time-series panels average each line over that step, sampling every 30 seconds inside the bin, so a 1-minute bin is two scrapes. Stats stay on the latest sample. The xrdhover 2-minute rate window and the 120-second freshness join stay inside the average. The 120-second check applies to each sample in the bin, so a series can stay visible for one more bin. A Running job keeps its last time-series sample when the chirp is older than that. After the last scraped Running sample, `last_over_time(...[2m])` can keep that line for 2 minutes, and a bin can keep it for one more bin after that. Stats still drop at 120 seconds.
 
 Gauge panels keep a group whose `xrdhover_push_time_seconds` is younger
 than 120 seconds. Both the gauge and the push time use
 `last_over_time(...[2m])`. 120 seconds is two missed 30-second chirps plus
-one scrape. After the file is removed, or that window passes, the series
+one scrape. Time series `or` that selector with the same gauge over `[3h]`,
+without the age check, while `tckestrel_job_running` is 1 (`== 1`, because
+`and` ignores the sample value). A derived rate keeps, over `[3h:30s]`, the rate from when the push was
+under 60 seconds. That keeps a real zero from a fresh chirp and drops the
+zero `rate()` draws later from a frozen counter. A CMS site series is kept only when
+`max_over_time(timestamp(...)[3h:30s])` for that series equals the same
+value for the job's newest push sample. That is the sample's own
+timestamp. A site that left the snapshot fails the match and drops out.
+A site scraped with that push stays, including after the whole snapshot
+goes stale.
+The controller writes that gauge for each Running job and omits it on the
+pass after the job leaves the queue. `last_over_time(...[2m])` can still
+be 1 for 2 minutes after the last scraped sample. A bin can keep the line
+for one more bin after that. Stat panels do not use the
+hold. After the file is removed, or the 120-second window passes, a stat
 leaves the sum. Cadence detail: [metrics_cadence.md](metrics_cadence.md).
 Panel definitions: [xrdhover dashboards](../../xrdhover/dashboards/README.md).
 
