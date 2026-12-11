@@ -144,31 +144,19 @@ Import the JSON, then pick the Prometheus that scrapes the schedd `:9100`.
 
 | Dashboard | Series |
 | --- | --- |
-| [xrdhover-dc27.json](../../xrdhover/dashboards/xrdhover-dc27.json) | Link hold: achieved vs target, errors, latency means, CMS site. Sums `job_id` away. `source` and `dest` are independent multi-selects. |
+| [xrdhover-dc27.json](../../xrdhover/dashboards/xrdhover-dc27.json) | Link hold: achieved vs target, errors, latency means, FileSessions. Sums `job_id` away. `source` and `dest` are independent multi-selects. |
 | [xrdhover-dc27-per-job.json](../../xrdhover/dashboards/xrdhover-dc27-per-job.json) | One series per `job_id`. The same `source` and `dest` multi-selects, then `host` and `job_id`. |
 | [tckestrel-dc27.json](../dashboards/tckestrel-dc27.json) | `tckestrel_*` inventory and `tckestrel_loop_*` decisions. `source` and `dest` filter the job counts, the loop, and the worker and usage series. Hold-reason and the requested CPU, memory, and disk gauges stay on the campaign. |
 
-The three dashboards share a **Bin** dropdown (Auto, 1m, 5m, 15m, default Auto). Auto's floor is 1 minute. Time-series panels average each line over that step, sampling every 30 seconds inside the bin, so a 1-minute bin is two scrapes. Stats stay on the latest sample. The xrdhover 2-minute rate window and the 120-second freshness join stay inside the average. The 120-second check applies to each sample in the bin, so a series can stay visible for one more bin. A Running job keeps its last time-series sample when the chirp is older than that. After the last scraped Running sample, `last_over_time(...[2m])` can keep that line for 2 minutes, and a bin can keep it for one more bin after that. Stats still drop at 120 seconds.
+The three dashboards share a **Bin** dropdown (Auto, 1m, 5m, 15m, default Auto). Auto's floor is 1 minute. Fleet time series average each line over that step, sampling every 30 seconds inside the bin. A Prometheus that keeps both ends of a range puts three samples in a 1-minute bin at a 30-second step. Prometheus 3 leaves the left edge out, so that bin has two. The fleet achieved stack divides by the count of its own samples. Stats stay on the latest sample. The xrdhover 2-minute rate window and the 120-second freshness join stay inside that fleet average. The per-job board evaluates the join at the bin step. A chirp older than 120 seconds is left out, and that series is 0 for the rest of the visible range. Stats drop at 120 seconds.
 
 Gauge panels keep a group whose `xrdhover_push_time_seconds` is younger
 than 120 seconds. Both the gauge and the push time use
 `last_over_time(...[2m])`. 120 seconds is two missed 30-second chirps plus
-one scrape. Time series `or` that selector with the same gauge over `[3h]`,
-without the age check, while `tckestrel_job_running` is 1 (`== 1`, because
-`and` ignores the sample value). A derived rate keeps, over `[3h:30s]`, the rate from when the push was
-under 60 seconds. That keeps a real zero from a fresh chirp and drops the
-zero `rate()` draws later from a frozen counter. A CMS site series is kept only when
-`max_over_time(timestamp(...)[3h:30s])` for that series equals the same
-value for the job's newest push sample. That is the sample's own
-timestamp. A site that left the snapshot fails the match and drops out.
-A site scraped with that push stays, including after the whole snapshot
-goes stale.
-The controller writes that gauge for each Running job and omits it on the
-pass after the job leaves the queue. `last_over_time(...[2m])` can still
-be 1 for 2 minutes after the last scraped sample. A bin can keep the line
-for one more bin after that. Stat panels do not use the
-hold. After the file is removed, or the 120-second window passes, a stat
-leaves the sum. Cadence detail: [metrics_cadence.md](metrics_cadence.md).
+one scrape. A series that fails that check draws 0 for the rest of the
+visible range. The controller board does the same for a `tckestrel_*`
+series that has stopped: `last_over_time(…[$__range]) * 0`. Stats use
+calc **last** and `or vector(0)`. Cadence detail: [metrics_cadence.md](metrics_cadence.md).
 Panel definitions: [xrdhover dashboards](../../xrdhover/dashboards/README.md).
 
 ## Check

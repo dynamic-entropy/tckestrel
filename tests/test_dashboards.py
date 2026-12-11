@@ -1,17 +1,19 @@
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = "avg_over_time( ("
 SUFFIX = ")[$__interval:30s] )"
 SUM_PREFIX = "sum_over_time( ("
-SUM_SUFFIX = (
-    ")[$__interval:30s] ) / scalar(count_over_time(vector(1)[$__interval:30s]))"
-)
-# Absent series count as zero so the CMS-site stack equals the per-link total.
+# vector(1) is one sample short of a real subquery on this Prometheus, so
+# dividing by it draws the stack at 3/2 of avg_over_time. The divisor is the
+# sample count of the zero-filled total, which is what Achieved and Target average.
+SUM_SPLIT = ")[$__interval:30s] ) / scalar(count_over_time( ("
+SUM_TAIL = ") or vector(0))[$__interval:30s] ))"
+# Absent series count as zero so the per-link stack equals the Achieved line.
 ZERO_FILL = {
     "Achieved throughput": {"A"},
-    "Achieved rate by CMS site": {"A"},
 }
 
 BIN_OPTIONS = [
@@ -30,6 +32,18 @@ def dashboard_paths() -> list[Path]:
         if path.is_file():
             paths.append(path)
     return paths
+
+
+def peel_absent_zero(expr: str) -> str:
+    """Drop the trailing `or (…[$__range]… * 0)` that draws a missing series as 0."""
+    token = " or ("
+    cut = expr.rfind(token)
+    if cut < 0:
+        return expr
+    rest = expr[cut:]
+    if "[$__range]" in rest and rest.endswith("* 0)"):
+        return expr[:cut]
+    return expr
 
 
 def walk(panels: list) -> list:
@@ -59,6 +73,15 @@ def test_dashboard_binning() -> None:
         }
         assert bin_var["options"] == BIN_OPTIONS
         xrdhover = "xrdhover" in path.name
+        if path.name == "xrdhover-dc27.json":
+            assert data["refresh"] == "30s"
+            titles = [panel.get("title") for panel in walk(data["panels"])]
+            for gone in (
+                "Achieved rate by CMS site",
+                "FileSessions rate by CMS site",
+                "In-flight vs max_inflight",
+            ):
+                assert gone not in titles
         for panel in walk(data["panels"]):
             kind = panel["type"]
             exprs = [target["expr"] for target in panel.get("targets") or []]
@@ -70,10 +93,28 @@ def test_dashboard_binning() -> None:
                 assert exprs
                 for target in panel.get("targets") or []:
                     expr = target["expr"]
+                    overlay = "label_replace(vector(0)" in expr
+                    if overlay:
+                        assert "[$__range]" not in expr
+                    else:
+                        assert "[$__range]" in expr and "* 0" in expr
+                        expr = peel_absent_zero(expr)
                     zero = target.get("refId") in ZERO_FILL.get(panel.get("title"), set())
-                    if zero:
-                        assert expr.startswith(SUM_PREFIX) and expr.endswith(SUM_SUFFIX)
-                        inner = expr[len(SUM_PREFIX) : -len(SUM_SUFFIX)]
+                    per_job = "per-job" in path.name
+                    if per_job:
+                        assert not expr.startswith(PREFIX)
+                        assert "$__interval" not in expr
+                        inner = expr
+                    elif zero:
+                        assert "count_over_time(vector(1)" not in expr
+                        assert expr.startswith(SUM_PREFIX)
+                        head, tail = expr.split(SUM_SPLIT, 1)
+                        inner = head[len(SUM_PREFIX) :]
+                        assert tail.endswith(SUM_TAIL)
+                        ungrouped = tail[: -len(SUM_TAIL)]
+                        assert ungrouped == "(" + re.sub(
+                            r"sum by \([^)]*\)", "sum", inner, count=1
+                        )
                     else:
                         assert expr.startswith(PREFIX) and expr.endswith(SUFFIX)
                         inner = expr[len(PREFIX) : -len(SUFFIX)]
@@ -81,54 +122,12 @@ def test_dashboard_binning() -> None:
                     assert "sum_over_time" not in inner
                     if xrdhover:
                         assert "xrdhover_" in inner and "[2m]" in inner
-                        assert "tckestrel_job_running" in inner
-                        assert "[3h]" in inner
+                        assert "tckestrel_job_running" not in inner
+                        assert "[3h]" not in inner
                         assert "< 120" in inner
-                        assert (
-                            'and on (job, job_id) (last_over_time(tckestrel_job_running'
-                            '{job=~"$job", source=~"$source", dest=~"$dest"}[2m]) == 1)'
-                        ) in inner
-                        if "rate(" in inner:
-                            assert "[3h:30s]" in inner
-                            assert "< 60" in inner
-                            assert "< 120)[3h:30s]" not in inner
-                            assert "< 120))[3h:30s]" not in inner
-                            assert "< 120)))[3h:30s]" not in inner
-                        if "xrdhover_site_" in inner:
-                            # Each series keeps its own sample timestamp. A site
-                            # scraped earlier than the newest push drops out. A site
-                            # scraped with that push stays, including after the
-                            # whole snapshot goes stale.
-                            assert "timestamp(last_over_time(" not in inner
-                            assert any(
-                                (
-                                    "max_over_time(timestamp("
-                                    f"{metric}"
-                                    '{job=~"$job", source=~"$source", dest=~"$dest"})[3h:30s])'
-                                )
-                                in inner
-                                for metric in (
-                                    "xrdhover_site_achieved_rate_bytes",
-                                    "xrdhover_site_sessions_total",
-                                )
-                            )
-                            assert (
-                                "== on (job, src_dst, job_id, host) group_left "
-                                "max by (job, src_dst, job_id, host) (max_over_time(timestamp("
-                                'xrdhover_push_time_seconds{job=~"$job", source=~"$source", '
-                                'dest=~"$dest"})[3h:30s])))'
-                            ) in inner
-                        if "per-job" in path.name and "[3h]" in inner:
-                            assert (
-                                'max by (job, src_dst, job_id) (last_over_time('
-                                'xrdhover_push_time_seconds{job=~"$job", source=~"$source", '
-                                'dest=~"$dest", job_id=~"$job_id"}[3h]))'
-                            ) in inner
-                            assert (
-                                'max by (job, src_dst, job_id) (last_over_time('
-                                'xrdhover_push_time_seconds{job=~"$job", source=~"$source", '
-                                'dest=~"$dest", host=~"$host"'
-                            ) not in inner
+                        assert "xrdhover_site_" not in inner
+                        if "label_replace(vector(0)" in target["expr"]:
+                            assert "[$__range]" not in target["expr"]
                     else:
                         assert "tckestrel_" in inner and "[2m]" not in inner
             elif kind in ("stat", "table"):
@@ -140,3 +139,6 @@ def test_dashboard_binning() -> None:
                         assert "tckestrel_job_running" not in expr
                         assert "[3h]" not in expr
                         assert "< 120" in expr
+                    elif kind == "stat":
+                        assert panel["options"]["reduceOptions"]["calcs"] == ["last"]
+                        assert "or vector(0)" in expr
