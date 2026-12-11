@@ -1249,6 +1249,104 @@ def test_refresh_keeps_lists_when_the_catalog_is_short(
     assert calls["n"] == 2
 
 
+def test_a_missing_disk_skips_that_source_and_leaves_prepare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tckestrel.desired import DesiredState
+    from tckestrel.log import configure
+    from tckestrel.matrix import Cell
+    from tckestrel.replicas import FileRecord, ReplicaError
+    from tckestrel.run import TickResult, _one_pass
+
+    configure("INFO")
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        "source,T1_US_FNAL\nT2_IN_TIFR,0.1\nT2_CH_CERN,0.1\n",
+        encoding="utf-8",
+    )
+    config = load_config(
+        str(
+            dump_controller(
+                tmp_path / "controller.yaml",
+                matrix=matrix,
+                plan={"target_rate_gbps": 0.1},
+                submit={"prom_path": str(tmp_path / "prom")},
+            )
+        )
+    )
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            if site == "T2_IN_TIFR":
+                raise ReplicaError(f"no read-available disk RSE for {site}")
+            return "T2_CH_CERN_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            yield FileRecord(
+                lfn="/store/mc/fresh.root",
+                size_bytes=100_000_000_000,
+                rse=rse,
+            )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    calls = {"n": 0}
+
+    def connect() -> Conn:
+        calls["n"] += 1
+        return Conn()
+
+    seen: dict[str, list] = {}
+
+    def tick(config, cells, *args, **kwargs):
+        seen["cells"] = list(cells)
+        return TickResult(actions=[], live_jobs=[])
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", connect)
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    monkeypatch.setattr("tckestrel.run.run_tick", tick)
+    monkeypatch.setattr(
+        "tckestrel.run.write_tick_metrics",
+        lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
+    )
+    _one_pass(
+        config,
+        [],
+        _Backend(),
+        validate=False,
+        clock=lambda: 20_000.0,
+        desired=DesiredState(
+            name="2026-12-11T140000Z",
+            state="running",
+            reason="start",
+            cells=(
+                Cell("T2_IN_TIFR", "T1_US_FNAL", 0.1),
+                Cell("T2_CH_CERN", "T1_US_FNAL", 0.1),
+            ),
+        ),
+    )
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert err.count("connecting to the Rucio database") == 1
+    assert (
+        "no read-available disk RSE for T2_IN_TIFR; not reading from there" in err
+    )
+    assert calls["n"] == 1
+    text = (
+        tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert "/store/mc/fresh.root" in text
+    assert not (tmp_path / "prepare" / "T2_IN_TIFR__T1_US_FNAL").exists()
+    by_source = {cell.source: cell for cell in seen["cells"]}
+    assert by_source["T2_IN_TIFR"].file_slices == ()
+    assert by_source["T2_CH_CERN"].file_slices
+
+
 def test_a_pass_reads_the_queue_while_holding_the_list_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -56,6 +56,26 @@ def log_step(message: str) -> None:
     log.info("%s", message)
 
 
+def _read_disk(catalog: object, source: str, skipped: set[str]) -> str | None:
+    """The site's disk RSE, or None when it has no read-available disk.
+
+    The miss is one warning. Later cells of that source are not read.
+    """
+    if source in skipped:
+        return None
+    try:
+        return catalog.disk_rse(source)  # type: ignore[attr-defined]
+    except ReplicaError as exc:
+        if not str(exc).startswith("no read-available disk RSE for "):
+            raise
+        skipped.add(source)
+        log.warning(
+            "no read-available disk RSE for %s; not reading from there",
+            source,
+        )
+        return None
+
+
 @dataclass
 class JobList:
     files: list[FileRecord]
@@ -520,6 +540,7 @@ def assign_cells(
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     held: dict[str, set[str]] | None = None,
     rate_sets: RateSets | None = None,
+    unread: set[str] | None = None,
 ) -> list[AssignedCell]:
     """Give every job on a source a disjoint list.
 
@@ -535,6 +556,7 @@ def assign_cells(
         raise PrepareError("plan.target_rate_gbps must be >= 0")
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
+    skipped = set() if unread is None else unread
     try:
         assigned = _fill_cells(
             cells,
@@ -547,6 +569,7 @@ def assign_cells(
             datasets or {},
             held or {},
             rate_sets,
+            skipped,
         )
     finally:
         for stream in streams.values():
@@ -587,8 +610,10 @@ def _fill_cells(
     datasets: dict[tuple[str, str], tuple[str, ...]],
     held: dict[str, set[str]],
     rate_sets: RateSets | None = None,
+    skipped: set[str] | None = None,
 ) -> list[AssignedCell]:
     assigned: list[AssignedCell] = []
+    unread = set() if skipped is None else skipped
     # Destinations of one source share a reservation. A replica on another disk is a different read.
     # ``held`` is files a queued job was submitted with. They stay reserved.
     used: dict[str, set[str]] = {
@@ -605,8 +630,13 @@ def _fill_cells(
             bytes_per_job=bytes_per_job,
         )
         key = _stream_key(source, tiers)
+        if source in unread:
+            continue
         if key not in rses:
-            rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+            chosen = _read_disk(catalog, source, unread)
+            if chosen is None:
+                continue
+            rses[key] = chosen
             kind = ",".join(tiers) if tiers else "every available file"
             if targets is None:
                 log_step(
@@ -969,12 +999,15 @@ def prepare_missing(
     datasets: dict[tuple[str, str], tuple[str, ...]] | None = None,
     held: dict[str, set[str]] | None = None,
     rate_sets: RateSets | None = None,
+    unread: set[str] | None = None,
 ) -> None:
     """Write lists a cell is still short of. Existing ``job_N.csv`` files stay.
 
     Enough lists already on disk are recorded in ``links.csv``. A cell that
     cannot be filled writes none of its new lists, returns those files to the
     catalog, and raises ``PrepareError`` after the other cells have been written.
+    A source with no read-available disk is logged once, added to ``unread``,
+    and left unread. The other sources are still written.
     """
     if bytes_per_job is not None and bytes_per_job < 1:
         raise PrepareError("bytes_per_job must be >= 1")
@@ -987,6 +1020,7 @@ def prepare_missing(
     streams: dict[str, Iterator[FileRecord]] = {}
     rses: dict[str, str] = {}
     failures: list[str] = []
+    skipped = set() if unread is None else unread
     try:
         for source, dest, rate in cells:
             if source not in used_by_source:
@@ -1009,6 +1043,7 @@ def prepare_missing(
                     chosen.get((source, dest), ()),
                     _datasets_arg(datasets, source, dest),
                     rate_sets,
+                    skipped,
                 )
             except PrepareError as exc:
                 failures.append(str(exc))
@@ -1065,6 +1100,7 @@ def _prepare_one(
     tiers: tuple[str, ...],
     datasets_text: str | None,
     rate_sets: RateSets | None = None,
+    skipped: set[str] | None = None,
 ) -> None:
     directory = lists / f"{source}__{dest}"
     if _record_complete(
@@ -1086,9 +1122,15 @@ def _prepare_one(
         rate_sets=rate_sets,
         bytes_per_job=bytes_per_job,
     )
+    unread = set() if skipped is None else skipped
+    if source in unread:
+        return
     key = _stream_key(source, tiers)
     if key not in rses:
-        rses[key] = catalog.disk_rse(source)  # type: ignore[attr-defined]
+        chosen = _read_disk(catalog, source, unread)
+        if chosen is None:
+            return
+        rses[key] = chosen
         streams[key] = _open_stream(catalog, rses[key], tiers)
     fresh: list[list[FileRecord]] = []
     try:

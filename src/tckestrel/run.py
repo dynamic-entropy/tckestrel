@@ -709,6 +709,7 @@ def _running_cells(
     rows = [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells]
     blocked = blocked_sources or set()
     open_rows = [row for row in rows if row[0] not in blocked]
+    unread: set[str] = set()
     selection: dict | None = None
     unresolved = False
     from tckestrel.prepare import (
@@ -746,7 +747,7 @@ def _running_cells(
         log.info("prepare: refreshing file lists (%s)", refresh)
         try:
             if selection:
-                _prepare_refresh(config, open_rows, selection, held or {})
+                _prepare_refresh(config, open_rows, selection, held or {}, unread)
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
         else:
@@ -779,9 +780,14 @@ def _running_cells(
         except PrepareError as exc:
             log.warning("prepare: %s", exc)
             pending = []
+        # A source with no read disk was skipped during refresh. Do not open
+        # another database connection to look it up again.
+        pending = [row for row in pending if row[0] not in unread]
         if pending:
             try:
-                _prepare_short(config, pending, datasets=selection, held=held)
+                _prepare_short(
+                    config, pending, datasets=selection, held=held, unread=unread
+                )
             except PrepareError as exc:
                 log.warning("prepare: %s", exc)
     planned = plan_for_cells(config, list(desired.cells))
@@ -799,6 +805,11 @@ def _running_cells(
                 selection.get((cell.source, cell.dest), ()),
             )
             else replace(cell, file_slices=())
+            for cell in planned
+        ]
+    if unread:
+        planned = [
+            replace(cell, file_slices=()) if cell.source in unread else cell
             for cell in planned
         ]
     return planned
@@ -851,6 +862,7 @@ def _prepare_refresh(
     rows: list[tuple[str, str, float]],
     datasets: dict,
     held: dict[str, set[str]] | None = None,
+    unread: set[str] | None = None,
 ) -> None:
     """Replace on-disk lists from the database. Jobs already queued stay as they are.
 
@@ -890,6 +902,7 @@ def _prepare_refresh(
             datasets=datasets,
             held=held,
             rate_sets=config.plan.rate_sets,
+            unread=unread,
         )
     except Exception as exc:
         raise PrepareError(str(exc)) from exc
@@ -921,6 +934,7 @@ def _prepare_short(
     rows: list[tuple[str, str, float]],
     datasets: dict | None = None,
     held: dict[str, set[str]] | None = None,
+    unread: set[str] | None = None,
 ) -> None:
     from tckestrel.prepare import load_default_env, log_step, selection_for
     from tckestrel.rucio_db import OracleCatalog, RucioDbError, connect_rucio
@@ -944,6 +958,7 @@ def _prepare_short(
             datasets=chosen,
             held=held,
             rate_sets=config.plan.rate_sets,
+            unread=unread,
         )
     finally:
         connection.close()

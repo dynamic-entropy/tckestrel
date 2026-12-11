@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 import re
 from pathlib import Path
 
@@ -610,6 +611,205 @@ def test_a_failed_cell_leaves_its_files_for_the_next_cell(tmp_path: Path) -> Non
     assert "T1_US_FNAL" not in links
 
 
+def test_missing_disk_rse_is_one_warning_and_that_source_is_not_read(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A site with no read disk is one line. The other sources are still prepared."""
+    from tckestrel.prepare import prepare_missing
+
+    class Catalog(ListCatalog):
+        def __init__(self) -> None:
+            super().__init__(
+                {"T2_CH_CERN": "T2_CH_CERN_Disk"},
+                {"T2_CH_CERN_Disk": _files("T2_CH_CERN_Disk", 1, 200)},
+            )
+            self.lookups: list[str] = []
+
+        def disk_rse(self, cms_site: str) -> str:
+            self.lookups.append(cms_site)
+            if cms_site == "T2_IN_TIFR":
+                raise ReplicaError(f"no read-available disk RSE for {cms_site}")
+            return super().disk_rse(cms_site)
+
+    catalog = Catalog()
+    out = tmp_path / "prepare"
+    unread: set[str] = set()
+    with caplog.at_level(logging.WARNING, logger="tckestrel.prepare"):
+        prepare_missing(
+            out,
+            [
+                ("T2_IN_TIFR", "T1_US_FNAL", 0.1),
+                ("T2_IN_TIFR", "T1_DE_KIT", 0.1),
+                ("T2_CH_CERN", "T1_US_FNAL", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+            unread=unread,
+        )
+        prepare_missing(
+            out,
+            [("T2_IN_TIFR", "T1_US_FNAL", 0.1)],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+            unread=unread,
+        )
+    assert caplog.messages == [
+        "no read-available disk RSE for T2_IN_TIFR; not reading from there"
+    ]
+    assert unread == {"T2_IN_TIFR"}
+    assert catalog.lookups == ["T2_IN_TIFR", "T2_CH_CERN"]
+    assert catalog.asked == ["T2_CH_CERN_Disk"]
+    assert (out / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv").is_file()
+    assert not (out / "T2_IN_TIFR__T1_US_FNAL").exists()
+    assert not (out / "T2_IN_TIFR__T1_DE_KIT").exists()
+
+
+def test_assign_cells_skips_a_source_with_no_read_disk(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Catalog(ListCatalog):
+        def disk_rse(self, cms_site: str) -> str:
+            if cms_site == "T2_IN_TIFR":
+                raise ReplicaError(f"no read-available disk RSE for {cms_site}")
+            return super().disk_rse(cms_site)
+
+    rse = "T2_CH_CERN_Disk"
+    catalog = Catalog({"T2_CH_CERN": rse}, {rse: _files(rse, 1, 200)})
+    with caplog.at_level(logging.WARNING, logger="tckestrel.prepare"):
+        cells = assign_cells(
+            [
+                ("T2_IN_TIFR", "T1_US_FNAL", 0.1),
+                ("T2_CH_CERN", "T1_US_FNAL", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+    assert [cell.source for cell in cells] == ["T2_CH_CERN"]
+    assert caplog.messages == [
+        "no read-available disk RSE for T2_IN_TIFR; not reading from there"
+    ]
+    assert catalog.asked == [rse]
+
+
+def test_a_later_miss_does_not_keep_reading_an_open_stream(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """AOD, then a miss on PREMIX, then AOD again must not drain the first stream."""
+
+    class Catalog(ListCatalog):
+        def __init__(self) -> None:
+            rse = "T2_IN_TIFR"
+            super().__init__(
+                {"T2_IN_TIFR": rse},
+                {
+                    rse: [
+                        FileRecord("/store/mc/AOD/a.root", 200, rse),
+                        FileRecord("/store/mc/AOD/b.root", 200, rse),
+                    ]
+                },
+            )
+            self.lookups = 0
+
+        def disk_rse(self, cms_site: str) -> str:
+            self.lookups += 1
+            if self.lookups > 1:
+                raise ReplicaError(f"no read-available disk RSE for {cms_site}")
+            return super().disk_rse(cms_site)
+
+    catalog = Catalog()
+    datasets = {
+        ("T2_IN_TIFR", "T1_US_FNAL"): ("AOD",),
+        ("T2_IN_TIFR", "T1_DE_KIT"): ("PREMIX",),
+        ("T2_IN_TIFR", "T1_UK_RAL"): ("AOD",),
+    }
+    with caplog.at_level(logging.WARNING, logger="tckestrel.prepare"):
+        cells = assign_cells(
+            [
+                ("T2_IN_TIFR", "T1_US_FNAL", 0.1),
+                ("T2_IN_TIFR", "T1_DE_KIT", 0.1),
+                ("T2_IN_TIFR", "T1_UK_RAL", 0.1),
+            ],
+            catalog,
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+            datasets=datasets,
+        )
+    assert [cell.dest for cell in cells] == ["T1_US_FNAL"]
+    lfns = [row.lfn for job in cells[0].jobs for row in job.files]
+    assert lfns == ["/store/mc/AOD/a.root"]
+    assert caplog.messages == [
+        "no read-available disk RSE for T2_IN_TIFR; not reading from there"
+    ]
+
+
+def test_prepare_missing_stops_an_open_stream_after_a_later_miss(
+    tmp_path: Path,
+) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    class Catalog(ListCatalog):
+        def __init__(self) -> None:
+            rse = "T2_IN_TIFR"
+            super().__init__(
+                {"T2_IN_TIFR": rse},
+                {
+                    rse: [
+                        FileRecord("/store/mc/AOD/a.root", 200, rse),
+                        FileRecord("/store/mc/AOD/b.root", 200, rse),
+                    ]
+                },
+            )
+            self.lookups = 0
+
+        def disk_rse(self, cms_site: str) -> str:
+            self.lookups += 1
+            if self.lookups > 1:
+                raise ReplicaError(f"no read-available disk RSE for {cms_site}")
+            return super().disk_rse(cms_site)
+
+    out = tmp_path / "prepare"
+    prepare_missing(
+        out,
+        [
+            ("T2_IN_TIFR", "T1_US_FNAL", 0.1),
+            ("T2_IN_TIFR", "T1_DE_KIT", 0.1),
+            ("T2_IN_TIFR", "T1_UK_RAL", 0.1),
+        ],
+        Catalog(),
+        bytes_per_job=200,
+        target_rate_gbps=0.1,
+        datasets={
+            ("T2_IN_TIFR", "T1_US_FNAL"): ("AOD",),
+            ("T2_IN_TIFR", "T1_DE_KIT"): ("PREMIX",),
+            ("T2_IN_TIFR", "T1_UK_RAL"): ("AOD",),
+        },
+    )
+    written = (out / "T2_IN_TIFR__T1_US_FNAL" / "job_0.csv").read_text(encoding="utf-8")
+    assert "/store/mc/AOD/a.root" in written
+    assert "/store/mc/AOD/b.root" not in written
+    assert not (out / "T2_IN_TIFR__T1_UK_RAL").exists()
+
+
+def test_multiple_disk_rses_still_fail(tmp_path: Path) -> None:
+    from tckestrel.prepare import prepare_missing
+
+    class Catalog(ListCatalog):
+        def disk_rse(self, cms_site: str) -> str:
+            raise ReplicaError(f"multiple disk RSEs for {cms_site}: A, B")
+
+    with pytest.raises(ReplicaError, match="multiple disk RSEs"):
+        prepare_missing(
+            tmp_path,
+            [("T2_CH_CERN", "T1_US_FNAL", 0.1)],
+            Catalog({}, {}),
+            bytes_per_job=200,
+            target_rate_gbps=0.1,
+        )
+
+
 def test_prepare_missing_continues_after_a_cell_rate_is_not_a_multiple(
     tmp_path: Path,
 ) -> None:
@@ -1115,7 +1315,7 @@ def test_running_cells_reprepares_dataset_mismatches(
     )
     prepared: list[tuple[str, str]] = []
 
-    def fake_prepare(config, rows, datasets=None, held=None):
+    def fake_prepare(config, rows, datasets=None, held=None, unread=None):
         from tckestrel.home import prepare_dir
 
         prepared.extend((source, dest) for source, dest, _rate in rows)
