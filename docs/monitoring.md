@@ -154,9 +154,13 @@ Gauge panels keep a group whose `xrdhover_push_time_seconds` is younger
 than 120 seconds. Both the gauge and the push time use
 `last_over_time(...[2m])`. 120 seconds is two missed 30-second chirps plus
 one scrape. A series that fails that check draws 0 for the rest of the
-visible range. The controller board does the same for a `tckestrel_*`
-series that has stopped: `last_over_time(…[$__range]) * 0`. Stats use
-calc **last** and `or vector(0)`. Cadence detail: [metrics_cadence.md](metrics_cadence.md).
+visible range. The controller board keeps series whose sample time
+is the newest `tckestrel_jobs` or `tckestrel_loop_submits_per_minute`
+timestamp in the visible range. A worker or job that a newer snapshot
+omits drops out. Samples from before the range stay out. An unchanged
+file repeats its mtime, so that timestamp still matches and the count
+shows after the five-minute lookback. Stats use calc **last** on that
+snapshot, and `or vector(0)` when it is empty. Cadence detail: [metrics_cadence.md](metrics_cadence.md).
 Panel definitions: [xrdhover dashboards](../../xrdhover/dashboards/README.md).
 
 ## Check

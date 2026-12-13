@@ -34,6 +34,17 @@ def dashboard_paths() -> list[Path]:
     return paths
 
 
+def _assert_snapshot_clock(expr: str) -> None:
+    """Newest snapshot is the unfiltered file clock, not one series' own past."""
+    if "tckestrel_loop_" in expr:
+        clock = "tckestrel_loop_submits_per_minute"
+    else:
+        clock = "tckestrel_jobs"
+    assert (
+        f'{clock}{{job=~"$job", campaign_id=~"$campaign_id"}}[$__range]' in expr
+    )
+
+
 def peel_absent_zero(expr: str) -> str:
     """Drop the trailing `or (…[$__range]… * 0)` that draws a missing series as 0."""
     token = " or ("
@@ -96,6 +107,9 @@ def test_dashboard_binning() -> None:
                     overlay = "label_replace(vector(0)" in expr
                     if overlay:
                         assert "[$__range]" not in expr
+                    elif not xrdhover:
+                        assert "[$__range]" in expr and "last_over_time(" in expr
+                        assert "* 0" not in expr
                     else:
                         assert "[$__range]" in expr and "* 0" in expr
                         expr = peel_absent_zero(expr)
@@ -130,6 +144,9 @@ def test_dashboard_binning() -> None:
                             assert "[$__range]" not in target["expr"]
                     else:
                         assert "tckestrel_" in inner and "[2m]" not in inner
+                        assert "node_textfile_mtime_seconds" not in inner
+                        assert "$__from" in inner and "== on() group_left()" in inner
+                        _assert_snapshot_clock(inner)
             elif kind in ("stat", "table"):
                 assert "interval" not in panel
                 for expr in exprs:
@@ -142,3 +159,12 @@ def test_dashboard_binning() -> None:
                     elif kind == "stat":
                         assert panel["options"]["reduceOptions"]["calcs"] == ["last"]
                         assert "or vector(0)" in expr
+                        assert "last_over_time(" in expr and "[$__range]" in expr
+                        assert "* 0" not in expr
+                        assert "node_textfile_mtime_seconds" not in expr
+                        assert "$__from" in expr and "== on() group_left()" in expr
+                        _assert_snapshot_clock(expr)
+                    elif not xrdhover:
+                        assert "last_over_time(" in expr and "[$__range]" in expr
+                        assert "* 0" not in expr and "$__from" in expr
+                        _assert_snapshot_clock(expr)
