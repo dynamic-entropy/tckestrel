@@ -88,9 +88,9 @@ class JobSpec:
 
 @dataclass(frozen=True)
 class SubmitResult:
-    """Backend job key for the submit that just landed.
+    """Backend job key for one proc that just landed.
 
-    HTCondor uses ``cluster.0`` (proc 0). Each submit is one job.
+    A batch returns ``cluster.0`` through ``cluster.(N-1)`` in row order.
     """
 
     id: str
@@ -159,7 +159,7 @@ def worker_node(remote_host: str | None) -> str | None:
 
 
 class JobBackend(Protocol):
-    def submit(self, spec: JobSpec) -> SubmitResult: ...
+    def submit_many(self, specs: list[JobSpec]) -> list[SubmitResult]: ...
 
     def query(
         self,

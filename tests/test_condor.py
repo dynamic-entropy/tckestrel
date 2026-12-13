@@ -15,8 +15,14 @@ from tckestrel.backends.condor import (
     condor_argv,
     job_from_q_fields,
 )
-from tckestrel.jdl import JdlError, submit_items, submit_text, wall_time_mins
-from tckestrel.scheduler import JobSpec
+from tckestrel.jdl import (
+    JdlError,
+    batch_paths,
+    batch_submit_text,
+    wall_time_mins,
+    write_batch,
+)
+from tckestrel.scheduler import JobSpec, scoped_job_id
 from tckestrel.config import DEFAULT_CMSSW, load_config
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
@@ -53,6 +59,27 @@ def _payload(tmp_path: Path) -> Payload:
     return Payload(path=binary, version="0.6.1", arch="linux-amd64", fetched=False)
 
 
+def _items(text: str) -> dict[str, str]:
+    items: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.startswith("queue ") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        items[key.strip()] = value.strip()
+    return items
+
+
+def _header(spec: JobSpec, rows: Path) -> dict[str, str]:
+    """Header of the one submit description for this slot."""
+    executable = spec.job_dir / "run_xrdhover.sh"
+    if spec.executable.resolve() != executable.resolve():
+        spec = replace(spec, executable=executable)
+    if spec.max_wall_time_mins is None:
+        spec = replace(spec, max_wall_time_mins=134)
+    text, _rows = batch_submit_text([spec], rows)
+    return _items(text)
+
+
 def _spec(tmp_path: Path) -> JobSpec:
     job_dir = tmp_path / "job"
     job_dir.mkdir(exist_ok=True)
@@ -82,40 +109,291 @@ def test_submit_module_does_not_import_condor() -> None:
     assert "tckestrel.backends.condor" not in source
 
 
-def test_submit_text_sets_max_wall_time_mins(tmp_path: Path) -> None:
-    spec = _spec(tmp_path)
-    spec = replace(spec, max_wall_time_mins=120)
-    assert submit_items(spec)["+MaxWallTimeMins"] == "120"
+def _condor_row_fields(line: str, columns: int = 7) -> list[str]:
+    """Split one queue-from row the way condor_submit does.
+
+    The default separators are comma, space, and tab. A row that contains
+    U+001F is split only on that character. Each column is then trimmed.
+    """
+    item = line.rstrip("\r\n").strip(" \t")
+    seps = "\x1f" if "\x1f" in item else ", \t"
+    values = [item]
+    while len(values) < columns:
+        prev = values[-1]
+        end = next((index for index, char in enumerate(prev) if char in seps), None)
+        if end is None:
+            values.append("")
+            continue
+        values[-1] = prev[:end].rstrip(" \t")
+        values.append(prev[end + 1 :].lstrip(" \t"))
+    return values
 
 
-def test_submit_text_contract(tmp_path: Path) -> None:
-    text = submit_text(_spec(tmp_path))
-    items = submit_items(_spec(tmp_path))
+def test_batch_text_keeps_each_slot_on_its_own_row(tmp_path: Path) -> None:
+    event_log = tmp_path / "run" / "condor.log"
+    first_dir = tmp_path / "jobs" / "0" / "10"
+    second_dir = tmp_path / "jobs" / "7" / "11"
+    payload = tmp_path / "xrdhover"
+    first = replace(
+        _spec(tmp_path),
+        job_dir=first_dir,
+        executable=first_dir / "run_xrdhover.sh",
+        event_log=event_log,
+        payload=payload,
+        max_wall_time_mins=134,
+        proc_index=0,
+    )
+    second = replace(
+        first,
+        job_dir=second_dir,
+        executable=second_dir / "run_xrdhover.sh",
+        source="T1_US_FNAL",
+        dest="T1_DE_KIT",
+        run_id="T1_US_FNAL__T1_DE_KIT",
+        job_id="other",
+        max_wall_time_mins=164,
+        proc_index=7,
+    )
+    rows_path = tmp_path / "run" / "batches" / "10.rows"
+    text, rows = batch_submit_text([first, second], rows_path)
+    def item(key: str) -> str:
+        found = [
+            line.split("=", 1)[1].strip()
+            for line in text.splitlines()
+            if line.split("=", 1)[0].strip() == key
+        ]
+        assert len(found) == 1
+        return found[0]
+
+    lines = text.splitlines()
+    assert sum(line.startswith("universe") for line in lines) == 1
+    queue = [line for line in lines if line.startswith("queue")]
+    assert queue == [
+        "queue idir, source, dest, runid, jobid, wall, idx from " + str(rows_path)
+    ]
+    assert item("initialdir") == "$(idir)"
+    assert item("executable") == "$(idir)/run_xrdhover.sh"
+    assert "job.json" in item("transfer_input_files")
+    assert "files_$(idx).txt" in item("transfer_input_files")
+    assert "stamp_proc.py" in item("transfer_input_files")
+    assert "$(idir)" not in item("transfer_input_files")
+    assert str(payload) in item("transfer_input_files")
+    assert item("log") == str(event_log)
+    assert "TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites" in item("requirements")
+    assert item("+DESIRED_Sites") == '"$(dest)"'
+    assert item("+TckestrelJobId") == '"$(jobid)"'
+    assert item("+MaxWallTimeMins") == "$(wall)"
+    assert item("environment") == '"TCKESTREL_INDEX=$(idx)"'
+    assert '"T1_US_FNAL"' not in text
+    assert '"T1_DE_KIT"' not in text
+    parsed = [_condor_row_fields(line) for line in rows.splitlines()]
+    assert parsed[0] == [
+        str(first_dir),
+        "T2_CH_CERN",
+        "T1_US_FNAL",
+        first.run_id,
+        scoped_job_id(first.run_id, first.campaign_id, 0),
+        "134",
+        "0",
+    ]
+    assert parsed[1] == [
+        str(second_dir),
+        "T1_US_FNAL",
+        "T1_DE_KIT",
+        second.run_id,
+        scoped_job_id(second.run_id, second.campaign_id, 7),
+        "164",
+        "7",
+    ]
+
+
+def test_batch_row_keeps_a_space_inside_the_campaign_id(tmp_path: Path) -> None:
+    job_dir = tmp_path / "jobs" / "0" / "10"
+    spec = replace(
+        _spec(tmp_path),
+        job_dir=job_dir,
+        executable=job_dir / "run_xrdhover.sh",
+        campaign_id="WAN test",
+        max_wall_time_mins=134,
+    )
+    _text, rows = batch_submit_text([spec], tmp_path / "rows")
+    fields = _condor_row_fields(rows.splitlines()[0])
+    assert fields[4] == scoped_job_id(spec.run_id, "WAN test", spec.proc_index)
+    assert " " in fields[4]
+    assert fields[5] == "134"
+    assert fields[6] == "0"
+
+
+def _classad_string(literal: str) -> str:
+    """Value of a ClassAd double-quoted string. ``\\t`` is a tab."""
+    escapes = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
+    out: list[str] = []
+    index = 0
+    while index < len(literal):
+        if literal[index] == "\\" and index + 1 < len(literal):
+            out.append(escapes.get(literal[index + 1], literal[index + 1]))
+            index += 2
+            continue
+        out.append(literal[index])
+        index += 1
+    return "".join(out)
+
+
+def test_batch_row_escapes_a_quote_in_the_campaign_id(tmp_path: Path) -> None:
+    job_dir = tmp_path / "jobs" / "0" / "10"
+    spec = replace(
+        _spec(tmp_path),
+        job_dir=job_dir,
+        executable=job_dir / "run_xrdhover.sh",
+        campaign_id='WAN"test',
+        max_wall_time_mins=134,
+    )
+    _text, rows = batch_submit_text([spec], tmp_path / "rows")
+    fields = _condor_row_fields(rows.splitlines()[0])
+    job_id = scoped_job_id(spec.run_id, 'WAN"test', spec.proc_index)
+    assert '"' in job_id
+    assert _classad_string(fields[4]) == job_id
+
+
+def test_batch_row_file_keeps_an_internal_space(tmp_path: Path) -> None:
+    spec = replace(_spec(tmp_path), max_wall_time_mins=134)
+    rows = tmp_path / "WAN test" / "rows"
+    text, _itemdata = batch_submit_text([spec], rows)
+    assert text.splitlines()[-1].endswith(f"from {rows}")
+
+
+def test_batch_row_file_rejects_a_newline(tmp_path: Path) -> None:
+    spec = replace(_spec(tmp_path), max_wall_time_mins=134)
+    with pytest.raises(JdlError, match="newline"):
+        batch_submit_text([spec], tmp_path / "rows\nbad")
+
+
+def test_same_leaf_in_different_directories_keeps_two_batch_files(tmp_path: Path) -> None:
+    event_log = tmp_path / "run" / "condor.log"
+    first_dir = tmp_path / "a" / "job"
+    second_dir = tmp_path / "b" / "job"
+    first = replace(
+        _spec(tmp_path),
+        job_dir=first_dir,
+        executable=first_dir / "run_xrdhover.sh",
+        event_log=event_log,
+        max_wall_time_mins=134,
+    )
+    second = replace(
+        first,
+        job_dir=second_dir,
+        executable=second_dir / "run_xrdhover.sh",
+    )
+    first_sub = write_batch([first])
+    second_sub = write_batch([second])
+    assert first_sub != second_sub
+    assert str(first_dir) in first_sub.with_suffix(".rows").read_text(encoding="utf-8")
+    assert str(second_dir) in second_sub.with_suffix(".rows").read_text(encoding="utf-8")
+
+
+def test_batch_row_escapes_a_backslash_in_the_campaign_id(tmp_path: Path) -> None:
+    job_dir = tmp_path / "jobs" / "WAN\\test" / "10"
+    spec = replace(
+        _spec(tmp_path),
+        job_dir=job_dir,
+        executable=job_dir / "run_xrdhover.sh",
+        campaign_id="WAN\\test",
+        max_wall_time_mins=134,
+    )
+    _text, rows = batch_submit_text([spec], tmp_path / "rows")
+    fields = _condor_row_fields(rows.splitlines()[0])
+    job_id = scoped_job_id(spec.run_id, "WAN\\test", spec.proc_index)
+    assert "\\" in job_id
+    assert _classad_string(fields[4]) == job_id
+    assert fields[0] == str(job_dir)
+    assert fields[0].count("\\") == str(job_dir).count("\\")
+    assert fields[6] == "0"
+
+
+def test_chunks_keep_their_rows_when_directories_share_a_name(tmp_path: Path) -> None:
+    event_log = tmp_path / "run" / "condor.log"
+    first_dir = tmp_path / "jobs" / "T2_CH_CERN__T1_US_FNAL" / "0"
+    second_dir = tmp_path / "jobs" / "T2_CH_CERN__T1_DE_KIT" / "0"
+    first = replace(
+        _spec(tmp_path),
+        job_dir=first_dir,
+        executable=first_dir / "run_xrdhover.sh",
+        event_log=event_log,
+        max_wall_time_mins=134,
+    )
+    second = replace(
+        first,
+        job_dir=second_dir,
+        executable=second_dir / "run_xrdhover.sh",
+        dest="T1_DE_KIT",
+        run_id="T2_CH_CERN__T1_DE_KIT",
+    )
+    first_sub = write_batch([first])
+    second_sub = write_batch([second])
+    assert first_sub == batch_paths(first)[0]
+    assert second_sub == batch_paths(second)[0]
+    assert first_sub != second_sub
+    assert str(first_dir) in first_sub.with_suffix(".rows").read_text(encoding="utf-8")
+    assert str(second_dir) in second_sub.with_suffix(".rows").read_text(encoding="utf-8")
+
+
+def test_batch_rejects_an_executable_outside_the_slot_directory(tmp_path: Path) -> None:
+    outside = tmp_path / "bin" / "run_xrdhover.sh"
+    first_dir = tmp_path / "jobs" / "0" / "10"
+    second_dir = tmp_path / "jobs" / "1" / "11"
+    first = replace(
+        _spec(tmp_path),
+        job_dir=first_dir,
+        executable=outside,
+        max_wall_time_mins=134,
+    )
+    second = replace(
+        first,
+        job_dir=second_dir,
+        proc_index=1,
+        max_wall_time_mins=164,
+    )
+    with pytest.raises(JdlError, match="slot directory"):
+        batch_submit_text([first, second], tmp_path / "rows")
+
+
+def test_batch_row_carries_the_wall(tmp_path: Path) -> None:
+    spec = replace(_spec(tmp_path), max_wall_time_mins=120)
+    _text, rows = batch_submit_text([spec], tmp_path / "rows")
+    assert _condor_row_fields(rows.splitlines()[0])[5] == "120"
+
+
+def test_batch_header_contract(tmp_path: Path) -> None:
+    spec = replace(_spec(tmp_path), max_wall_time_mins=134)
+    text, rows = batch_submit_text([spec], tmp_path / "rows")
+    items = _items(text)
     assert items["universe"] == "vanilla"
+    assert items["executable"] == "$(idir)/run_xrdhover.sh"
     assert items["transfer_executable"] == "true"
     assert items["arguments"] == f"-C {DEFAULT_CMSSW} -- run job.json"
     assert items["transfer_input_files"] == (
-        f"job.json, files_0.txt, stamp_proc.py, {tmp_path / 'xrdhover'}"
+        "job.json, files_$(idx).txt, stamp_proc.py, "
+        f"{tmp_path / 'xrdhover'}"
     )
     assert items["+DesiredOS"] == "REQUIRED_OS"
     assert items["should_transfer_files"] == "YES"
     assert items["should_transfer_output"] == "YES"
     assert items["when_to_transfer_output"] == "ON_EXIT_OR_EVICT"
+    assert items["initialdir"] == "$(idir)"
     assert items["output"] == "logs/$(Cluster).$(Process).out"
     assert items["error"] == "logs/$(Cluster).$(Process).err"
     assert items["log"] == "logs/$(Cluster).$(Process).log"
     assert items["job_machine_attrs"] == "GLIDEIN_CMSSite"
     assert "x509userproxy" not in items
     assert "use_x509userproxy" not in items
-    assert items["+DESIRED_Sites"] == '"T1_US_FNAL"'
+    assert items["+DESIRED_Sites"] == '"$(dest)"'
     assert items["+REQUIRED_OS"] == '"rhel9"'
     assert items["+TckestrelCampaign"] == '"test-6cell"'
-    assert items["+TckestrelSource"] == '"T2_CH_CERN"'
-    assert items["+TckestrelDest"] == '"T1_US_FNAL"'
-    assert items["+TckestrelRunId"] == '"test-6cell/T2_CH_CERN__T1_US_FNAL"'
-    assert items["+TckestrelJobId"] == (
-        '"test-6cell/T2_CH_CERN__T1_US_FNAL__test-6cell__0"'
-    )
+    assert items["+TckestrelSource"] == '"$(source)"'
+    assert items["+TckestrelDest"] == '"$(dest)"'
+    assert items["+TckestrelRunId"] == '"$(runid)"'
+    assert items["+TckestrelJobId"] == '"$(jobid)"'
+    assert items["+MaxWallTimeMins"] == "$(wall)"
     assert items["request_cpus"] == "1"
     assert items["request_memory"] == "1024MB"
     assert items["request_disk"] == "2048MB"
@@ -126,25 +404,33 @@ def test_submit_text_contract(tmp_path: Path) -> None:
     )
     assert items["want_io_proxy"] == "true"
     assert "accounting_group" not in items
-    assert items["environment"] == '"TCKESTREL_INDEX=0"'
-    assert text.endswith("queue\n")
-    assert "transfer_executable" in text and "= true" in text
+    assert items["environment"] == '"TCKESTREL_INDEX=$(idx)"'
+    assert text.splitlines()[-1] == (
+        "queue idir, source, dest, runid, jobid, wall, idx from "
+        + str(tmp_path / "rows")
+    )
+    fields = _condor_row_fields(rows.splitlines()[0])
+    assert fields[2] == "T1_US_FNAL"
+    assert fields[4] == "test-6cell/T2_CH_CERN__T1_US_FNAL__test-6cell__0"
+    assert fields[5] == "134"
+    assert fields[6] == "0"
 
 
-def test_submit_text_single_job_uses_proc_index(tmp_path: Path) -> None:
+def test_batch_row_uses_proc_index(tmp_path: Path) -> None:
     spec = replace(
         _spec(tmp_path),
         proc_index=4,
         job_id="test-6cell/T2_CH_CERN__T1_US_FNAL__4",
+        max_wall_time_mins=134,
     )
-    items = submit_items(spec)
-    assert items["transfer_input_files"] == (
-        f"job.json, files_4.txt, stamp_proc.py, {tmp_path / 'xrdhover'}"
-    )
-    assert items["+TckestrelJobId"] == (
-        '"test-6cell/T2_CH_CERN__T1_US_FNAL__test-6cell__4"'
-    )
-    assert items["environment"] == '"TCKESTREL_INDEX=4"'
+    text, rows = batch_submit_text([spec], tmp_path / "rows")
+    items = _items(text)
+    assert "files_$(idx).txt" in items["transfer_input_files"]
+    assert "files_4.txt" not in items["transfer_input_files"]
+    assert items["environment"] == '"TCKESTREL_INDEX=$(idx)"'
+    fields = _condor_row_fields(rows.splitlines()[0])
+    assert fields[4] == "test-6cell/T2_CH_CERN__T1_US_FNAL__test-6cell__4"
+    assert fields[6] == "4"
 
 
 def test_submit_cell_records_the_requested_index(
@@ -180,25 +466,28 @@ def test_submit_cell_records_the_requested_index(
         submit=False,
         index=1,
     )
+    assert result.submit_file is not None
     text = result.submit_file.read_text(encoding="utf-8")
-    assert "TCKESTREL_INDEX=1" in text
+    fields = _condor_row_fields(
+        result.submit_file.with_suffix(".rows").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert "TCKESTREL_INDEX=$(idx)" in text
     assert "TCKESTREL_WALL_S" not in text
     assert "TCKESTREL_NJOBS" not in text
     assert result.rendered.workload["duration"] == "9800s"
-    assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 164")
-        for line in text.splitlines()
-    )
-    assert "files_1.txt" in text
+    assert _items(text)["+MaxWallTimeMins"] == "$(wall)"
+    assert fields[5] == "164"
+    assert fields[6] == "1"
+    assert "files_$(idx).txt" in text
     assert "files_0.txt" not in text
-    assert '"T2_CH_CERN__T1_US_FNAL__x__1"' in text
+    assert fields[4] == "T2_CH_CERN__T1_US_FNAL__x__1"
     assert (out / "files_1.txt").is_file()
     assert not (out / "files_0.txt").exists()
     assert "arguments" in text and f"-C {DEFAULT_CMSSW}" in text
     assert "run job.json" in text
 
 
-def test_submit_text_includes_proxy(tmp_path: Path) -> None:
+def test_batch_header_includes_proxy(tmp_path: Path) -> None:
     proxy = tmp_path / "x509up"
     proxy.write_text("proxy", encoding="utf-8")
     spec = JobSpec(
@@ -211,12 +500,12 @@ def test_submit_text_includes_proxy(tmp_path: Path) -> None:
         job_id="1",
         proxy=proxy,
     )
-    items = submit_items(spec)
+    items = _header(spec, tmp_path / "rows")
     assert items["use_x509userproxy"] == "true"
     assert items["x509userproxy"] == str(proxy)
 
 
-def test_submit_text_includes_xrd_loglevel(tmp_path: Path) -> None:
+def test_batch_header_includes_xrd_loglevel(tmp_path: Path) -> None:
     spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
@@ -227,11 +516,11 @@ def test_submit_text_includes_xrd_loglevel(tmp_path: Path) -> None:
         job_id="1",
         xrd_loglevel="Debug",
     )
-    items = submit_items(spec)
-    assert items["environment"] == '"TCKESTREL_INDEX=0 XRD_LOGLEVEL=Debug"'
+    items = _header(spec, tmp_path / "rows")
+    assert items["environment"] == '"TCKESTREL_INDEX=$(idx) XRD_LOGLEVEL=Debug"'
 
 
-def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
+def test_batch_header_includes_accounting_group(tmp_path: Path) -> None:
     spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
@@ -242,7 +531,7 @@ def test_submit_text_includes_accounting_group(tmp_path: Path) -> None:
         job_id="1",
         accounting_group="group_CMS.analysis",
     )
-    items = submit_items(spec)
+    items = _header(spec, tmp_path / "rows")
     assert items["accounting_group"] == "group_CMS.analysis"
     assert items["+AccountingGroup"] == '"group_CMS.analysis"'
 
@@ -259,13 +548,13 @@ def test_bare_accounting_group_sets_group_user(tmp_path: Path) -> None:
         accounting_group="highprio",
         accounting_group_user="rchauhan",
     )
-    items = submit_items(spec)
+    items = _header(spec, tmp_path / "rows")
     assert items["accounting_group"] == "highprio"
     assert items["accounting_group_user"] == "rchauhan"
     assert "+AccountingGroup" not in items
 
 
-def test_submit_text_uses_spec_arch(tmp_path: Path) -> None:
+def test_batch_header_uses_spec_arch(tmp_path: Path) -> None:
     spec = JobSpec(
         executable=tmp_path / "xrdhover",
         job_dir=tmp_path / "job",
@@ -277,7 +566,7 @@ def test_submit_text_uses_spec_arch(tmp_path: Path) -> None:
         arch="aarch64",
         opsys="LINUX",
     )
-    assert submit_items(spec)["requirements"] == (
+    assert _header(spec, tmp_path / "rows")["requirements"] == (
         '(TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites)'
         ' && (TARGET.Arch == "aarch64") && (TARGET.OpSys == "LINUX")'
     )
@@ -511,11 +800,15 @@ def test_submit_cell_dry_run_writes_sub(
     )
     assert result.result is None
     assert recorder.submitted == []
+    assert result.submit_file is not None
     text = result.submit_file.read_text(encoding="utf-8")
+    rows = result.submit_file.with_suffix(".rows").read_text(encoding="utf-8")
     assert "run job.json" in text
-    assert '+DESIRED_Sites' in text
-    assert '"T1_US_FNAL"' in text
-    assert str(result.spec.executable) in text
+    assert "+DESIRED_Sites" in text
+    assert '"$(dest)"' in text
+    assert "T1_US_FNAL" in rows
+    assert "$(idir)/run_xrdhover.sh" in text
+    assert str(result.spec.job_dir) in rows
     assert (tmp_path / "job" / "job.json").is_file()
     assert (tmp_path / "job" / "files_0.txt").is_file()
     assert (tmp_path / "job" / "logs").is_dir()
@@ -554,7 +847,8 @@ def test_submit_cell_honors_keep_claim_idle_s(
         submit=False,
     )
     assert result.spec.keep_claim_idle_s == 0
-    assert submit_items(result.spec)["keep_claim_idle"] == "0"
+    assert result.submit_file is not None
+    assert _items(result.submit_file.read_text(encoding="utf-8"))["keep_claim_idle"] == "0"
 
 
 def test_submit_cell_writes_yaml_arch(
@@ -581,6 +875,7 @@ def test_submit_cell_writes_yaml_arch(
         submit=False,
     )
     assert result.spec.arch == "X86_64"
+    assert result.submit_file is not None
     assert 'TARGET.Arch == "X86_64"' in result.submit_file.read_text(encoding="utf-8")
 
 
@@ -608,7 +903,8 @@ def test_submit_cell_sets_xrd_loglevel(
         submit=False,
     )
     assert result.spec.xrd_loglevel == "Debug"
-    assert 'XRD_LOGLEVEL=Debug' in result.submit_file.read_text(encoding="utf-8")
+    assert result.submit_file is not None
+    assert "XRD_LOGLEVEL=Debug" in result.submit_file.read_text(encoding="utf-8")
 
 
 def test_submit_cell_transfers_proxy_without_yaml_auth_proxy(
@@ -629,7 +925,8 @@ def test_submit_cell_transfers_proxy_without_yaml_auth_proxy(
         submit=False,
     )
     assert result.spec.proxy == proxy
-    items = submit_items(result.spec)
+    assert result.submit_file is not None
+    items = _items(result.submit_file.read_text(encoding="utf-8"))
     assert items["use_x509userproxy"] == "true"
     assert items["x509userproxy"] == str(proxy)
     assert result.rendered.workload["auth"] == {"mode": "x509"}
@@ -758,30 +1055,29 @@ def test_submit_plan_submits_one_job_per_index(
     assert jobs[1].rendered.workload["seed"] == 2
     assert jobs[0].rendered.workload["duration"] == "8000s"
     assert jobs[1].rendered.workload["duration"] == "9800s"
-    text0 = jobs[0].submit_file.read_text(encoding="utf-8")
-    text1 = jobs[1].submit_file.read_text(encoding="utf-8")
-    assert text0.endswith("queue\n")
-    assert text1.endswith("queue\n")
-    assert "files_0.txt" in text0 and "files_1.txt" not in text0
-    assert "files_1.txt" in text1 and "files_0.txt" not in text1
-    assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 134")
-        for line in text0.splitlines()
+    assert jobs[0].submit_file is not None
+    assert jobs[0].submit_file == jobs[1].submit_file
+    text, row_text = batch_submit_text(
+        [job.spec for job in jobs], jobs[0].submit_file.with_suffix(".rows")
     )
-    assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 164")
-        for line in text1.splitlines()
-    )
-    assert "TCKESTREL_INDEX=0" in text0
-    assert "TCKESTREL_INDEX=1" in text1
-    assert "TCKESTREL_WALL_S" not in text0
-    assert "TCKESTREL_NJOBS" not in text1
-    assert '"T2_CH_CERN__T1_US_FNAL__x__1"' in text1
-    assert "stamp_proc.py" in text0
+    parsed = [_condor_row_fields(line) for line in row_text.splitlines()]
+    assert text.splitlines()[-1].startswith("queue ")
+    assert "files_$(idx).txt" in text
+    assert "files_0.txt" not in text
+    assert "files_1.txt" not in text
+    assert _items(text)["+MaxWallTimeMins"] == "$(wall)"
+    assert parsed[0][5] == "134" and parsed[0][6] == "0"
+    assert parsed[1][5] == "164" and parsed[1][6] == "1"
+    assert "TCKESTREL_INDEX=$(idx)" in text
+    assert "TCKESTREL_WALL_S" not in text
+    assert "TCKESTREL_NJOBS" not in text
+    assert parsed[1][4] == "T2_CH_CERN__T1_US_FNAL__x__1"
+    assert "stamp_proc.py" in text
     assert len(recorder.submitted) == 2
+    assert recorder.batch_sizes == [2]
     assert [(job.id, job.job_id) for job in recorder.jobs] == [
         ("100.0", "T2_CH_CERN__T1_US_FNAL__x__0"),
-        ("101.0", "T2_CH_CERN__T1_US_FNAL__x__1"),
+        ("100.1", "T2_CH_CERN__T1_US_FNAL__x__1"),
     ]
 
 
@@ -813,16 +1109,13 @@ def test_max_wall_time_follows_duration_s(
     )
     assert jobs[0].rendered.workload["duration"] == "1h"
     assert jobs[1].rendered.workload["duration"] == "90m"
-    text0 = jobs[0].submit_file.read_text(encoding="utf-8")
-    text1 = jobs[1].submit_file.read_text(encoding="utf-8")
-    assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 60")
-        for line in text0.splitlines()
+    assert jobs[0].submit_file is not None
+    _text, row_text = batch_submit_text(
+        [job.spec for job in jobs], jobs[0].submit_file.with_suffix(".rows")
     )
-    assert any(
-        line.startswith("+MaxWallTimeMins") and line.endswith("= 90")
-        for line in text1.splitlines()
-    )
+    parsed = [_condor_row_fields(line) for line in row_text.splitlines()]
+    assert parsed[0][5] == "60"
+    assert parsed[1][5] == "90"
 
 
 def test_stamp_proc_sets_seed_and_job_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -913,7 +1206,7 @@ def test_submit_plan_proxy_failure_does_not_write_jobs(
     set_x509_proxy(tmp_path, monkeypatch)
 
     class BoomCondor:
-        def submit(self, spec: JobSpec) -> None:
+        def submit_many(self, specs: list[JobSpec]) -> None:
             raise CondorError("schedd down")
 
     with pytest.raises(CondorError, match="schedd down"):
@@ -965,14 +1258,16 @@ def test_submit_downloads_the_binary_before_condor(
     monkeypatch.setattr(submit, "ensure_payload", wrapped)
     recorder = RecordingCondor()
 
-    def record(spec: JobSpec):
+    def record(specs: list[JobSpec]):
         order.append("submit")
+        assert len(specs) == 1
+        spec = specs[0]
         assert spec.payload is not None
         assert spec.payload.read_bytes() == b"fetched-binary"
         assert tmp_path.resolve() in spec.payload.resolve().parents
-        return RecordingCondor.submit(recorder, spec)
+        return RecordingCondor.submit_many(recorder, specs)
 
-    recorder.submit = record  # type: ignore[method-assign]
+    recorder.submit_many = record  # type: ignore[method-assign]
     submit_cell(
         config,
         "T2_CH_CERN",
@@ -1025,7 +1320,10 @@ def test_submit_copies_an_outside_binary_under_the_home(
     assert staged.resolve() != outside.resolve()
     assert tmp_path.resolve() in staged.resolve().parents
     assert staged.read_bytes() == b"outside-binary"
-    text = result.submit_file.read_text(encoding="utf-8")
+    assert result.submit_file is not None
+    text, _rows = batch_submit_text(
+        [result.spec], result.submit_file.with_suffix(".rows")
+    )
     assert str(outside) not in text
     assert str(staged) in text
     assert len(recorder.submitted) == 1
@@ -1092,38 +1390,44 @@ def test_submit_plan_fetches_payload_once(
 
 def test_recording_query_and_remove() -> None:
     condor = RecordingCondor()
-    condor.submit(
-        JobSpec(
-            executable=Path("/bin/xrdhover"),
-            job_dir=Path("/tmp"),
-            dest="T1_US_FNAL",
-            campaign_id="camp",
-            source="T2_CH_CERN",
-            run_id="camp/T2_CH_CERN__T1_US_FNAL",
-            job_id="a",
-        )
+    condor.submit_many(
+        [
+            JobSpec(
+                executable=Path("/bin/xrdhover"),
+                job_dir=Path("/tmp"),
+                dest="T1_US_FNAL",
+                campaign_id="camp",
+                source="T2_CH_CERN",
+                run_id="camp/T2_CH_CERN__T1_US_FNAL",
+                job_id="a",
+            )
+        ]
     )
-    condor.submit(
-        JobSpec(
-            executable=Path("/bin/xrdhover"),
-            job_dir=Path("/tmp"),
-            dest="T1_DE_KIT",
-            campaign_id="camp",
-            source="T2_CH_CERN",
-            run_id="camp/T2_CH_CERN__T1_DE_KIT",
-            job_id="b",
-        )
+    condor.submit_many(
+        [
+            JobSpec(
+                executable=Path("/bin/xrdhover"),
+                job_dir=Path("/tmp"),
+                dest="T1_DE_KIT",
+                campaign_id="camp",
+                source="T2_CH_CERN",
+                run_id="camp/T2_CH_CERN__T1_DE_KIT",
+                job_id="b",
+            )
+        ]
     )
-    condor.submit(
-        JobSpec(
-            executable=Path("/bin/xrdhover"),
-            job_dir=Path("/tmp"),
-            dest="T1_US_FNAL",
-            campaign_id="other",
-            source="T2_CH_CERN",
-            run_id="other/T2_CH_CERN__T1_US_FNAL",
-            job_id="c",
-        )
+    condor.submit_many(
+        [
+            JobSpec(
+                executable=Path("/bin/xrdhover"),
+                job_dir=Path("/tmp"),
+                dest="T1_US_FNAL",
+                campaign_id="other",
+                source="T2_CH_CERN",
+                run_id="other/T2_CH_CERN__T1_US_FNAL",
+                job_id="c",
+            )
+        ]
     )
     assert len(condor.query("camp")) == 2
     assert len(condor.query("camp", dest="T1_US_FNAL")) == 1
@@ -1149,8 +1453,6 @@ def test_submit_logs_pool_and_name(
 
     job = tmp_path / "job"
     job.mkdir()
-    sub = job / "job.sub"
-    sub.write_text("universe = vanilla\n", encoding="utf-8")
 
     def fake(cmd: list[str]) -> CompletedProcess[str]:
         return CompletedProcess(cmd, 0, "1 job(s) submitted to cluster 10.\n", "")
@@ -1158,16 +1460,18 @@ def test_submit_logs_pool_and_name(
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
     condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
     spec = JobSpec(
-        executable=tmp_path / "xrdhover",
+        executable=job / "run_xrdhover.sh",
         job_dir=job,
         dest="T1_US_FNAL",
         campaign_id="cern-fnal",
         source="T2_CH_CERN",
         run_id="cern-fnal/T2_CH_CERN__T1_US_FNAL",
         job_id="cern-fnal/T2_CH_CERN__T1_US_FNAL__0",
+        max_wall_time_mins=134,
     )
+    sub = batch_paths(spec)[0]
     with caplog.at_level(logging.INFO, logger="tckestrel.backends.condor"):
-        assert condor.submit(spec).id == "10.0"
+        assert condor.submit_many([spec])[0].id == "10.0"
     assert (
         "condor_submit -pool vocms4100.cern.ch -name crab3@vocms059.cern.ch "
         + shlex.quote(str(sub))
@@ -1275,6 +1579,100 @@ def test_live_remove_with_a_marked_line_stays_an_error(monkeypatch: pytest.Monke
     with pytest.raises(CondorError, match="Couldn't find/remove all jobs"):
         condor.remove("cern-fnal")
     assert calls == ["condor_rm"]
+
+
+def _pair(tmp_path: Path) -> list[JobSpec]:
+    event_log = tmp_path / "run" / "condor.log"
+    first_dir = tmp_path / "jobs" / "0" / "10"
+    second_dir = tmp_path / "jobs" / "1" / "11"
+    first = replace(
+        _spec(tmp_path),
+        job_dir=first_dir,
+        executable=first_dir / "run_xrdhover.sh",
+        event_log=event_log,
+        max_wall_time_mins=134,
+        proc_index=0,
+        job_id="slot-0",
+    )
+    second = replace(
+        first,
+        job_dir=second_dir,
+        executable=second_dir / "run_xrdhover.sh",
+        dest="T1_DE_KIT",
+        proc_index=1,
+        max_wall_time_mins=164,
+        job_id="slot-1",
+    )
+    return [first, second]
+
+
+def test_submit_many_assigns_procs_in_row_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    calls: list[list[str]] = []
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        calls.append(cmd)
+        return CompletedProcess(
+            cmd,
+            0,
+            "Submitting job(s)......\n2 job(s) submitted to cluster 10.\n",
+            "",
+        )
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    results = condor.submit_many(_pair(tmp_path))
+    assert [item.id for item in results] == ["10.0", "10.1"]
+    assert calls[0][0] == "condor_submit"
+    sub = Path(calls[0][-1])
+    assert sub == batch_paths(_pair(tmp_path)[0])[0]
+    assert sub.is_file()
+    rows = sub.with_suffix(".rows")
+    assert rows.is_file()
+    assert "queue" in sub.read_text(encoding="utf-8")
+    assert str(tmp_path / "jobs" / "1" / "11") in rows.read_text(encoding="utf-8")
+
+
+def test_submit_many_rejects_two_cluster_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        return CompletedProcess(
+            cmd,
+            0,
+            "2 job(s) submitted to cluster 10.\n2 job(s) submitted to cluster 11.\n",
+            "",
+        )
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor()
+    with pytest.raises(CondorError, match="one cluster"):
+        condor.submit_many(_pair(tmp_path))
+
+
+def test_submit_many_rejects_a_count_other_than_the_row_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from subprocess import CompletedProcess
+
+    from tckestrel.backends.condor import LiveCondor
+
+    def fake(cmd: list[str]) -> CompletedProcess[str]:
+        return CompletedProcess(cmd, 0, "1 job(s) submitted to cluster 10.\n", "")
+
+    monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
+    condor = LiveCondor()
+    with pytest.raises(CondorError, match="1 jobs"):
+        condor.submit_many(_pair(tmp_path))
 
 
 def test_live_remove_still_raises_on_a_real_failure(monkeypatch: pytest.MonkeyPatch) -> None:

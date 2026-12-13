@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
-from tckestrel.jdl import LOG_DIR, WRAPPER_NAME, proxy_path, submit_text, wall_time_mins
+from tckestrel.jdl import (
+    LOG_DIR,
+    SUBMIT_CHUNK,
+    WRAPPER_NAME,
+    batch_paths,
+    proxy_path,
+    wall_time_mins,
+    write_batch,
+)
 from tckestrel.scheduler import (
     JobBackend,
     JobSpec,
@@ -40,9 +49,14 @@ class SubmitError(RuntimeError):
 class SubmittedJob:
     rendered: RenderedJob
     spec: JobSpec
-    submit_file: Path
+    submit_file: Path | None
     payload: Payload
     result: SubmitResult | None
+
+
+def iter_chunks(items: list, size: int = SUBMIT_CHUNK) -> Iterator[list]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
 
 
 def format_submit(result: SubmittedJob) -> str:
@@ -126,7 +140,7 @@ def make_spec(
     )
 
 
-def submit_cell(
+def render_slot(
     config: Config,
     source: str,
     dest: str,
@@ -136,15 +150,14 @@ def submit_cell(
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
-    condor: JobBackend | None = None,
     payload: Payload | None = None,
     validate: bool = False,
-    submit: bool = False,
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
     seed: int = 1,
     index: int = 0,
 ) -> SubmittedJob:
+    """Write one slot's directory. The submit file is written with its chunk."""
     _xrdhover_proxy()
     planned = cell if cell is not None else find_planned_cell(config, source, dest)
     try:
@@ -179,12 +192,6 @@ def submit_cell(
         (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
         if spec.event_log is not None:
             spec.event_log.parent.mkdir(parents=True, exist_ok=True)
-        submit_file = rendered.job_json.parent / "job.sub"
-        submit_file.write_text(submit_text(spec), encoding="utf-8")
-        result = None
-        if submit:
-            client = condor if condor is not None else open_backend()
-            result = client.submit(spec)
     except (SchedulerError, SubmitError, RenderError, PayloadError, ResolveError):
         raise
     except Exception as exc:
@@ -192,10 +199,79 @@ def submit_cell(
     return SubmittedJob(
         rendered=rendered,
         spec=spec,
-        submit_file=submit_file,
+        submit_file=None,
         payload=binary,
-        result=result,
+        result=None,
     )
+
+
+def _land(
+    jobs: list[SubmittedJob],
+    condor: JobBackend | None,
+    *,
+    submit: bool,
+) -> list[SubmittedJob]:
+    """Write one batch file per chunk. A real submit leaves that write to the backend."""
+    if not jobs:
+        return []
+    client = (condor if condor is not None else open_backend()) if submit else None
+    landed: list[SubmittedJob] = []
+    for chunk in iter_chunks(jobs):
+        specs = [job.spec for job in chunk]
+        if client is None:
+            path = write_batch(specs)
+            landed.extend(replace(job, submit_file=path) for job in chunk)
+            continue
+        results = client.submit_many(specs)
+        path = batch_paths(specs[0])[0]
+        if len(results) != len(chunk):
+            raise SubmitError(
+                f"condor_submit returned {len(results)} jobs for {len(chunk)} slots"
+            )
+        landed.extend(
+            replace(job, submit_file=path, result=result)
+            for job, result in zip(chunk, results, strict=True)
+        )
+    return landed
+
+
+def submit_cell(
+    config: Config,
+    source: str,
+    dest: str,
+    *,
+    job_id: str | None = None,
+    out_dir: Path | None = None,
+    backend: RucioBackend | None = None,
+    cache: PrefixCache | None = None,
+    site_map: Path | None = None,
+    condor: JobBackend | None = None,
+    payload: Payload | None = None,
+    validate: bool = False,
+    submit: bool = False,
+    cell: PlannedCell | None = None,
+    resolved: ResolvedSlice | None = None,
+    seed: int = 1,
+    index: int = 0,
+) -> SubmittedJob:
+    """Prepare one slot and land it as a chunk of one."""
+    job = render_slot(
+        config,
+        source,
+        dest,
+        job_id=job_id,
+        out_dir=out_dir,
+        backend=backend,
+        cache=cache,
+        site_map=site_map,
+        payload=payload,
+        validate=validate,
+        cell=cell,
+        resolved=resolved,
+        seed=seed,
+        index=index,
+    )
+    return _land([job], condor, submit=submit)[0]
 
 
 def submit_plan(
@@ -211,8 +287,9 @@ def submit_plan(
 ) -> list[SubmittedJob]:
     """Submit ``X`` jobs per matrix cell. Each holds ``plan.target_rate_gbps``.
 
-    The matrix is the cell selector. Each index is its own ``condor_submit``
-    (one ``queue``). The job id is ``{link_id}__{campaign_id}__{index}``.
+    The matrix is the cell selector. Slots go out in chunks of
+    ``SUBMIT_CHUNK``, one ``condor_submit`` per chunk. The job id is
+    ``{link_id}__{campaign_id}__{index}``.
     """
     _xrdhover_proxy()
     store = cache if cache is not None else PrefixCache(cache_file(config))
@@ -238,7 +315,7 @@ def submit_plan(
         for index in range(row.n_jobs):
             job_id = scoped_job_id(issued, config.campaign_id, index)
             jobs.append(
-                submit_cell(
+                render_slot(
                     config,
                     row.source,
                     row.dest,
@@ -246,14 +323,12 @@ def submit_plan(
                     backend=backend,
                     cache=store,
                     site_map=site_map,
-                    condor=condor,
                     payload=binary,
                     validate=validate,
-                    submit=submit,
                     cell=row,
                     resolved=resolved,
                     seed=workload_seed(index),
                     index=index,
                 )
             )
-    return jobs
+    return _land(jobs, condor, submit=submit)

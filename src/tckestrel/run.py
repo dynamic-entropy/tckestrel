@@ -45,11 +45,18 @@ from tckestrel.resolve import ResolveError, cache_file, default_backend
 from tckestrel.scheduler import (
     JobBackend,
     JobRecord,
+    JobSpec,
     SchedulerError,
     open_backend,
     scoped_job_id,
 )
-from tckestrel.submit import SubmitError, format_submit, submit_cell, submit_plan
+from tckestrel.submit import (
+    SubmitError,
+    format_submit,
+    iter_chunks,
+    render_slot,
+    submit_plan,
+)
 
 log = logging.getLogger(__name__)
 
@@ -121,7 +128,7 @@ def run_tick(
     condor: object,
     state: LoopState,
     now: float,
-    submit_one: Callable[[str, str, int], None],
+    submit_one: Callable[[str, str, int], JobSpec],
 ) -> TickResult:
     """Reconcile the live queue, decide, remove faults, submit the deficit."""
     queued = _queue(condor, config.campaign_id)
@@ -173,7 +180,7 @@ def _rate_handoff(
     state: LoopState,
     now: float,
     condor: object,
-    submit_one: Callable[[str, str, int], None],
+    submit_one: Callable[[str, str, int], JobSpec],
 ) -> list[CellAction]:
     """Submit the new indexes, then remove the jobs saved before that submit.
 
@@ -348,36 +355,87 @@ def _hold_pending(
     return live + held
 
 
+def _commit_slots(
+    state: LoopState,
+    slots: list[tuple[CellAction, int]],
+    now: float,
+) -> None:
+    """Stamp only the slots whose chunk has returned."""
+    grouped: dict[int, tuple[CellAction, list[int]]] = {}
+    order: list[int] = []
+    for action, index in slots:
+        key = id(action)
+        if key not in grouped:
+            grouped[key] = (action, [])
+            order.append(key)
+        grouped[key][1].append(index)
+    partials = [
+        replace(action, job_indexes=tuple(indexes))
+        for action, indexes in (grouped[key] for key in order)
+    ]
+    if partials:
+        commit_state(state, partials, now)
+
+
 def _apply(
     condor: object,
     actions: list[CellAction],
     state: LoopState,
     now: float,
-    submit_one: Callable[[str, str, int], None],
+    submit_one: Callable[[str, str, int], JobSpec],
     *,
     submit_first: bool = False,
 ) -> None:
+    """Remove, then submit, across the whole pass.
+
+    A rate handoff (``submit_first``) submits every chunk before any
+    ``condor_rm``. A same-pass read of the queue must not see the old jobs
+    gone and submit those slots again.
+    """
     remover = getattr(condor, "remove_jobs", None)
 
-    def remove(action: CellAction) -> None:
-        if not action.remove:
+    def remove_all() -> None:
+        ids = [job_id for action in actions for job_id in action.remove]
+        if not ids:
             return
         if remover is None:
             raise LoopError("job backend cannot remove individual jobs")
-        remover(list(action.remove))
+        remover(ids)
 
-    def submit(action: CellAction) -> None:
-        for index in action.job_indexes:
-            submit_one(action.source, action.dest, index)
+    def collect() -> list[tuple[CellAction, int, JobSpec]]:
+        return [
+            (action, index, submit_one(action.source, action.dest, index))
+            for action in actions
+            for index in action.job_indexes
+        ]
 
-    for action in actions:
-        if submit_first:
-            submit(action)
-            remove(action)
-        else:
-            remove(action)
-            submit(action)
-        commit_state(state, [action], now)
+    def flush(slots: list[tuple[CellAction, int, JobSpec]]) -> None:
+        if not slots:
+            return
+        submit_many = getattr(condor, "submit_many", None)
+        if submit_many is None:
+            raise LoopError("job backend cannot submit a batch")
+        for chunk in iter_chunks(slots):
+            submit_many([spec for _action, _index, spec in chunk])
+            _commit_slots(
+                state,
+                [(action, index) for action, index, _spec in chunk],
+                now,
+            )
+
+    def finish() -> None:
+        idle = [action for action in actions if not action.job_indexes]
+        if idle:
+            commit_state(state, idle, now)
+
+    if submit_first:
+        flush(collect())
+        finish()
+        remove_all()
+    else:
+        remove_all()
+        flush(collect())
+        finish()
 
 
 class _Stop(Exception):
@@ -434,7 +492,7 @@ def _one_pass(
     store = None
     site = None
 
-    def submit_one(source: str, dest: str, index: int) -> None:
+    def submit_one(source: str, dest: str, index: int) -> JobSpec:
         nonlocal binary, catalog, store
         cell = next(row for row in cells if row.source == source and row.dest == dest)
         if binary is None:
@@ -444,7 +502,7 @@ def _one_pass(
             store = PrefixCache(cache_file(active))
         out_dir = submit_directory(state, active.home, source, dest, index)
         save_state(state_path(active), state)
-        submit_cell(
+        prepared = render_slot(
             active,
             source,
             dest,
@@ -453,14 +511,13 @@ def _one_pass(
             backend=catalog,
             cache=store,
             site_map=site,
-            condor=backend,
             payload=binary,
-            submit=True,
             validate=validate,
             cell=cell,
             seed=workload_seed(index),
             index=index,
         )
+        return prepared.spec
 
     refresh = _prepare_reason(state, desired.name, now) if desired is not None else None
     prepared_before = (state.prepared_at, state.prepared_snapshot)

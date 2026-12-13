@@ -6,12 +6,11 @@ import logging
 import re
 import shlex
 import subprocess
-from pathlib import Path
 
-from tckestrel.jdl import LOG_DIR, ad_string, submit_text
+from tckestrel.jdl import ad_string, write_batch
 from tckestrel.scheduler import JobRecord, JobSpec, SchedulerError, SubmitResult
 
-_CLUSTER_RE = re.compile(r"submitted to cluster (\d+)", re.I)
+_BATCH_LINE = re.compile(r"^(\d+) job\(s\) submitted to cluster (\d+)\.?$")
 log = logging.getLogger(__name__)
 
 
@@ -91,6 +90,25 @@ def _run_condor(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(cmd, check=False, capture_output=True, text=True)
     except OSError as exc:
         raise CondorError(f"{cmd[0]} failed: {exc}") from exc
+
+
+def _cluster_line(stdout: str, stderr: str) -> tuple[int, int]:
+    """One ``N job(s) submitted to cluster C`` line. Count, then cluster.
+
+    Two cluster lines are a failed submit. Summing them would pin every
+    proc on the first cluster and attach the wrong job to the wrong directory.
+    """
+    found: list[re.Match[str]] = []
+    for text in (stdout, stderr):
+        for line in text.splitlines():
+            match = _BATCH_LINE.match(line.strip())
+            if match:
+                found.append(match)
+    if len(found) != 1:
+        raise CondorError(
+            f"condor_submit must report one cluster line ({len(found)} found)"
+        )
+    return int(found[0].group(1)), int(found[0].group(2))
 
 
 def _rm_output_is_ambiguous(err: str, stdout: str) -> bool:
@@ -239,13 +257,13 @@ class LiveCondor:
         self.schedd = schedd or None
         self.spool = spool
 
-    def submit(self, spec: JobSpec) -> SubmitResult:
+    def submit_many(self, specs: list[JobSpec]) -> list[SubmitResult]:
         # Site condor_submit: the PyPI htcondor2 Submit() API injects a
         # CondorVersion >= 25.12 requirement that CMS glideins do not satisfy.
         # condor_pool is -pool only; -name needs an explicit schedd.
-        sub = spec.job_dir / "job.sub"
-        if not sub.is_file():
-            sub.write_text(submit_text(spec), encoding="utf-8")
+        if not specs:
+            return []
+        sub = write_batch(specs)
         argv = condor_argv(
             "condor_submit",
             str(sub),
@@ -258,11 +276,12 @@ class LiveCondor:
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "").strip()
             raise CondorError(f"condor_submit failed ({proc.returncode}): {err}")
-        match = _CLUSTER_RE.search(proc.stdout) or _CLUSTER_RE.search(proc.stderr)
-        if match is None:
-            raise CondorError("condor_submit returned no cluster id")
-        cluster = int(match.group(1))
-        return SubmitResult(id=f"{cluster}.0")
+        count, cluster = _cluster_line(proc.stdout or "", proc.stderr or "")
+        if count != len(specs):
+            raise CondorError(
+                f"condor_submit reported {count} jobs for {len(specs)} slots"
+            )
+        return [SubmitResult(id=f"{cluster}.{proc_id}") for proc_id in range(count)]
 
     def query(
         self,
@@ -419,24 +438,32 @@ class RecordingCondor:
         self.submitted: list[JobSpec] = []
         self.jobs: list[JobRecord] = []
         self.removed: list[str] = []
+        self.batch_sizes: list[int] = []
         self.next_cluster = 100
 
-    def submit(self, spec: JobSpec) -> SubmitResult:
-        self.submitted.append(spec)
+    def submit_many(self, specs: list[JobSpec]) -> list[SubmitResult]:
+        if not specs:
+            return []
+        self.batch_sizes.append(len(specs))
+        self.submitted.extend(specs)
         cluster = self.next_cluster
         self.next_cluster += 1
-        self.jobs.append(
-            JobRecord(
-                id=f"{cluster}.0",
-                status="Idle",
-                dest=spec.dest,
-                source=spec.source,
-                campaign_id=spec.campaign_id,
-                run_id=spec.run_id,
-                job_id=spec.job_id,
+        results: list[SubmitResult] = []
+        for proc, spec in enumerate(specs):
+            job_id = f"{cluster}.{proc}"
+            self.jobs.append(
+                JobRecord(
+                    id=job_id,
+                    status="Idle",
+                    dest=spec.dest,
+                    source=spec.source,
+                    campaign_id=spec.campaign_id,
+                    run_id=spec.run_id,
+                    job_id=spec.job_id,
+                )
             )
-        )
-        return SubmitResult(id=f"{cluster}.0")
+            results.append(SubmitResult(id=job_id))
+        return results
 
     def query(
         self,

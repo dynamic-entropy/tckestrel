@@ -121,12 +121,17 @@ def test_submit_cli_dry_run_writes_sub(
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
     code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
     captured = capsys.readouterr()
+    matches = list((out.parents[2] / "batches").glob(f"{_LINK}__0__*.sub"))
+    assert len(matches) == 1
+    batch = matches[0]
     assert code == 0
-    assert (out / "job.sub").is_file()
+    assert batch.is_file()
     assert "submitted false" in captured.out
-    text = (out / "job.sub").read_text(encoding="utf-8")
+    text = batch.read_text(encoding="utf-8")
+    rows = batch.with_suffix(".rows").read_text(encoding="utf-8")
     assert "+DESIRED_Sites" in text
-    assert '"T1_US_FNAL"' in text
+    assert '"$(dest)"' in text
+    assert "T1_US_FNAL" in rows
     assert "run job.json" in text
     assert "x509userproxy" in text
     assert "accounting_group" not in text
@@ -169,7 +174,9 @@ def test_submit_cli_accounting_group_override(
     code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
     captured = capsys.readouterr()
     assert code == 0, captured.err
-    text = (out / "job.sub").read_text(encoding="utf-8")
+    matches = list((out.parents[2] / "batches").glob(f"{_LINK}__0__*.sub"))
+    assert len(matches) == 1
+    text = matches[0].read_text(encoding="utf-8")
     assert "accounting_group" in text
     assert "group_CMS.yaml" in text
 
@@ -282,16 +289,18 @@ def test_jobs_cli(
     tmp_path: Path, fixtures_dir: Path, capsys: object, monkeypatch: object
 ) -> None:
     recorder = RecordingCondor()
-    recorder.submit(
-        JobSpec(
-            executable=tmp_path / "xrdhover",
-            job_dir=tmp_path,
-            dest="T1_US_FNAL",
-            campaign_id="test-6cell",
-            source="T2_CH_CERN",
-            run_id="test-6cell/T2_CH_CERN__T1_US_FNAL",
-            job_id="listed.0",
-        )
+    recorder.submit_many(
+        [
+            JobSpec(
+                executable=tmp_path / "xrdhover",
+                job_dir=tmp_path,
+                dest="T1_US_FNAL",
+                campaign_id="test-6cell",
+                source="T2_CH_CERN",
+                run_id="test-6cell/T2_CH_CERN__T1_US_FNAL",
+                job_id="listed.0",
+            )
+        ]
     )
     monkeypatch.setattr(
         "tckestrel.cli.open_backend", lambda *args, **kwargs: recorder

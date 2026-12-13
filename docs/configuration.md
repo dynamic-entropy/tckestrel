@@ -221,7 +221,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 
 | Method | What it does |
 |---|---|
-| `submit(JobSpec)` | Land the workload. Returns a string job id. |
+| `submit_many(specs)` | Land one chunk from `run/batches/<source>__<dest>__<directory>__<id>.sub`. `<id>` is a short hash of that slot's resolved directory. Returns `cluster.0` through `cluster.(N-1)` in row order. |
 | `query` / `history` | Jobs for a campaign, optional source and dest. |
 | `remove` | Remove every job in the campaign (optional source and dest). |
 | `remove_jobs(ids)` | Remove specific job ids. |
@@ -230,7 +230,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 
 `JobRecord.id` is the backend key. A job in the queue is Idle, Running, Transferring, Held, or Suspended. Completed is not a slot; the loop reads it only for the setup check while `condor_q` still has the job. Removed is not a state the loop holds: Condor JobStatus 3 means the schedd is finishing a delete. Rate, byte, session, hold, exit, and actual-site fields are optional.
 
-The HTCondor adapter writes `job.sub` and runs site `condor_submit`. Each submit is one job (`queue`). Log names still use `$(Cluster)` and `$(Process)`. Job ids are `cluster.proc`. It fills hold, exit, and site fields from the schedd, including `MachineAttrGLIDEIN_CMSSite0` and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). Achieved rate, errors, and bytes come from `xrdhover_{job_id}.prom`. `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`.
+The HTCondor adapter writes `run/batches/<source>__<dest>__<directory>__<id>.sub` and a row file, then runs site `condor_submit` once per chunk of 200 slots. `<id>` is a short hash of the chunk's first slot directory, so two directories with the same leaf keep two files. The chunk size is fixed in code. Each row is one slot. `initialdir` is that slot's generation directory (`$(idir)`). `+DESIRED_Sites`, `+TckestrelSource`, `+TckestrelDest`, `+TckestrelRunId`, `+TckestrelJobId`, `+MaxWallTimeMins`, and `TCKESTREL_INDEX` come from the row. `executable` is `$(idir)/run_xrdhover.sh`. `transfer_input_files` is `job.json`, `files_$(idx).txt`, and `stamp_proc.py`, which condor_submit opens in that `initialdir`, plus the shared payload. Log names still use `$(Cluster)` and `$(Process)`. A submit reports one line, `N job(s) submitted to cluster C`, and the job ids are `C.0` through `C.(N-1)` in row order. It fills hold, exit, and site fields from the schedd, including `MachineAttrGLIDEIN_CMSSite0` and `RemoteHost` (`slotN@host`; `tckestrel jobs` and `tckestrel_jobs_on_worker` count hostnames). Achieved rate, errors, and bytes come from `xrdhover_{job_id}.prom`. `submit.condor_pool` is `-pool`. `submit.condor_schedd` is `-name`. `submit.spool` adds `-spool`.
 
 ## `auth`
 

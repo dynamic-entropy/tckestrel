@@ -8,7 +8,7 @@ from helpers import dump_controller, set_x509_proxy, snapshot_controller
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 from tckestrel.run import run_command
-from tckestrel.scheduler import JobRecord, SubmitResult
+from tckestrel.scheduler import JobRecord, JobSpec, SubmitResult
 
 
 class _Backend:
@@ -39,9 +39,30 @@ class _Backend:
         self.campaign_removes.append((campaign_id, source, dest))
         return 1
 
-    def submit(self, spec: object) -> SubmitResult:
-        self.submitted.append(spec)
-        return SubmitResult(id="1.0")
+    def submit_many(self, specs: list[object]) -> list[SubmitResult]:
+        results: list[SubmitResult] = []
+        for index, spec in enumerate(specs):
+            self.submitted.append(spec)
+            results.append(SubmitResult(id=f"1.{index}"))
+        return results
+
+
+def _rendered(source: str, dest: str, index: int) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        spec=JobSpec(
+            executable=Path("run_xrdhover.sh"),
+            job_dir=Path("slot") / str(index),
+            dest=dest,
+            source=source,
+            campaign_id="x",
+            run_id=f"{source}__{dest}",
+            job_id=str(index),
+            proc_index=index,
+            max_wall_time_mins=134,
+        )
+    )
 
 
 def _writable_one_link(tmp_path: Path, fixtures_dir: Path) -> Path:
@@ -1563,14 +1584,16 @@ def test_missing_submitted_list_is_removed_then_prepared(
         source: str,
         dest: str,
         **kwargs: object,
-    ) -> None:
-        submitted_indexes.append((source, dest, int(kwargs["index"])))
+    ) -> object:
+        index = int(kwargs["index"])
+        submitted_indexes.append((source, dest, index))
+        return _rendered(source, dest, index)
 
     monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     monkeypatch.setattr("tckestrel.run.ensure_payload", lambda config: object())
     monkeypatch.setattr("tckestrel.run.default_backend", lambda: object())
-    monkeypatch.setattr("tckestrel.run.submit_cell", record_submit)
+    monkeypatch.setattr("tckestrel.run.render_slot", record_submit)
     monkeypatch.setattr(
         "tckestrel.run.write_tick_metrics",
         lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
@@ -1996,14 +2019,16 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
         source: str,
         dest: str,
         **kwargs: object,
-    ) -> None:
-        submitted_indexes.append(int(kwargs["index"]))
+    ) -> object:
+        index = int(kwargs["index"])
+        submitted_indexes.append(index)
+        return _rendered(source, dest, index)
 
     monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     monkeypatch.setattr("tckestrel.run.ensure_payload", lambda config: object())
     monkeypatch.setattr("tckestrel.run.default_backend", lambda: object())
-    monkeypatch.setattr("tckestrel.run.submit_cell", record_submit)
+    monkeypatch.setattr("tckestrel.run.render_slot", record_submit)
     monkeypatch.setattr(
         "tckestrel.run.write_tick_metrics",
         lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
