@@ -96,6 +96,19 @@ def _spec(tmp_path: Path) -> JobSpec:
     )
 
 
+def test_a_setup_failure_stays_listed_for_an_hour(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    spec = replace(_spec(tmp_path), max_wall_time_mins=134)
+    text, _rows = batch_submit_text([spec], tmp_path / "rows")
+    line = next(row for row in text.splitlines() if row.startswith("leave_in_queue"))
+    assert "ExitCode =?= 2 || ExitCode =?= 127" in line
+    assert "< 3600" in line
+    # -spool needs Condor's own expression, which keeps the output.
+    text, _rows = batch_submit_text([replace(spec, spool=True)], tmp_path / "rows")
+    assert "leave_in_queue" not in text
+
+
 def test_wall_time_mins_rounds_up() -> None:
     assert wall_time_mins(7200) == 120
     assert wall_time_mins(8) == 1

@@ -1,5 +1,6 @@
 """Delay-aware tick: fake Condor. Rates come from .prom files."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,13 @@ from tckestrel.controller import (
     plan_tick,
 )
 from tckestrel.home import job_dir
+from tckestrel.jdl import JdlError
 from tckestrel.metrics import encode_loop_metrics, write_tick_metrics
 from tckestrel.run import run_tick
 from tckestrel.plan import build_plan
+from tckestrel.render import RenderError
+from tckestrel.resolve import ResolveError
+from tckestrel.submit import SubmitError
 
 SOURCE = "T2_CH_CERN"
 DEST = "T1_UK_RAL"
@@ -1157,18 +1162,20 @@ def test_a_failed_later_chunk_leaves_the_first_chunk_queued(tmp_path: Path) -> N
     condor = SecondFails()
     condor.jobs = [_job(0, status="Running", campaign_id=config.campaign_id)]
     state = LoopState(started_at=NOW, applied_target_rate_gbps=0.1)
-    with pytest.raises(CondorError, match="second chunk"):
-        run_tick(
-            config,
-            build_plan(config),
-            condor,
-            state,
-            NOW,
-            lambda source, dest, index: _slot(config, source, dest, index),
-        )
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda source, dest, index: _slot(config, source, dest, index),
+    ).actions[0]
+    assert action.reason == "submit-failed"
+    assert action.submit_n == 200
     queued = condor.query(config.campaign_id)
-    assert condor.remove_calls == 0
-    assert "1.0" in {job.id for job in queued}
+    # Index 0 landed in the first chunk, so the job it replaces may go.
+    assert condor.remove_calls == 1
+    assert "1.0" not in {job.id for job in queued}
     landed = {job.job_id for job in queued}
     assert f"{SOURCE}__{DEST}__{config.campaign_id}__199" in landed
     assert f"{SOURCE}__{DEST}__{config.campaign_id}__200" not in landed
@@ -1176,3 +1183,188 @@ def test_a_failed_later_chunk_leaves_the_first_chunk_queued(tmp_path: Path) -> N
     assert state.next_index[cell_key(SOURCE, DEST)] == 200
 
 
+
+
+OTHER = "T1_US_FNAL"
+
+
+def _two_cells(tmp_path: Path, rate: str = "0.2", target: float = 0.1):
+    matrix = tmp_path / "matrix.csv"
+    matrix.write_text(
+        f"source,{DEST},{OTHER}\n{SOURCE},{rate},{rate}\n", encoding="utf-8"
+    )
+    return load_config(
+        dump_controller(
+            tmp_path / "controller.yaml",
+            matrix=matrix,
+            plan={"target_rate_gbps": target},
+        )
+    )
+
+
+def _applied(rate: float) -> LoopState:
+    return LoopState(started_at=NOW, applied_target_rate_gbps=rate)
+
+
+def test_a_few_setup_failures_do_not_stop_a_running_cell(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
+    bad = _job(3, status="Completed", exit_code=2, remote_wall_s=8.0)
+    jobs = [_job(i, status="Running") for i in range(3)] + [bad]
+    action = _tick(config, jobs, _applied(0.1))[0]
+    assert action.reason == "replenish"
+    assert action.job_indexes == (3,)
+    assert action.remove == ()
+
+
+def test_setup_failures_with_nothing_running_stop_the_cell(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
+    jobs = [_job(i, status="Completed", exit_code=2) for i in range(4)]
+    action = _tick(config, jobs, _applied(0.1))[0]
+    assert action.reason == "setup"
+    assert action.submit_n == 0
+
+
+@pytest.mark.parametrize(
+    "error", [ResolveError("no RSE"), RenderError("empty"), SubmitError("bad")]
+)
+def test_a_cell_that_cannot_be_written_does_not_stop_the_others(
+    tmp_path: Path, error: Exception
+) -> None:
+    config = _two_cells(tmp_path)
+    condor = RecordingCondor()
+
+    def submit(source: str, dest: str, index: int) -> JobSpec:
+        if dest == DEST:
+            raise error
+        return _slot(config, source, dest, index)
+
+    actions = run_tick(config, build_plan(config), condor, _applied(0.1), NOW, submit).actions
+    by_dest = {action.dest: action for action in actions}
+    assert by_dest[DEST].reason == "submit-failed"
+    assert by_dest[DEST].submit_n == 0
+    assert by_dest[OTHER].reason == "replenish"
+    assert [job.dest for job in condor.jobs] == [OTHER, OTHER]
+
+
+def test_a_cell_the_submit_file_rejects_does_not_stop_its_chunk(tmp_path: Path) -> None:
+    config = _two_cells(tmp_path)
+
+    class Strict(RecordingCondor):
+        def submit_many(self, specs: list[JobSpec]) -> list:
+            if any(spec.dest == DEST for spec in specs):
+                raise JdlError("bad row")
+            return super().submit_many(specs)
+
+    condor = Strict()
+    run_tick(
+        config,
+        build_plan(config),
+        condor,
+        _applied(0.1),
+        NOW,
+        lambda source, dest, index: _slot(config, source, dest, index),
+    )
+    assert [job.dest for job in condor.jobs] == [OTHER, OTHER]
+
+
+def test_a_refused_chunk_does_not_stop_the_next(tmp_path: Path) -> None:
+    config = _config(tmp_path, 20.1, plan={"target_rate_gbps": 0.1})
+
+    class FirstFails(RecordingCondor):
+        calls = 0
+
+        def submit_many(self, specs: list[JobSpec]) -> list:
+            self.calls += 1
+            if self.calls == 1:
+                raise CondorError("refused")
+            return super().submit_many(specs)
+
+    condor = FirstFails()
+    state = _applied(0.1)
+    action = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda source, dest, index: _slot(config, source, dest, index),
+    ).actions[0]
+    assert action.job_indexes == (200,)
+    assert len(state.submit_times) == 1
+
+
+def test_a_failed_remove_does_not_stop_the_submit(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.1})
+
+    class NoRemove(RecordingCondor):
+        def remove_jobs(self, ids: list[str]) -> int:
+            raise CondorError("condor_rm failed")
+
+    condor = NoRemove()
+    condor.jobs = [_job(5, status="Running", campaign_id=config.campaign_id)]
+    asked: list[int] = []
+    run_tick(
+        config,
+        build_plan(config),
+        condor,
+        _applied(0.1),
+        NOW,
+        lambda source, dest, index: _record(asked, config, source, dest, index),
+    )
+    assert asked == [0]
+
+
+def _known(config, slices: int):
+    return [
+        replace(cell, lists_known=True, file_slices=((0,),) * slices)
+        for cell in build_plan(config)
+    ]
+
+
+def test_a_rate_change_keeps_old_jobs_until_their_lists_are_ready(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.2})
+    condor = RecordingCondor()
+    # Four jobs at 0.1. The new X is two.
+    condor.jobs = [
+        _job(i, status="Running", campaign_id=config.campaign_id) for i in range(4)
+    ]
+    old = [job.id for job in condor.jobs]
+    state = _applied(0.1)
+
+    def submit(source: str, dest: str, index: int) -> JobSpec:
+        return _slot(config, source, dest, index)
+
+    first = run_tick(config, _known(config, 0), condor, state, NOW, submit).actions[0]
+    assert first.submit_n == 0
+    assert first.remove == ()
+    assert [job.id for job in condor.jobs] == old
+
+    second = run_tick(config, _known(config, 1), condor, state, NOW, submit).actions[0]
+    assert second.job_indexes == (0,)
+    assert second.remove == (old[0],)
+
+    third = run_tick(config, _known(config, 2), condor, state, NOW, submit).actions[0]
+    assert third.job_indexes == (1,)
+    assert set(third.remove) == set(old[1:])
+
+    run_tick(config, _known(config, 2), condor, state, NOW, submit)
+    assert state.applied_target_rate_gbps == pytest.approx(0.2)
+    assert len(condor.jobs) == 2
+
+
+def test_a_rate_change_keeps_the_old_job_when_its_submit_fails(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.2, plan={"target_rate_gbps": 0.2})
+    condor = RecordingCondor()
+    condor.jobs = [_job(0, status="Running", campaign_id=config.campaign_id)]
+
+    def submit(source: str, dest: str, index: int) -> JobSpec:
+        raise ResolveError("no RSE")
+
+    action = run_tick(
+        config, build_plan(config), condor, _applied(0.1), NOW, submit
+    ).actions[0]
+    assert action.reason == "submit-failed"
+    assert action.remove == ()
+    assert len(condor.jobs) == 1

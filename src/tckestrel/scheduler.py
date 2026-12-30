@@ -84,6 +84,7 @@ class JobSpec:
     xrd_loglevel: str | None = None
     max_wall_time_mins: int | None = None
     proc_index: int = 0
+    spool: bool = False
 
 
 @dataclass(frozen=True)

@@ -290,6 +290,34 @@ def test_dry_run_does_not_open_the_schedd(
     assert code == 0
 
 
+def test_a_failed_pass_is_tried_again(
+    tmp_path: Path, fixtures_dir: Path, monkeypatch: object
+) -> None:
+    from tckestrel.replicas import ReplicaError
+    from tckestrel.scheduler import SchedulerError
+
+    errors = [SchedulerError("condor_q failed"), ReplicaError("no disk RSE")]
+    slept: list[float] = []
+
+    def one_pass(*args: object, **kwargs: object) -> None:
+        if errors:
+            raise errors.pop(0)
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
+    monkeypatch.setattr("tckestrel.run.open_backend", lambda config: object())
+    code = run_command(
+        str(_writable_one_link(tmp_path, fixtures_dir)),
+        run_once=False,
+        dry_run=False,
+        validate=False,
+        sleep=slept.append,
+    )
+    assert code == 0
+    assert errors == []
+    assert slept == [60.0, 60.0]
+
+
 def test_signal_during_a_pass_exits_zero(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: object
 ) -> None:

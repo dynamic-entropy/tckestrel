@@ -135,3 +135,16 @@ def test_campaign_token_keeps_slash_and_underscore_apart(tmp_path: Path) -> None
     )
     assert deleted == [slash]
     assert under.is_file()
+
+
+def test_a_cut_or_non_finite_number_is_not_a_sample(tmp_path: Path) -> None:
+    for bad in ("1.2e", "nan", "inf", "-"):
+        text = f'xrdhover_achieved_rate_bytes{{job_id="j"}} {bad}\n'
+        assert parse_prom_text(text) is None
+        (tmp_path / f"xrdhover_{JOB_ID}.prom").write_text(text, encoding="utf-8")
+        assert attach_prom([_job()], tmp_path) == [_job()]
+
+
+def test_a_file_that_is_not_text_is_not_a_sample(tmp_path: Path) -> None:
+    (tmp_path / f"xrdhover_{JOB_ID}.prom").write_bytes(b"\xff\xfe\x00")
+    assert attach_prom([_job()], tmp_path) == [_job()]

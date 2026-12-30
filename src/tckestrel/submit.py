@@ -137,6 +137,7 @@ def make_spec(
             else job_duration_s(config.plan.wall_s, proc_index, n_jobs)
         ),
         proc_index=proc_index,
+        spool=config.submit.spool,
     )
 
 

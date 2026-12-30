@@ -33,7 +33,9 @@ from tckestrel.controller import (
     stopped_actions,
 )
 from tckestrel.desired import DesiredError, DesiredState, load_desired, seed_latest
+from tckestrel.datasets import DatasetError
 from tckestrel.home import HomeError, controlroom, job_dir, prepare_dir, run_dir
+from tckestrel.jdl import JdlError
 from tckestrel.matrix import MatrixError
 from tckestrel.metrics import write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
@@ -41,7 +43,9 @@ from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing, plan
 from tckestrel.prepare import PrepareError, prepare_missing
 from tckestrel.prom_read import attach_prom, campaign_run_ids
 from tckestrel.render import RenderError, link_id, workload_seed
+from tckestrel.replicas import ReplicaError
 from tckestrel.resolve import ResolveError, cache_file, default_backend
+from tckestrel.rucio_db import RucioDbError
 from tckestrel.scheduler import (
     JobBackend,
     JobRecord,
@@ -169,7 +173,8 @@ def run_tick(
         actions = _rate_handoff(config, cells, visible, state, now, condor, submit_one)
     else:
         actions = plan_tick(cells, visible, state)
-        _apply(condor, actions, state, now, submit_one)
+        _remove(condor, actions)
+        actions = _submit(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
 
 
@@ -182,7 +187,11 @@ def _rate_handoff(
     condor: object,
     submit_one: Callable[[str, str, int], JobSpec],
 ) -> list[CellAction]:
-    """Submit the new indexes, then remove the jobs saved before that submit.
+    """Submit the new indexes, then remove the saved jobs they replace.
+
+    A saved job stays until a new job for its index is in the queue, so a
+    cell whose lists are not ready keeps reading at the old rate. A saved job
+    past the new ``X`` goes once every index of the cell is covered.
 
     A same-pass replenish would see the pre-submit queue and submit again.
     The rate those jobs were submitted with is stored once the saved ids
@@ -239,11 +248,6 @@ def _rate_handoff(
                 if (cell.source, cell.dest, index) not in kept
                 and (cell.source, cell.dest, index) not in held
             )
-        remove = tuple(
-            item.id
-            for item in state.reset_ids
-            if item.source == cell.source and item.dest == cell.dest
-        )
         actions.append(
             CellAction(
                 source=cell.source,
@@ -263,16 +267,47 @@ def _rate_handoff(
                 credited_gbps=0.0,
                 submit_n=len(indexes),
                 job_indexes=indexes,
-                remove=remove,
+                remove=(),
                 stop_reason=stop_reason,
                 reason="stopped" if stop_reason else "rate",
             )
         )
-    _apply(condor, actions, state, now, submit_one, submit_first=True)
+    # Every chunk goes out before any condor_rm. A later read of the queue
+    # must not see the old jobs gone and submit those slots again.
+    actions = [
+        replace(action, remove=_replaced(action, kept, state))
+        for action in _submit(condor, actions, state, now, submit_one)
+    ]
+    _remove(condor, actions)
     if not state.reset_ids and state.handoff_rate_gbps is not None:
         state.applied_target_rate_gbps = state.handoff_rate_gbps
         state.handoff_rate_gbps = None
     return actions
+
+
+def _replaced(
+    action: CellAction, kept: set[tuple[str, str, int]], state: LoopState
+) -> tuple[str, ...]:
+    """Saved ids of this cell that may leave now."""
+    leaving = {item.id for item in state.pending_release}
+    covered = set(action.job_indexes) | {
+        index
+        for source, dest, index in kept
+        if source == action.source and dest == action.dest
+    }
+    whole = action.n_target > 0 and covered.issuperset(range(action.n_target))
+    return tuple(
+        item.id
+        for item in state.reset_ids
+        if item.source == action.source
+        and item.dest == action.dest
+        and (
+            action.stop_reason
+            or whole
+            or item.index in covered
+            or item.id in leaving
+        )
+    )
 
 
 def _submit_limit_for(cell: PlannedCell) -> int:
@@ -292,7 +327,10 @@ def _remove_absent(
     for source, dest in absent_links(cells, jobs):
         if remover is None:
             raise LoopError("job backend cannot remove a link")
-        remover(campaign_id, source, dest)
+        try:
+            remover(campaign_id, source, dest)
+        except (SchedulerError, OSError) as exc:
+            log.error("%s,%s: could not remove its jobs: %s", source, dest, exc)
 
 
 def _queue(condor: object, campaign_id: str) -> list[JobRecord]:
@@ -377,65 +415,110 @@ def _commit_slots(
         commit_state(state, partials, now)
 
 
-def _apply(
+def _remove(condor: object, actions: list[CellAction]) -> None:
+    """``condor_rm`` across the pass. A failure is tried again next pass.
+
+    Those jobs are still in the queue and still hold their indexes, so the
+    rest of the pass can go on.
+    """
+    ids = [job_id for action in actions for job_id in action.remove]
+    if not ids:
+        return
+    remover = getattr(condor, "remove_jobs", None)
+    if remover is None:
+        raise LoopError("job backend cannot remove individual jobs")
+    try:
+        remover(ids)
+    except (SchedulerError, OSError) as exc:
+        log.error("could not remove %s jobs: %s", len(ids), exc)
+
+
+_Slot = tuple[CellAction, int, JobSpec]
+
+
+def _submit(
     condor: object,
     actions: list[CellAction],
     state: LoopState,
     now: float,
     submit_one: Callable[[str, str, int], JobSpec],
-    *,
-    submit_first: bool = False,
-) -> None:
-    """Remove, then submit, across the whole pass.
+) -> list[CellAction]:
+    """Submit the pass and return each action with the indexes that landed.
 
-    A rate handoff (``submit_first``) submits every chunk before any
-    ``condor_rm``. A same-pass read of the queue must not see the old jobs
-    gone and submit those slots again.
+    A slot that cannot be written skips the rest of its cell. A chunk the
+    schedd refuses is left for the next pass, which reads the queue first, so
+    a chunk that did land is not submitted twice. Other cells go on.
     """
-    remover = getattr(condor, "remove_jobs", None)
+    failed: set[tuple[str, str]] = set()
+    landed: dict[tuple[str, str], list[int]] = {}
 
-    def remove_all() -> None:
-        ids = [job_id for action in actions for job_id in action.remove]
-        if not ids:
-            return
-        if remover is None:
-            raise LoopError("job backend cannot remove individual jobs")
-        remover(ids)
+    def fail(action: CellAction, exc: Exception) -> None:
+        key = (action.source, action.dest)
+        if key not in failed:
+            log.error("%s,%s: submit failed: %s", action.source, action.dest, exc)
+        failed.add(key)
 
-    def collect() -> list[tuple[CellAction, int, JobSpec]]:
-        return [
-            (action, index, submit_one(action.source, action.dest, index))
-            for action in actions
-            for index in action.job_indexes
-        ]
+    slots: list[_Slot] = []
+    for action in actions:
+        for index in action.job_indexes:
+            try:
+                spec = submit_one(action.source, action.dest, index)
+            except (
+                SubmitError,
+                RenderError,
+                ResolveError,
+                SchedulerError,
+                JdlError,
+                OSError,
+            ) as exc:
+                fail(action, exc)
+                break
+            slots.append((action, index, spec))
 
-    def flush(slots: list[tuple[CellAction, int, JobSpec]]) -> None:
-        if not slots:
-            return
-        submit_many = getattr(condor, "submit_many", None)
-        if submit_many is None:
-            raise LoopError("job backend cannot submit a batch")
-        for chunk in iter_chunks(slots):
+    submit_many = getattr(condor, "submit_many", None)
+    if slots and submit_many is None:
+        raise LoopError("job backend cannot submit a batch")
+
+    def send(chunk: list[_Slot]) -> None:
+        try:
             submit_many([spec for _action, _index, spec in chunk])
-            _commit_slots(
-                state,
-                [(action, index) for action, index, _spec in chunk],
-                now,
+        except JdlError as exc:
+            # Raised while writing the submit file, so nothing was submitted.
+            by_cell: dict[tuple[str, str], list[_Slot]] = {}
+            for slot in chunk:
+                by_cell.setdefault((slot[0].source, slot[0].dest), []).append(slot)
+            if len(by_cell) == 1:
+                fail(chunk[0][0], exc)
+                return
+            for cell_slots in by_cell.values():
+                send(cell_slots)
+        except (SchedulerError, OSError) as exc:
+            for action, _index, _spec in chunk:
+                fail(action, exc)
+        else:
+            _commit_slots(state, [(action, index) for action, index, _ in chunk], now)
+            for action, index, _spec in chunk:
+                landed.setdefault((action.source, action.dest), []).append(index)
+
+    for chunk in iter_chunks(slots):
+        send(chunk)
+
+    done: list[CellAction] = []
+    for action in actions:
+        key = (action.source, action.dest)
+        indexes = tuple(landed.get(key, ()))
+        if key in failed:
+            action = replace(
+                action,
+                job_indexes=indexes,
+                submit_n=len(indexes),
+                reason="submit-failed",
             )
-
-    def finish() -> None:
-        idle = [action for action in actions if not action.job_indexes]
-        if idle:
-            commit_state(state, idle, now)
-
-    if submit_first:
-        flush(collect())
-        finish()
-        remove_all()
-    else:
-        remove_all()
-        flush(collect())
-        finish()
+        done.append(action)
+    idle = [action for action in done if not action.job_indexes]
+    if idle:
+        commit_state(state, idle, now)
+    return done
 
 
 class _Stop(Exception):
@@ -1227,10 +1310,17 @@ def run_command(
                 PlanError,
                 LoopError,
                 CampaignError,
+                MatrixError,
+                PrepareError,
+                ReplicaError,
+                DatasetError,
+                RucioDbError,
+                JdlError,
                 OSError,
             ) as exc:
-                log.error("%s", exc)
-                return 1
+                # The next pass reads the queue afresh. Exiting would only
+                # restart into the same error.
+                log.error("pass failed, trying again in %.0f s: %s", RECONCILE_SLEEP_S, exc)
             finally:
                 in_pass = False
             if stop:

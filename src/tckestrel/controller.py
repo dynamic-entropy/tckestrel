@@ -533,13 +533,22 @@ def setup_stop_reason(
 ) -> str:
     """Why this cell stays stopped, or empty when it may run.
 
-    A setup job still in the queue keeps a saved stop. An empty queue does
-    not: the next plan clears ``state.stopped`` and refills the cell.
+    A setup job still in the queue keeps a saved stop. The submit file holds
+    an exit 2 or 127 there for an hour. Once they have all left, the next plan
+    clears ``state.stopped`` and refills the cell.
+
+    A new stop needs as many setup failures as Running jobs, so one bad
+    worker does not remove a cell that is otherwise reading.
     """
     setup = [job for job in jobs if _is_setup(job)]
     if not setup:
         return ""
-    return state.stopped.get(cell_key(source, dest)) or _setup_reason(setup[0])
+    saved = state.stopped.get(cell_key(source, dest))
+    if saved:
+        return saved
+    failed = {job.id for job in setup}
+    running = sum(1 for job in jobs if job.status == "Running" and job.id not in failed)
+    return _setup_reason(setup[0]) if len(setup) >= running else ""
 
 
 def _is_setup(job: JobRecord) -> bool:

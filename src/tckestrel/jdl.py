@@ -62,7 +62,17 @@ _ROW_VARS = ("idir", "source", "dest", "runid", "jobid", "wall", "idx")
 # a space. Leading and trailing whitespace is still trimmed.
 _ROW_SEP = "\x1f"
 
+# A setup failure exits in seconds, so a 60 s queue read would miss it. The
+# schedd lists it for this long, and the setup check stops the cell meanwhile.
+SETUP_HOLD_S = 3600
+_LEAVE_SETUP_FAILURE = (
+    "(JobStatus == 4) && (ExitCode =?= 2 || ExitCode =?= 127)"
+    " && (CompletionDate =?= UNDEFINED || CompletionDate == 0"
+    f" || (time() - CompletionDate) < {SETUP_HOLD_S})"
+)
+
 _SHARED_FIELDS = (
+    "spool",
     "campaign_id",
     "cmssw",
     "required_os",
@@ -184,6 +194,9 @@ def _batch_header(spec: JobSpec) -> dict[str, str]:
         "+MaxWallTimeMins": "$(wall)",
         "want_io_proxy": "true",
     }
+    # -spool sets its own leave_in_queue so the output can be fetched.
+    if not spec.spool:
+        items["leave_in_queue"] = _LEAVE_SETUP_FAILURE
     if spec.accounting_group:
         items.update(
             accounting_items(spec.accounting_group, spec.accounting_group_user)
