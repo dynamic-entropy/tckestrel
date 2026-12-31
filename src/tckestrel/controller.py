@@ -37,6 +37,8 @@ class LinkRate:
     achieved_bps: float
     n_series: int
     errors: int = 0
+    # Reporting jobs with more failed than completed sessions.
+    n_failing: int = 0
     fresh: bool = True
 
 
@@ -282,6 +284,11 @@ def chirp_rate(jobs: list[JobRecord]) -> LinkRate | None:
         achieved_bps=sum(job.chirp_achieved_rate or 0.0 for job in reported),
         n_series=len(reported),
         errors=sum(job.chirp_errors_total or 0 for job in reported),
+        n_failing=sum(
+            1
+            for job in reported
+            if (job.chirp_sessions_fail or 0) > (job.chirp_sessions_ok or 0)
+        ),
         fresh=True,
     )
 
@@ -397,7 +404,13 @@ def _plan_cell(
         achieved_gbps = 0.0
 
     errors = rate.errors if rate is not None else state.last_errors.get(run_id, 0)
-    errors_rising = rate is not None and errors > state.last_errors.get(run_id, 0)
+    # Count jobs, not errors: one job stuck on a bad file can fail thousands of
+    # times a second, and must not block refills for a link that otherwise works.
+    link_failing = (
+        rate is not None
+        and errors > state.last_errors.get(run_id, 0)
+        and rate.n_failing * 2 > rate.n_series
+    )
 
     free = _free_indexes(jobs, _submit_limit(cell, n_target), remove_ids)
     reason = "hold"
@@ -405,7 +418,7 @@ def _plan_cell(
     indexes: tuple[int, ...] = ()
     if stop_reason:
         reason = "stopped" if key in state.stopped else "setup"
-    elif errors_rising and (free or credited < cell.rate_gbps):
+    elif link_failing and (free or credited < cell.rate_gbps):
         reason = "errors"
     elif free:
         submit_n, cap_reason = _cap_submit(

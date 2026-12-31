@@ -532,19 +532,25 @@ def test_full_cell_holds_when_the_rate_is_a_little_low(tmp_path: Path) -> None:
     assert action.reason == "hold"
 
 
-def test_rising_errors_block_replenish_until_they_stop_rising(tmp_path: Path) -> None:
-    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
-    slice_bps = _gbps_bps(0.1)
-    jobs = [
+def _failing_jobs(n_failing: int, n_jobs: int, errors: int = 4) -> list[JobRecord]:
+    return [
         _job(
             index,
             status="Running",
-            chirp_achieved_rate=slice_bps,
+            chirp_achieved_rate=_gbps_bps(0.1),
             chirp_sessions_ok=2,
-            chirp_errors_total=4 if index == 0 else 0,
+            chirp_sessions_fail=errors if index < n_failing else 0,
+            chirp_errors_total=errors if index < n_failing else 0,
         )
-        for index in range(9)
+        for index in range(n_jobs)
     ]
+
+
+def test_mostly_failing_link_blocks_replenish_until_errors_stop_rising(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
+    jobs = _failing_jobs(5, 9)
     state = LoopState(started_at=NOW)
     first = _tick(config, jobs, state)[0]
     assert first.submit_n == 0
@@ -553,6 +559,26 @@ def test_rising_errors_block_replenish_until_they_stop_rising(tmp_path: Path) ->
     second = _tick(config, jobs, state)[0]
     assert second.reason == "replenish"
     assert second.submit_n == 1
+
+
+@pytest.mark.parametrize("n_failing", [1, 4])
+def test_minority_of_failing_jobs_does_not_block_replenish(
+    tmp_path: Path, n_failing: int
+) -> None:
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
+    state = LoopState(started_at=NOW)
+    for errors in (100_000, 200_000):
+        action = _tick(config, _failing_jobs(n_failing, 8, errors), state)[0]
+        assert action.reason == "replenish"
+        assert action.submit_n == 2
+        commit_state(state, [action], NOW)
+
+
+def test_occasional_errors_on_every_job_do_not_block_replenish(tmp_path: Path) -> None:
+    config = _config(tmp_path, 1.0, plan={"target_rate_gbps": 0.1})
+    action = _tick(config, _failing_jobs(8, 8, errors=1), LoopState(started_at=NOW))[0]
+    assert action.reason == "replenish"
+    assert action.submit_n == 2
 
 
 def test_shortfall_does_not_block_refill(tmp_path: Path) -> None:
