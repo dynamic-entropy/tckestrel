@@ -48,8 +48,13 @@ def scoped_job_id(run_id: str, campaign_id: str, index: int) -> str:
 
 # xrdhover ends with this code after ten minutes in which it read nothing.
 EXIT_NO_READS = 3
-# The index of such a job stays taken for this long after the job ends.
-NO_READS_WAIT_S = 900
+# Exit codes of a job whose setup failed: the wrapper, the libraries, the
+# proxy, or the workload. A job that ends this fast has done no work either.
+SETUP_EXITS = (2, 127)
+SETUP_WALL_S = 90
+# A job that failed in one of these ways stays in the queue as Completed for
+# this long, so that a pass sees it. The waits after a failure are as long.
+FAILED_WAIT_S = 900
 
 
 @dataclass(frozen=True)

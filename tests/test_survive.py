@@ -14,7 +14,7 @@ import pytest
 
 import fake_schedd
 from fake_schedd import FakeCatalog, FakeSchedd
-from helpers import dump_controller
+from helpers import certificate, dump_controller
 from tckestrel.backends import condor
 from tckestrel.cli import main
 from tckestrel.log import configure
@@ -306,3 +306,68 @@ def test_a_rate_sets_edit_ends_at_the_matrix_rate(
     _edit(tmp_path / "controller.yaml", "[0.4, 0.1]", "[0.3, 0.2]")
     assert _run(4) == 0
     assert _rates(schedd) == [0.2] * 2 + [0.3] * 2
+
+
+def _age(schedd: FakeSchedd, home: Path, seconds: int) -> None:
+    """Move the queue and the saved stop back in time."""
+    schedd.age(seconds)
+    path = home / "run" / "loop_state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    for stop in state["stopped"].values():
+        stop["since"] -= seconds
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_a_broken_payload_stops_its_link_and_a_fix_brings_it_back(
+    schedd: FakeSchedd, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def crash() -> None:
+        schedd.finish(*LINK, 127, wall=8.0)
+
+    # Pass 2 sees the jobs run. They fail, and no pass submits again.
+    assert _run(8, {2: crash}) == 0
+    assert len(schedd.jobs()) == 5
+    assert "reason=setup" in capsys.readouterr().err
+    assert main(["status"]) == 0
+    note = "setup exit 127 (5 jobs, 5 workers); probe in 15 min"
+    assert note in capsys.readouterr().out
+    # Still broken: three probes, then another wait.
+    _age(schedd, tmp_path, 901)
+    assert _run(8, {2: crash}) == 0
+    assert len(schedd.jobs()) == 3
+    # Fixed: three probes, and the rest once one of them has run for 90 s.
+    _age(schedd, tmp_path, 901)
+    assert _run(3) == 0
+    assert len(_slots(schedd)) == 3
+    schedd.age(90)
+    assert _run(2) == 0
+    assert _slots(schedd) == FULL
+
+
+def test_one_bad_worker_costs_only_its_own_jobs(schedd: FakeSchedd) -> None:
+    assert _run(2) == 0
+    kept = schedd.jobs()[1:]
+    schedd.finish(*LINK, 2, wall=8.0, limit=1)
+    assert _run(2) == 0
+    jobs = [job for job in schedd.jobs() if job["JobStatus"] != 4]
+    assert len(jobs) == 5
+    ids = {(job["ClusterId"], job["ProcId"]) for job in jobs}
+    assert {(job["ClusterId"], job["ProcId"]) for job in kept} <= ids
+
+
+def test_a_proxy_that_ends_too_soon_submits_nothing(
+    schedd: FakeSchedd, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _edit(tmp_path / "controller.yaml", "campaign_id: camp", "campaign_id: camp\nauth: {proxy: {min_ttl_s: 90000}}")
+    proxy = Path(os.environ["X509_USER_PROXY"])
+    good = proxy.read_text(encoding="utf-8")
+    assert _run(2) == 0
+    before = schedd.jobs()
+    schedd.finish(*LINK, 0)
+    proxy.write_text(certificate(1), encoding="utf-8")
+    assert _run(2) == 0
+    assert _slots(schedd) == []
+    assert "has 24.0 h left, and a job needs 25.0 h" in capsys.readouterr().err
+    proxy.write_text(good, encoding="utf-8")
+    assert _run(2) == 0
+    assert len(schedd.jobs()) == len(before)

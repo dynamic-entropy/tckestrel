@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -11,10 +13,22 @@ import yaml
 from tckestrel.home import ENV, forget_home
 
 
-def set_x509_proxy(tmp_path: Path, monkeypatch: object) -> Path:
-    """Point ``X509_USER_PROXY`` at a dummy file (xrdhover storage proxy)."""
+@lru_cache
+def certificate(days: int = 3650) -> str:
+    """A self-signed certificate, which is all the lifetime check reads."""
+    return subprocess.run(
+        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1"
+        f" -nodes -keyout /dev/null -days {days} -subj /CN=test".split(),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def set_x509_proxy(tmp_path: Path, monkeypatch: object, days: int = 3650) -> Path:
+    """Point ``X509_USER_PROXY`` at a certificate that is good for ``days``."""
     path = tmp_path / "x509up"
-    path.write_text("proxy", encoding="utf-8")
+    path.write_text(certificate(days), encoding="utf-8")
     monkeypatch.setenv("X509_USER_PROXY", str(path))
     return path
 

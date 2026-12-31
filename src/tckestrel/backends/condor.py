@@ -196,6 +196,7 @@ Q_RESOURCE_ATTRS = [
     "TckestrelRateGbps",
     "JobStartDate",
     "RemoteHost",
+    "LastRemoteHost",
     "Iwd",
     "HoldReason",
 ]
@@ -277,7 +278,10 @@ def _job_from_ad(ad: object) -> JobRecord:
         completion_date=_opt_int(ad, "CompletionDate"),
         rate_gbps=_opt_float(ad, "TckestrelRateGbps"),
         job_start_date=_opt_int(ad, "JobStartDate"),
-        remote_host=_opt_str(ad, "RemoteHost"),
+        # Condor renames RemoteHost when the job ends.
+        remote_host=_opt_str(
+            ad, "LastRemoteHost" if status == 4 else "RemoteHost"
+        ),
         iwd=_opt_str(ad, "Iwd"),
     )
 

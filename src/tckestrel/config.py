@@ -104,6 +104,11 @@ class PlanConfig:
         """Base job run length. This is ``plan.duration_s``."""
         return self.duration_s
 
+    @property
+    def proxy_floor_s(self) -> int:
+        """The longest job, and five minutes to start it."""
+        return self.wall_s + DURATION_JITTER_S + 300
+
 
 @dataclass(frozen=True)
 class PayloadConfig:
@@ -682,7 +687,7 @@ def load_config(
             "plan.rate_sets cannot be set when plan.target_rate_gbps is 0"
         )
     auth = _load_auth(raw)
-    proxy_floor_s = plan_config.wall_s + DURATION_JITTER_S + 300
+    proxy_floor_s = plan_config.proxy_floor_s
     if auth.proxy is not None and auth.proxy.min_ttl_s < proxy_floor_s:
         raise ConfigError(
             "auth.proxy.min_ttl_s must be >= duration_s + 1800 + 300 "

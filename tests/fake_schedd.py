@@ -32,8 +32,13 @@ TOOLS = ("condor_submit", "condor_q", "condor_rm")
 # fail-late, hang-late: do the work first, so the caller cannot tell.
 MODES = ("fail", "hang", "fail-late", "hang-late")
 HELD, IDLE, RUNNING, COMPLETED = 5, 1, 2, 4
-# The one leave_in_queue rule this schedd understands: exit code and seconds.
-LEAVE = re.compile(r"^leave_in_queue\s*= .*ExitCode =\?= (\d+) .*< (\d+)$", re.M)
+# The one leave_in_queue rule this schedd understands: some exit codes or a
+# short run, and for how many seconds.
+LEAVE = re.compile(
+    r"^leave_in_queue\s*= JobStatus == 4 && \((.*) \|\| RemoteWallClockTime < (\d+)\)"
+    r" && time\(\) - CompletionDate < (\d+)$",
+    re.M,
+)
 
 
 class FakeSchedd:
@@ -92,11 +97,22 @@ class FakeSchedd:
                     changed += 1
         return changed
 
-    def finish(self, source: str, dest: str, code: int = 0) -> int:
+    def finish(
+        self,
+        source: str,
+        dest: str,
+        code: int = 0,
+        *,
+        wall: float = 700.0,
+        limit: int | None = None,
+        host: str = "",
+    ) -> int:
         """The link's live jobs end. They leave the queue unless told to stay."""
         ended = 0
         with self.state() as data:
             for job in data["jobs"]:
+                if ended == limit:
+                    break
                 if (job["TckestrelSource"], job["TckestrelDest"]) != (source, dest):
                     continue
                 if job["JobStatus"] == COMPLETED:
@@ -104,17 +120,19 @@ class FakeSchedd:
                 job["JobStatus"] = COMPLETED
                 job["ExitCode"] = code
                 job["CompletionDate"] = int(time.time())
-                job["RemoteWallClockTime"] = 700.0
+                job["RemoteWallClockTime"] = wall
+                job["LastRemoteHost"] = host or job.pop("RemoteHost", "undefined")
                 ended += 1
             _drop_finished(data)
         return ended
 
     def age(self, seconds: int) -> None:
-        """Pretend finished jobs ended this much earlier."""
+        """Pretend that jobs started and ended this much earlier."""
         with self.state() as data:
             for job in data["jobs"]:
-                if "CompletionDate" in job:
-                    job["CompletionDate"] -= seconds
+                for key in ("JobStartDate", "CompletionDate"):
+                    if key in job:
+                        job[key] -= seconds
 
 
 def _drop_finished(data: dict) -> None:
@@ -123,7 +141,10 @@ def _drop_finished(data: dict) -> None:
         for job in data["jobs"]
         if job["JobStatus"] != COMPLETED
         or (
-            job["ExitCode"] == job["LeaveCode"]
+            (
+                job["ExitCode"] in job["LeaveCodes"]
+                or job["RemoteWallClockTime"] < job["LeaveWall"]
+            )
             and time.time() - job["CompletionDate"] < job["LeaveSeconds"]
         )
     ]
@@ -135,6 +156,7 @@ def _submit(data: dict, args: list[str]) -> int:
     queue = re.search(r"^queue (.*) from (.*)$", text, re.M)
     assert campaign and queue
     leave = LEAVE.search(text)
+    codes = re.findall(r"ExitCode =\?= (\d+)", leave.group(1)) if leave else []
     names = [name.strip() for name in queue.group(1).split(",")]
     rows = Path(queue.group(2)).read_text(encoding="utf-8").splitlines()
     data["cluster"] += 1
@@ -153,8 +175,9 @@ def _submit(data: dict, args: list[str]) -> int:
                 "TckestrelJobId": row["jobid"],
                 "Iwd": row["idir"],
                 "TckestrelRateGbps": row["rate"],
-                "LeaveCode": int(leave.group(1)) if leave else None,
-                "LeaveSeconds": int(leave.group(2)) if leave else 0,
+                "LeaveCodes": [int(code) for code in codes],
+                "LeaveWall": int(leave.group(2)) if leave else 0,
+                "LeaveSeconds": int(leave.group(3)) if leave else 0,
             }
         )
     print(f"{len(rows)} job(s) submitted to cluster {data['cluster']}.")
@@ -178,6 +201,8 @@ def _query(data: dict, args: list[str]) -> int:
         # An Idle job matches a slot by the next query.
         if job["JobStatus"] == IDLE:
             job["JobStatus"] = RUNNING
+            job["JobStartDate"] = int(time.time())
+            job["RemoteHost"] = f"slot1@wn-{job['ClusterId']}-{job['ProcId']}.example"
     return 0
 
 
@@ -269,6 +294,7 @@ class FakeConnection:
 
 def prepare_home(home: Path) -> None:
     """Put a stand-in payload and proxy where a submit looks for them."""
+    from helpers import certificate
     from tckestrel.desired import open_campaign
     from tckestrel.payload import payload_arch, payload_path
 
@@ -279,7 +305,8 @@ def prepare_home(home: Path) -> None:
         binary.write_text("#!/bin/sh\n", encoding="utf-8")
         binary.chmod(0o755)
     proxy = home / "fake_proxy"
-    proxy.touch(mode=0o600)
+    proxy.write_text(certificate(), encoding="utf-8")
+    proxy.chmod(0o600)
     os.environ["X509_USER_PROXY"] = str(proxy)
 
 

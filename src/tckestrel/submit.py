@@ -28,6 +28,7 @@ from tckestrel.config import Config, job_duration_s
 from tckestrel.home import run_dir
 from tckestrel.payload import Payload, PayloadError, ensure_payload, payload_for_schedd
 from tckestrel.plan import PlannedCell, build_plan
+from tckestrel.proxy import ProxyError, require_proxy_time
 from tckestrel.render import (
     RenderError,
     RenderedJob,
@@ -81,7 +82,7 @@ def install_stamp(job_dir: Path) -> Path:
     return dest
 
 
-def _xrdhover_proxy() -> Path:
+def _xrdhover_proxy(config: Config) -> Path:
     path = proxy_path()
     if path is None:
         raise SubmitError(
@@ -89,6 +90,13 @@ def _xrdhover_proxy() -> Path:
             "Set it with X509_USER_PROXY=$(voms-proxy-info --path). "
             "Condor IDTOKENS do not provide this"
         )
+    wanted = config.auth.proxy
+    try:
+        require_proxy_time(
+            path, wanted.min_ttl_s if wanted else config.plan.proxy_floor_s
+        )
+    except ProxyError as exc:
+        raise SubmitError(str(exc)) from exc
     return path
 
 
@@ -118,7 +126,7 @@ def make_spec(
         source=rendered.source,
         run_id=rendered.run_id,
         job_id=rendered.job_id,
-        proxy=_xrdhover_proxy(),
+        proxy=_xrdhover_proxy(config),
         required_os=config.payload.required_os,
         request_cpus=config.submit.requirements.cpus,
         request_memory_mb=config.submit.requirements.memory_mb,
@@ -160,7 +168,7 @@ def render_slot(
     index: int = 0,
 ) -> SubmittedJob:
     """Write one slot's directory. The submit file is written with its chunk."""
-    _xrdhover_proxy()
+    _xrdhover_proxy(config)
     planned = cell if cell is not None else find_planned_cell(config, source, dest)
     try:
         binary = payload_for_schedd(config, payload or ensure_payload(config))
@@ -294,7 +302,7 @@ def submit_plan(
     ``SUBMIT_CHUNK``, one ``condor_submit`` per chunk. The job id is
     ``{link_id}__{campaign_id}__{index}``.
     """
-    _xrdhover_proxy()
+    _xrdhover_proxy(config)
     store = cache if cache is not None else PrefixCache(cache_file(config))
     rows = build_plan(config)
     if not rows:

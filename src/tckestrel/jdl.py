@@ -9,7 +9,9 @@ from pathlib import Path
 
 from tckestrel.scheduler import (
     EXIT_NO_READS,
-    NO_READS_WAIT_S,
+    FAILED_WAIT_S,
+    SETUP_EXITS,
+    SETUP_WALL_S,
     JobSpec,
     scoped_job_id,
 )
@@ -230,9 +232,12 @@ def batch_submit_text(
     _same_batch(specs)
     items = _batch_header(specs[0])
     if not spool:
+        failed = " || ".join(
+            f"ExitCode =?= {code}" for code in (EXIT_NO_READS, *SETUP_EXITS)
+        )
         items["leave_in_queue"] = (
-            f"JobStatus == 4 && ExitCode =?= {EXIT_NO_READS}"
-            f" && time() - CompletionDate < {NO_READS_WAIT_S}"
+            f"JobStatus == 4 && ({failed} || RemoteWallClockTime < {SETUP_WALL_S})"
+            f" && time() - CompletionDate < {FAILED_WAIT_S}"
         )
     lines = [f"{key:24s}= {value}" for key, value in items.items()]
     names = ", ".join(_ROW_VARS)

@@ -1,5 +1,6 @@
 """Delay-aware tick: fake Condor. Rates come from .prom files."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from tckestrel.config import load_config
 from tckestrel.controller import (
     CellAction,
     LoopState,
+    SetupStop,
     PendingRelease,
     cell_key,
     commit_state,
@@ -141,19 +143,6 @@ def test_removed_is_not_a_job(tmp_path: Path) -> None:
     assert 'status="Running"} 1' in text
     assert 'status="Idle"} 0' in text
     assert 'status="Held"} 0' in text
-
-
-def test_saved_stop_clears_when_the_queue_is_empty(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
-    state = LoopState(started_at=NOW)
-    state.stopped[cell_key(SOURCE, DEST)] = "setup exit 2"
-    action = _tick(config, [], state)[0]
-    assert action.reason == "replenish"
-    assert action.submit_n == 4
-    assert action.job_indexes == (0, 1, 2, 3)
-    assert action.stop_reason == ""
-    commit_state(state, [action], NOW)
-    assert cell_key(SOURCE, DEST) not in state.stopped
 
 
 def test_history_setup_does_not_block_the_target(tmp_path: Path) -> None:
@@ -368,42 +357,6 @@ def test_finished_job_is_replenished(tmp_path: Path) -> None:
     assert action.submit_n == 1
     assert action.job_indexes == (3,)
     assert action.reason == "replenish"
-
-
-def test_setup_exit_stops_the_cell(tmp_path: Path) -> None:
-    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
-    jobs = [
-        _job(0, status="Completed", exit_code=127, remote_wall_s=8.0),
-        _job(1, status="Idle"),
-        _job(2, status="Running"),
-    ]
-    condor = RecordingCondor()
-    condor.jobs = list(jobs)
-    state = LoopState(started_at=NOW)
-    actions = run_tick(
-        config,
-        build_plan(config),
-        condor,
-        state,
-        NOW,
-        lambda *_args: pytest.fail("setup must not submit"),
-    ).actions
-    assert actions[0].reason == "setup"
-    assert actions[0].submit_n == 0
-    assert actions[0].remove == ("2.0", "3.0")
-    assert state.stopped[cell_key(SOURCE, DEST)].startswith("setup exit")
-    assert [job.status for job in condor.jobs] == ["Completed"]
-
-    again = run_tick(
-        config,
-        build_plan(config),
-        condor,
-        state,
-        NOW + 1,
-        lambda *_args: pytest.fail("stopped cell must not submit"),
-    ).actions
-    assert again[0].reason == "stopped"
-    assert again[0].submit_n == 0
 
 
 def test_low_chirp_rate_does_not_remove_the_job(tmp_path: Path) -> None:
@@ -843,7 +796,7 @@ def test_a_rate_change_leaves_a_stopped_cell_stopped(tmp_path: Path) -> None:
         ),
     ]
     state = LoopState(started_at=NOW)
-    state.stopped[cell_key(SOURCE, DEST)] = "setup exit 2"
+    state.stopped[cell_key(SOURCE, DEST)] = SetupStop("setup exit 2", NOW - 60)
     asked: list[tuple[str, int]] = []
 
     def submit(source: str, dest: str, index: int) -> JobSpec:
@@ -862,9 +815,10 @@ def test_a_rate_change_leaves_a_stopped_cell_stopped(tmp_path: Path) -> None:
     healthy = next(action for action in actions if action.dest == other)
     assert asked == [(other, 0)]
     assert stopped.job_indexes == ()
-    assert stopped.reason == "stopped"
+    assert stopped.reason == "setup"
     assert stopped.stop_reason == "setup exit 2"
-    assert state.stopped[cell_key(SOURCE, DEST)] == "setup exit 2"
+    assert stopped.replaced == ()
+    assert state.stopped[cell_key(SOURCE, DEST)] == SetupStop("setup exit 2", NOW - 60)
     assert healthy.reason == "rate"
     assert healthy.job_indexes == (0,)
 
@@ -1104,3 +1058,139 @@ def test_a_wrong_rate_stays_while_its_index_has_no_list(tmp_path: Path) -> None:
     (action,) = plan_tick([cell], jobs, LoopState(started_at=NOW), NOW)
     assert action.replaced == ("1.0",)
     assert action.job_indexes == (0,)
+
+
+def _broken(index: int, ended: float, **overrides: object) -> JobRecord:
+    fields: dict[str, object] = {
+        "id": f"9{index}.{int(NOW - ended)}",
+        "status": "Completed",
+        "exit_code": 127,
+        "remote_wall_s": 8.0,
+        "completion_date": int(ended),
+        "remote_host": f"slot1@wn{index}.example",
+    }
+    return _job(index, **{**fields, **overrides})
+
+
+def _running(index: int, started: float) -> JobRecord:
+    return _job(
+        index,
+        status="Running",
+        job_start_date=int(started),
+        remote_host=f"slot1@good{index}.example",
+    )
+
+
+def _hundred(tmp_path: Path):
+    return _config(tmp_path, 10, plan={"target_rate_gbps": 0.1})
+
+
+def test_one_bad_job_among_a_hundred_costs_one_job(tmp_path: Path) -> None:
+    jobs = [_running(index, NOW - 5000) for index in range(1, 100)]
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(_hundred(tmp_path), [*jobs, _broken(0, NOW - 5)], state)
+    assert (action.reason, action.job_indexes) == ("replenish", (0,))
+    assert (action.remove, action.stop_reason) == ((), "")
+
+
+def test_one_bad_worker_does_not_stop_a_link(tmp_path: Path) -> None:
+    jobs = [_running(index, NOW - 300) for index in range(20, 100)]
+    bad = [_broken(i, NOW - 5, remote_host=f"slot{i}@wn.example") for i in range(20)]
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(_hundred(tmp_path), [*jobs, *bad], state)
+    assert (action.stop_reason, action.job_indexes) == ("", tuple(range(20)))
+
+
+def test_one_bad_file_list_waits_and_does_not_stop_a_link(tmp_path: Path) -> None:
+    jobs = [_running(index, NOW - 5000) for index in range(1, 100)]
+    bad = [
+        _broken(0, NOW - 60 * n, remote_host=f"slot1@wn{n}.example") for n in (1, 2, 3)
+    ]
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(_hundred(tmp_path), [*jobs, *bad], state)
+    assert (action.reason, action.job_indexes) == ("setup-wait", ())
+    assert action.stop_reason == ""
+
+
+def test_a_broken_link_keeps_running_jobs_and_drops_idle_ones(tmp_path: Path) -> None:
+    # The old jobs run with the files from before an edit.
+    old = [_running(index, NOW - 5000) for index in range(90)]
+    bad = [_broken(index, NOW - 5) for index in range(90, 95)]
+    idle = _job(95)
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(_hundred(tmp_path), [*old, *bad, idle], state)
+    assert (action.reason, action.job_indexes) == ("setup", ())
+    assert action.remove == (idle.id,)
+    assert action.stop_reason == "setup exit 127 (5 jobs, 5 workers)"
+    commit_state(state, [action], NOW)
+    saved = LoopState.from_json(json.loads(json.dumps(state.to_json())), NOW)
+    assert saved.stopped == {cell_key(SOURCE, DEST): SetupStop(action.stop_reason, NOW)}
+
+
+def test_a_site_with_one_worker_can_stop(tmp_path: Path) -> None:
+    host = "slot1@only.example"
+    bad = [_broken(index, NOW - 5, remote_host=host) for index in range(10)]
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(_hundred(tmp_path), bad[:9], state)
+    assert action.reason == "replenish"
+    (action,) = _tick(_hundred(tmp_path), bad, state)
+    assert action.reason == "setup"
+
+
+def _stopped(since: float) -> LoopState:
+    state = LoopState(started_at=NOW)
+    state.stopped[cell_key(SOURCE, DEST)] = SetupStop("setup exit 127", since)
+    return state
+
+
+def test_a_stopped_link_waits_even_when_its_queue_is_empty(tmp_path: Path) -> None:
+    (action,) = _tick(_hundred(tmp_path), [], _stopped(NOW - 899))
+    assert (action.reason, action.job_indexes) == ("setup", ())
+
+
+def test_three_probes_go_out_after_the_wait(tmp_path: Path) -> None:
+    config = _hundred(tmp_path)
+    old = [_running(index, NOW - 5000) for index in range(5)]
+    state = _stopped(NOW - 900)
+    state.next_index[cell_key(SOURCE, DEST)] = 98
+    (action,) = _tick(config, old, state)
+    assert (action.reason, action.job_indexes) == ("setup-probe", (5, 98, 99))
+    probes = [_job(5), _running(98, NOW - 30)]
+    (action,) = _tick(config, [*old, *probes], state)
+    assert (action.reason, action.job_indexes, action.remove) == ("setup-probe", (99,), ())
+
+
+def test_a_probe_that_survives_refills_the_link(tmp_path: Path) -> None:
+    config = _hundred(tmp_path)
+    state = _stopped(NOW - 1000)
+    probes = [_running(0, NOW - 90), _broken(1, NOW - 80), _broken(2, NOW - 80)]
+    (action,) = _tick(config, probes, state)
+    assert (action.reason, action.submit_n, action.stop_reason) == ("replenish", 99, "")
+    commit_state(state, [action], NOW)
+    assert state.stopped == {}
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_probes_that_fail_start_the_wait_again(tmp_path: Path, held: bool) -> None:
+    config = _hundred(tmp_path)
+    state = _stopped(NOW - 1000)
+    lost: dict[str, object] = (
+        {"status": "Held", "hold_reason": "libssl.so.3: not found"} if held else {}
+    )
+    probes = [_broken(index, NOW - 80, **lost) for index in range(3)]
+    (action,) = _tick(config, probes[:2], state)
+    assert (action.reason, action.submit_n) == ("setup-probe", 3)
+    (action,) = _tick(config, probes, state)
+    assert (action.reason, action.stopped_at) == ("setup", NOW)
+    assert len(action.remove) == (3 if held else 0)
+
+
+def test_a_link_of_one_job_can_stop(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.1, plan={"target_rate_gbps": 0.1})
+    bad = [
+        _broken(0, NOW - 60 * n, remote_host=f"slot1@wn{n}.example") for n in (1, 2, 3)
+    ]
+    (action,) = _tick(config, bad[:2], LoopState(started_at=NOW))
+    assert action.reason == "replenish"
+    (action,) = _tick(config, bad, LoopState(started_at=NOW))
+    assert action.reason == "setup"

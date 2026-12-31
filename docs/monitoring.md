@@ -194,5 +194,5 @@ after the job is Running.
 | Files exist, `:9100` has no `xrdhover_` series | File mode. `0664` and `0666` are skipped. `node_textfile_scrape_error` and the node_exporter log. |
 | `tckestrel jobs` shows `-` for achieved while the job is Running | The `.prom` file is missing, unreadable, or has no `xrdhover_achieved_rate_bytes` line. `want_io_proxy` is what lets `condor_chirp put` write it. |
 | `tckestrel.prom` missing | `tckestrel run` is running on the schedd, and `submit.prom_path` is this directory. |
-| Job Completed in seconds, no `results/` | Setup (`libXrdCl`, the wrapper). Not a collector failure. [xrdhover.md](xrdhover.md). |
+| Job Completed in seconds, no `results/` | Setup (`libXrdCl`, the wrapper). Not a collector failure. The job stays in `condor_q` for 15 minutes; `tckestrel status` shows a stopped link. [xrdhover.md](xrdhover.md). |
 | Dashboard panels empty | The Prometheus datasource is CMS monitoring, and the dashboard `job` variable is `si`. |

@@ -9,6 +9,7 @@ import pytest
 from helpers import dump_controller, set_x509_proxy, write_link_campaign
 from tckestrel.cache import PrefixCache
 from tckestrel.backends.condor import (
+    Q_AF_ATTRS,
     CondorError,
     RecordingCondor,
     campaign_constraint,
@@ -705,6 +706,7 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "undefined",
             "undefined",
             "slot1@wn-a.example",
+            "slot1@wn-old.example",
             "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1",
             "undefined",
         ]
@@ -757,6 +759,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "0.1",
             "1700000000",
             "undefined",
+            "slot1@wn-a.example",
             "undefined",
             "Error from slot1: job used too much memory",
         ]
@@ -771,15 +774,25 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
     assert job.request_memory_mb == 1024
 
 
-def test_only_a_job_that_read_nothing_stays_in_the_queue(tmp_path: Path) -> None:
+def test_only_a_job_that_failed_early_stays_in_the_queue(tmp_path: Path) -> None:
     spec = replace(_spec(tmp_path), max_wall_time_mins=1)
     text, _rows = batch_submit_text([spec], tmp_path / "rows")
     assert _items(text)["leave_in_queue"] == (
-        "JobStatus == 4 && ExitCode =?= 3 && time() - CompletionDate < 900"
+        "JobStatus == 4 && (ExitCode =?= 3 || ExitCode =?= 2 || ExitCode =?= 127"
+        " || RemoteWallClockTime < 90) && time() - CompletionDate < 900"
     )
     # -spool keeps every finished job until its output is fetched.
     text, _rows = batch_submit_text([spec], tmp_path / "rows", spool=True)
     assert "leave_in_queue" not in _items(text)
+
+
+def test_a_finished_job_reports_the_worker_it_ran_on() -> None:
+    fields = dict.fromkeys(Q_AF_ATTRS, "undefined")
+    fields.update(ClusterId="1", ProcId="0", LastRemoteHost="slot1@wn-a.example")
+    ended = job_from_q_fields(list({**fields, "JobStatus": "4"}.values()))
+    idle = job_from_q_fields(list({**fields, "JobStatus": "1"}.values()))
+    assert ended is not None and ended.remote_host == "slot1@wn-a.example"
+    assert idle is not None and idle.remote_host is None
 
 
 def test_job_from_q_fields_short_line() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import sys
 import time
 from collections import Counter
@@ -13,7 +14,7 @@ from pathlib import Path
 from tckestrel.log import LogConfigError, configure, resolve_level
 from tckestrel.campaign import CampaignError
 from tckestrel.backends.condor import CondorError
-from tckestrel.scheduler import JobRecord, open_backend, worker_node
+from tckestrel.scheduler import FAILED_WAIT_S, JobRecord, open_backend, worker_node
 from tckestrel.config import Config, ConfigError
 from tckestrel.desired import (
     DesiredError,
@@ -354,7 +355,7 @@ def _live_state(home: Path, controller: Path, name: str, current: Config | None)
 
 
 def format_links(
-    desired: DesiredState, jobs: list[JobRecord], stopped: dict[str, str]
+    desired: DesiredState, jobs: list[JobRecord], notes: dict[str, str]
 ) -> str:
     """One row per matrix link, with what the queue holds for it."""
     by_link: dict[tuple[str, str], list[JobRecord]] = {}
@@ -377,7 +378,7 @@ def format_links(
                 str(status["Running"]),
                 str(status["Idle"]),
                 str(status["Held"]),
-                stopped.get(cell_key(source, dest), ""),
+                notes.get(cell_key(source, dest), ""),
             )
         )
     return _table(rows)
@@ -414,7 +415,17 @@ def _cmd_status(config_path: str | None) -> int:
         _log_error("status", exc)
         return 1
     print()
-    print(format_links(desired, jobs, load_state(state_path(config), time.time()).stopped))
+    now = time.time()
+    notes = {
+        key: f"{stop.reason}; "
+        + (
+            "probing"
+            if stop.probing(now)
+            else f"probe in {math.ceil((stop.since + FAILED_WAIT_S - now) / 60)} min"
+        )
+        for key, stop in load_state(state_path(config), now).stopped.items()
+    }
+    print(format_links(desired, jobs, notes))
     return 0
 
 

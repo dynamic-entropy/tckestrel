@@ -6,25 +6,38 @@ the schedd, submit jobs, sleep, or write files.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from tckestrel.plan import PlannedCell
 from tckestrel.render import run_id_for
-from tckestrel.scheduler import EXIT_NO_READS, NO_READS_WAIT_S, JobRecord
+from tckestrel.scheduler import (
+    EXIT_NO_READS,
+    FAILED_WAIT_S,
+    SETUP_EXITS,
+    SETUP_WALL_S,
+    JobRecord,
+    worker_node,
+)
 
 # Requested Gbps → bytes/s. Chirp gauges are bytes/s.
 _BPS_PER_GBPS = 1e9 / 8.0
-_SETUP_EXIT = frozenset({2, 127})
 # A job still in the queue. Held keeps its index and is not in flight.
 # Condor JobStatus 3 (Removed) is the schedd finishing a delete, so it is
 # not a job here. JobStatus 4 (Completed) is not a slot either; the setup
 # check reads it only while the queue listing has not moved it to history.
 QUEUE_STATUS = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
 _INFLIGHT = QUEUE_STATUS - {"Held"}
-_SETUP_WALL_S = 90.0
 _RATE_TOLERANCE_GBPS = 1e-9
 _SETUP_TOKENS = ("libXrdCl", "GLIBC_", "GLIBCXX_", "libssl")
+# Setup failures stop a link when they come from this many workers, or are
+# this many in all, for a site with one or two workers.
+_STOP_WORKERS = 3
+_STOP_FAILURES = 10
+# An index waits after this many setup failures: its own files may be bad.
+_INDEX_FAILURES = 3
+# Jobs that test a stopped link once its wait is over.
+_PROBE_JOBS = 3
 
 
 class LoopError(RuntimeError):
@@ -58,6 +71,21 @@ class PendingRelease:
     index: int
 
 
+@dataclass(frozen=True)
+class SetupStop:
+    """A link that gets no new jobs, because their setup keeps failing.
+
+    ``FAILED_WAIT_S`` after ``since``, a few probe jobs test it. The first
+    one that survives its setup ends the stop. If they fail, it starts again.
+    """
+
+    reason: str
+    since: float
+
+    def probing(self, now: float) -> bool:
+        return now >= self.since + FAILED_WAIT_S
+
+
 @dataclass
 class LoopState:
     """Restart state. Reconcile still reads the schedd; this only remembers policy."""
@@ -65,7 +93,7 @@ class LoopState:
     started_at: float
     next_index: dict[str, int] = field(default_factory=dict)
     submit_times: list[float] = field(default_factory=list)
-    stopped: dict[str, str] = field(default_factory=dict)
+    stopped: dict[str, SetupStop] = field(default_factory=dict)
     last_errors: dict[str, int] = field(default_factory=dict)
     prepared_at: float | None = None
     pending_release: list[PendingRelease] = field(default_factory=list)
@@ -79,7 +107,10 @@ class LoopState:
             "started_at": self.started_at,
             "next_index": self.next_index,
             "submit_times": self.submit_times,
-            "stopped": self.stopped,
+            "stopped": {
+                key: {"reason": stop.reason, "since": stop.since}
+                for key, stop in self.stopped.items()
+            },
             "last_errors": self.last_errors,
             "prepared_at": self.prepared_at,
             "pending_release": [_release_json(item) for item in self.pending_release],
@@ -104,7 +135,7 @@ class LoopState:
             started_at=started_at,
             next_index=_int_map(raw.get("next_index")),
             submit_times=_float_list(raw.get("submit_times")),
-            stopped=_str_map(raw.get("stopped")),
+            stopped=_stop_map(raw.get("stopped")),
             last_errors=_int_map(raw.get("last_errors")),
             prepared_at=prepared,
             pending_release=_pending_release(raw.get("pending_release")),
@@ -133,6 +164,8 @@ class CellAction:
     errors: int = 0
     # Jobs with the wrong rate. They leave after this pass has submitted.
     replaced: tuple[str, ...] = ()
+    # When the setup stop in ``stop_reason`` began.
+    stopped_at: float = 0.0
 
     @property
     def n_remove(self) -> int:
@@ -146,9 +179,8 @@ def bps_to_gbps(bps: float) -> float:
 def jobs_in_queue(jobs: list[JobRecord]) -> list[JobRecord]:
     """Drop jobs that have already left.
 
-    ``Removed`` is not a state this loop holds. ``Completed`` stays, because
-    a job that finished in a few seconds with no bytes is the setup check,
-    and it does not occupy an index.
+    ``Removed`` is not a state this loop holds. ``Completed`` stays: it is a
+    job that failed a short time ago, and it does not occupy an index.
     """
     return [
         job
@@ -295,11 +327,18 @@ def plan_tick(
         if job.source and job.dest:
             by_cell[(job.source, job.dest)].append(job)
 
-    pending = {item.id for item in state.pending_release}
-    wrong = {
-        (cell.source, cell.dest): wrong_rate_jobs(
-            cell, by_cell.get((cell.source, cell.dest), []), state, pending
+    stops = {
+        (cell.source, cell.dest): setup_stop(
+            cell, by_cell.get((cell.source, cell.dest), []), state, now
         )
+        for cell in cells
+    }
+    pending = {item.id for item in state.pending_release}
+    # A stopped link gets no new jobs, so it keeps the ones it has.
+    wrong = {
+        (cell.source, cell.dest): []
+        if stops[(cell.source, cell.dest)]
+        else wrong_rate_jobs(cell, by_cell.get((cell.source, cell.dest), []), pending)
         for cell in cells
     }
     # Their replacements are counted when they are submitted.
@@ -337,6 +376,7 @@ def plan_tick(
             campaign_x,
             now,
             wrong[(cell.source, cell.dest)],
+            stops[(cell.source, cell.dest)],
         )
         actions.append(action)
         idle_dest[cell.dest] += used_idle
@@ -353,7 +393,7 @@ def commit_state(state: LoopState, actions: list[CellAction], now: float) -> Non
             state.next_index[key] = action.job_indexes[-1] + 1
             state.submit_times.extend([now] * len(action.job_indexes))
         if action.stop_reason:
-            state.stopped[key] = action.stop_reason
+            state.stopped[key] = SetupStop(action.stop_reason, action.stopped_at)
         else:
             state.stopped.pop(key, None)
         state.last_errors[action.run_id] = action.errors
@@ -370,6 +410,7 @@ def _plan_cell(
     campaign_ceiling: int,
     now: float,
     wrong: list[JobRecord],
+    stop: SetupStop | None,
 ) -> tuple[CellAction, int, int]:
     run_id = run_id_for(cell.source, cell.dest)
     key = cell_key(cell.source, cell.dest)
@@ -383,17 +424,17 @@ def _plan_cell(
     n_suspended = sum(1 for job in jobs if job.status == "Suspended")
     n_inflight = n_idle + n_running + n_transfer + n_suspended
 
-    stop_reason = setup_stop_reason(jobs, state, cell.source, cell.dest)
-
-    if stop_reason:
-        remove = tuple(
-            job.id
+    leave = _excess(jobs, n_target)
+    if stop is not None and not stop.probing(now):
+        # Running jobs got past their setup, or are about to show that they
+        # did not. An Idle job would start with whatever is broken.
+        leave += [
+            job
             for job in jobs
-            if job.status in _INFLIGHT or job.status == "Held"
-        )
-    else:
-        remove = tuple(job.id for job in _excess(jobs, n_target))
-
+            if job not in leave
+            and (job.status == "Idle" or (job.status == "Held" and _is_setup(job)))
+        ]
+    remove = tuple(job.id for job in leave)
     replaced = tuple(job.id for job in wrong)
     remove_ids = set(remove).union(replaced)
     kept = [
@@ -437,8 +478,20 @@ def _plan_cell(
     reason = "hold"
     submit_n = 0
     indexes: tuple[int, ...] = ()
-    if stop_reason:
-        reason = "stopped" if key in state.stopped else "setup"
+    if stop is not None and not stop.probing(now):
+        reason = "setup"
+    elif stop is not None:
+        reason = "setup-probe"
+        testing = sum(
+            1
+            for job in jobs
+            if job.status in _INFLIGHT and _started_after(job, stop.since)
+        )
+        # Not the same indexes every time: their own files may be bad.
+        after = state.next_index.get(key, 0)
+        free.sort(key=lambda index: (index < after, index))
+        indexes = tuple(sorted(free[: max(0, _PROBE_JOBS - testing)]))
+        submit_n = len(indexes)
     elif link_failing and (free or credited < cell.rate_gbps):
         reason = "errors"
     elif free:
@@ -455,8 +508,10 @@ def _plan_cell(
             reason = "replenish"
         elif cap_reason:
             reason = cap_reason
-    elif any(index < limit for index in waiting):
-        reason = "no-reads"
+    else:
+        reason = next(
+            (why for index, why in sorted(waiting.items()) if index < limit), reason
+        )
     if replaced:
         reason = "rate"
         indexes = tuple(sorted([*again, *indexes]))
@@ -477,10 +532,11 @@ def _plan_cell(
             submit_n=submit_n,
             job_indexes=indexes,
             remove=remove,
-            stop_reason=stop_reason,
+            stop_reason="" if stop is None else stop.reason,
             reason=reason,
             errors=errors,
             replaced=replaced,
+            stopped_at=0.0 if stop is None else stop.since,
         ),
         submit_n,
         submit_n,
@@ -520,15 +576,13 @@ def _submit_limit(cell: PlannedCell, n_target: int) -> int:
 
 
 def wrong_rate_jobs(
-    cell: PlannedCell, jobs: list[JobRecord], state: LoopState, skip: set[str]
+    cell: PlannedCell, jobs: list[JobRecord], skip: set[str]
 ) -> list[JobRecord]:
     """Queued jobs that were submitted with another rate than their index has now.
 
     A job stays while its index has no new list to submit. ``skip`` is jobs
     already marked for removal, which may no longer have a rate to read.
     """
-    if setup_stop_reason(jobs, state, cell.source, cell.dest):
-        return []
     limit = _submit_limit(cell, cell.n_jobs)
     wrong: list[JobRecord] = []
     for job in jobs:
@@ -573,21 +627,25 @@ def _free_indexes(
     return [index for index in range(n_target) if index not in taken]
 
 
-def waiting_indexes(jobs: list[JobRecord], now: float) -> set[int]:
-    """Indexes whose last job read nothing and ended a short time ago.
+def waiting_indexes(jobs: list[JobRecord], now: float) -> dict[int, str]:
+    """Indexes that are not submitted again yet, and why.
 
-    The source or the file list is the likely cause, so an immediate submit
-    would only fail again. The submit file keeps such a job in the queue as
-    Completed. The age is checked here too, because the schedd removes it
-    late, and ``submit.spool`` keeps it for days.
+    A job that read nothing points at the source or the file list, so its
+    index waits at once. A setup failure is more often the worker, so the
+    index waits only when it keeps failing.
     """
-    waiting: set[int] = set()
+    waiting: dict[int, str] = {}
+    failures: Counter[int] = Counter()
     for job in jobs:
-        if job.status != "Completed" or job.exit_code != EXIT_NO_READS:
-            continue
         index = parse_job_index(job)
-        if index is not None and now - (job.completion_date or 0) < NO_READS_WAIT_S:
-            waiting.add(index)
+        if index is None or not _ended_recently(job, now):
+            continue
+        if job.exit_code == EXIT_NO_READS:
+            waiting[index] = "no-reads"
+        elif _is_setup(job):
+            failures[index] += 1
+            if failures[index] >= _INDEX_FAILURES:
+                waiting.setdefault(index, "setup-wait")
     return waiting
 
 
@@ -612,40 +670,101 @@ def _cap_submit(
     return submit_n, reason
 
 
-def setup_stop_reason(
-    jobs: list[JobRecord], state: LoopState, source: str, dest: str
-) -> str:
-    """Why this cell stays stopped, or empty when it may run.
+def setup_stop(
+    cell: PlannedCell, jobs: list[JobRecord], state: LoopState, now: float
+) -> SetupStop | None:
+    """The stop this link is under on this pass, or ``None`` when it may run."""
+    failed = [
+        job
+        for job in jobs
+        if _is_setup(job) and (job.status == "Held" or _ended_recently(job, now))
+    ]
+    saved = state.stopped.get(cell_key(cell.source, cell.dest))
+    if saved is None:
+        if not _setup_is_broken(cell, jobs, failed, now):
+            return None
+        return SetupStop(_setup_reason(failed), now)
+    if any(
+        job.status == "Running"
+        and _started_after(job, saved.since)
+        and now - (job.job_start_date or now) >= SETUP_WALL_S
+        for job in jobs
+    ):
+        return None
+    # The wait removed the jobs that were held before it, so these are probes.
+    probes = [
+        job
+        for job in failed
+        if job.status == "Held" or saved.probing(float(job.completion_date or 0))
+    ]
+    if saved.probing(now) and len(probes) >= _PROBE_JOBS:
+        return SetupStop(_setup_reason(probes), now)
+    return saved
 
-    A setup job still in the queue keeps a saved stop. An empty queue does
-    not: the next plan clears ``state.stopped`` and refills the cell.
+
+def _setup_is_broken(
+    cell: PlannedCell, jobs: list[JobRecord], failed: list[JobRecord], now: float
+) -> bool:
+    """Whether the failures point at the link, not at a worker or an index.
+
+    One bad worker can fail many jobs and one bad file list can fail on many
+    workers, so both are counted once. Only jobs that started lately are the
+    other side: an older one may run with files from before an edit.
     """
-    setup = [job for job in jobs if _is_setup(job)]
-    if not setup:
-        return ""
-    return state.stopped.get(cell_key(source, dest)) or _setup_reason(setup[0])
+    workers = {worker_node(job.remote_host) or job.id for job in failed}
+    indexes = {parse_job_index(job) for job in failed}
+    healthy = {
+        worker_node(job.remote_host) or job.id
+        for job in jobs
+        if job.status == "Running" and (job.job_start_date or 0) > now - FAILED_WAIT_S
+    }
+    return (
+        len(indexes) >= min(_STOP_WORKERS, cell.n_jobs)
+        and len(workers) > len(healthy)
+        and (len(workers) >= _STOP_WORKERS or len(failed) >= _STOP_FAILURES)
+    )
+
+
+def _started_after(job: JobRecord, since: float) -> bool:
+    """Idle counts: it has yet to start."""
+    if job.status == "Idle":
+        return True
+    return job.job_start_date is not None and job.job_start_date >= since
+
+
+def _ended_recently(job: JobRecord, now: float) -> bool:
+    """The schedd drops a failed job late, and ``submit.spool`` keeps it for days."""
+    return (
+        job.status == "Completed" and now - (job.completion_date or 0) < FAILED_WAIT_S
+    )
 
 
 def _is_setup(job: JobRecord) -> bool:
-    if job.exit_code in _SETUP_EXIT:
-        return True
-    reason = job.hold_reason or ""
-    if any(token in reason for token in _SETUP_TOKENS):
-        return True
+    if job.status == "Held":
+        return any(token in (job.hold_reason or "") for token in _SETUP_TOKENS)
     if job.status != "Completed":
         return False
-    wall = job.remote_wall_s
-    if wall is None or wall >= _SETUP_WALL_S:
+    if job.exit_code in SETUP_EXITS:
+        return True
+    if job.remote_wall_s is None or job.remote_wall_s >= SETUP_WALL_S:
         return False
-    return (job.chirp_bytes_total or 0) == 0 and (job.chirp_achieved_rate or 0.0) == 0.0
+    return not job.chirp_bytes_total and not job.chirp_achieved_rate
 
 
-def _setup_reason(job: JobRecord) -> str:
-    if job.exit_code in _SETUP_EXIT:
-        return f"setup exit {job.exit_code}"
-    if job.hold_reason and any(token in job.hold_reason for token in _SETUP_TOKENS):
-        return "setup hold"
-    return "setup completed with no results"
+def _setup_reason(failed: list[JobRecord]) -> str:
+    """The most common failure, and how widely it was seen."""
+    kinds = Counter(
+        "setup hold"
+        if job.status == "Held"
+        else f"setup exit {job.exit_code}"
+        if job.exit_code in SETUP_EXITS
+        else "setup ended at once, nothing read"
+        for job in failed
+    )
+    workers = {worker_node(job.remote_host) or job.id for job in failed}
+    return (
+        f"{kinds.most_common(1)[0][0]} ({len(failed)} jobs, {len(workers)} workers)"
+    )
 
 
 def _release_json(item: PendingRelease) -> dict[str, object]:
@@ -702,10 +821,17 @@ def _int_map(raw: object) -> dict[str, int]:
     return out
 
 
-def _str_map(raw: object) -> dict[str, str]:
+def _stop_map(raw: object) -> dict[str, SetupStop]:
     if not isinstance(raw, dict):
         return {}
-    return {str(key): str(value) for key, value in raw.items()}
+    out: dict[str, SetupStop] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not isinstance(value, dict):
+            continue
+        reason, since = value.get("reason"), value.get("since")
+        if isinstance(reason, str) and reason and isinstance(since, (int, float)):
+            out[key] = SetupStop(reason, float(since))
+    return out
 
 
 def _float_list(raw: object) -> list[float]:
