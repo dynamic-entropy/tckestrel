@@ -30,6 +30,8 @@ EXPECTED_BUILD_OS = {
     "linux-aarch64": "el9-aarch64",
 }
 DEFAULT_DIR = Path("vendor") / "xrdhover"
+# Longest silence on one connection, not the whole download.
+HTTP_TIMEOUT_S = 60.0
 LATEST_API = "https://api.github.com/repos/dynamic-entropy/xrdhover/releases/latest"
 RELEASE_URL = (
     "https://github.com/dynamic-entropy/xrdhover/releases/download/"
@@ -94,7 +96,7 @@ def resolve_release_version(requested: str) -> str:
         },
     )
     try:
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S) as response:
             data = json.loads(response.read().decode())
     except (URLError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise PayloadError(f"could not resolve latest xrdhover release: {exc}") from exc
@@ -163,7 +165,7 @@ def payload_path(config: Config, arch: str, version: str) -> Path:
 
 def download_url(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url) as response, dest.open("wb") as handle:
+    with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT_S) as response, dest.open("wb") as handle:
         shutil.copyfileobj(response, handle)
 
 

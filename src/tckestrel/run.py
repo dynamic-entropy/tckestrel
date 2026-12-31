@@ -9,7 +9,7 @@ import signal
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
@@ -42,7 +42,7 @@ from tckestrel.home import (
     run_dir,
 )
 from tckestrel.matrix import MatrixError
-from tckestrel.metrics import write_tick_metrics
+from tckestrel.metrics import write_health_metrics, write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing, plan_for_cells
 from tckestrel.prepare import PrepareError, prepare_missing
@@ -87,7 +87,7 @@ def load_state(path: Path, now: float) -> LoopState:
         return LoopState(started_at=now)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
         return LoopState(started_at=now)
     return LoopState.from_json(raw, now)
 
@@ -191,13 +191,25 @@ def _rate_handoff(
 ) -> list[CellAction]:
     """Submit the new indexes, then remove the jobs saved before that submit.
 
+    A failed submit leaves ``handoff_rate_gbps`` set. The next pass then
+    continues: a queued job that was not saved is one this handoff submitted.
+
     A same-pass replenish would see the pre-submit queue and submit again.
     The rate those jobs were submitted with is stored once the saved ids
     have left the schedd. A newer config rate waits until that store.
     """
     from tckestrel.render import run_id_for
 
-    if _rate_differs(state, config.plan.target_rate_gbps) and not state.reset_ids:
+    started = (
+        state.handoff_rate_gbps is not None
+        and abs(state.handoff_rate_gbps - config.plan.target_rate_gbps)
+        <= _RATE_TOLERANCE
+    )
+    if (
+        _rate_differs(state, config.plan.target_rate_gbps)
+        and not state.reset_ids
+        and not started
+    ):
         state.handoff_rate_gbps = config.plan.target_rate_gbps
         for job in visible:
             if job.status not in QUEUE_STATUS:
@@ -445,6 +457,74 @@ def _apply(
         finish()
 
 
+@dataclass
+class PassHealth:
+    """Whether passes finish. Written after each pass for alerts and ``status``."""
+
+    failures: int = 0
+    error: str = ""
+    finished_at: float = 0.0
+    succeeded_at: float | None = None
+
+
+def health_path(home: Path) -> Path:
+    return run_dir(home) / "last_pass.json"
+
+
+def load_health(home: Path) -> PassHealth | None:
+    try:
+        raw = json.loads(health_path(home).read_text(encoding="utf-8"))
+        return PassHealth(
+            failures=int(raw["failures"]),
+            error=str(raw["error"]),
+            finished_at=float(raw["finished_at"]),
+            succeeded_at=None if raw["succeeded_at"] is None else float(raw["succeeded_at"]),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _record_pass(
+    config: Config, health: PassHealth, now: float, exc: Exception | None
+) -> None:
+    """Count this pass, and write the result. A failed write is only logged."""
+    health.finished_at = now
+    if exc is None:
+        if health.failures:
+            log.info("pass succeeded after %s failed", health.failures)
+        health.failures = 0
+        health.error = ""
+        health.succeeded_at = now
+    else:
+        health.failures += 1
+        health.error = str(exc) or exc.__class__.__name__
+    try:
+        path = health_path(config.home)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(asdict(health)) + "\n", encoding="utf-8")
+        tmp.replace(path)
+        write_health_metrics(
+            config, failures=health.failures, succeeded_at=health.succeeded_at
+        )
+    except OSError as error:
+        log.warning("pass result was not written: %s", error)
+
+
+# Failures a pass expects from the schedd, the catalog, or the disk. Anything
+# else is a bug, so its traceback is logged too.
+_PASS_ERRORS = (
+    SchedulerError,
+    SubmitError,
+    ResolveError,
+    RenderError,
+    PayloadError,
+    PlanError,
+    LoopError,
+    CampaignError,
+    OSError,
+)
+
+
 class _Stop(Exception):
     """SIGTERM or SIGINT arrived outside a tick."""
 
@@ -556,7 +636,15 @@ def _one_pass(
             cells = build_plan(active)
         if state.prepared_at != prepared_before:
             save_state(path, state)
-        tick = run_tick(active, cells, backend, state, now, submit_one)
+        try:
+            tick = run_tick(active, cells, backend, state, now, submit_one)
+        except Exception:
+            # Chunks that did land are already recorded. Keep that record.
+            try:
+                save_state(path, state)
+            except OSError as exc:
+                log.warning("loop state was not saved: %s", exc)
+            raise
     save_state(path, state)
     _emit(active, tick.live_jobs, tick.actions, state, now)
 
@@ -1052,6 +1140,12 @@ def _prepare_short(
             rate_sets=config.plan.rate_sets,
             unread=unread,
         )
+    except PrepareError:
+        raise
+    except Exception as exc:
+        # The database can fail while rows are being read. The lists already
+        # on disk stay in use.
+        raise PrepareError(f"{exc.__class__.__name__}: {exc}") from exc
     finally:
         connection.close()
 
@@ -1210,6 +1304,7 @@ def run_command(
         stop = True
         if not in_pass:
             raise _Stop
+        log.info("stopping when this pass ends")
 
     previous_term = signal.signal(signal.SIGTERM, _handle)
     previous_int = signal.signal(signal.SIGINT, _handle)
@@ -1231,6 +1326,10 @@ def run_command(
         except _Stop:
             return 0
         log.info("desired %s %s", adopted.name, adopted.state)
+        previous_run = load_health(home)
+        health = PassHealth(
+            succeeded_at=previous_run.succeeded_at if previous_run else None
+        )
         first = True
         while True:
             in_pass = True
@@ -1250,21 +1349,20 @@ def run_command(
                     desired=adopted,
                     config_rejected=bool(live.error),
                 )
+                _record_pass(adopted.config or config, health, clock(), None)
             except _Stop:
                 return 0
-            except (
-                SchedulerError,
-                SubmitError,
-                ResolveError,
-                RenderError,
-                PayloadError,
-                PlanError,
-                LoopError,
-                CampaignError,
-                OSError,
-            ) as exc:
-                log.error("%s", exc)
-                return 1
+            except Exception as exc:
+                # Jobs already queued keep running. The next pass reads the
+                # queue again, so nothing is submitted twice.
+                _record_pass(adopted.config or config, health, clock(), exc)
+                log.error(
+                    "pass failed (%s in a row), next try in %g s: %s",
+                    health.failures,
+                    RECONCILE_SLEEP_S,
+                    health.error,
+                    exc_info=not isinstance(exc, _PASS_ERRORS),
+                )
             finally:
                 in_pass = False
             if stop:

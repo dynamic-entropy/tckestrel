@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shlex
+import signal
 import subprocess
 
 from tckestrel.jdl import ad_string, write_batch
@@ -12,6 +14,11 @@ from tckestrel.scheduler import JobRecord, JobSpec, SchedulerError, SubmitResult
 
 _BATCH_LINE = re.compile(r"^(\d+) job\(s\) submitted to cluster (\d+)\.?$")
 log = logging.getLogger(__name__)
+
+# Longest wait for one command. A busy schedd is slow, and a submit also reads
+# every slot's files, so these only catch a command that is stuck.
+_TIMEOUT_S = {"condor_submit": 900.0}
+_DEFAULT_TIMEOUT_S = 300.0
 
 
 JOB_STATUS = {
@@ -86,10 +93,43 @@ def condor_argv(
 
 
 def _run_condor(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run one command, and stop it with its children when it is stuck.
+
+    Its own session keeps Ctrl-C from cutting a submit in half: the loop
+    finishes the pass first. After a timed-out submit the jobs may or may not
+    be queued. The next queue query decides.
+    """
+    timeout = _TIMEOUT_S.get(cmd[0], _DEFAULT_TIMEOUT_S)
     try:
-        return subprocess.run(cmd, check=False, capture_output=True, text=True)
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
     except OSError as exc:
         raise CondorError(f"{cmd[0]} failed: {exc}") from exc
+    with proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException as exc:
+            _kill_group(proc)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise CondorError(
+                    f"{cmd[0]} did not finish in {timeout:g} s and was stopped"
+                ) from exc
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def _kill_group(proc: subprocess.Popen[str]) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
 
 
 def _cluster_line(stdout: str, stderr: str) -> tuple[int, int]:

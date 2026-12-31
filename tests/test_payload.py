@@ -86,7 +86,7 @@ def test_resolve_latest_uses_github_tag(monkeypatch: object) -> None:
             return None
 
     monkeypatch.setattr(
-        "tckestrel.payload.urllib.request.urlopen", lambda request: _Resp()
+        "tckestrel.payload.urllib.request.urlopen", lambda request, timeout: _Resp()
     )
     assert resolve_release_version("latest") == "0.6.1"
 

@@ -243,8 +243,9 @@ def validate_workload(job_json: Path, binary: Path) -> None:
             check=False,
             capture_output=True,
             text=True,
+            timeout=60,
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise RenderError(f"xrdhover validate failed: {exc}") from exc
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()

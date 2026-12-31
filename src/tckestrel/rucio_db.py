@@ -71,6 +71,11 @@ WHERE r.rse = :rse
 """
 
 
+# Longest wait for one database round trip. A replica query can take minutes
+# to return its first rows, so this only catches a dead session.
+CALL_TIMEOUT_MS = 30 * 60 * 1000
+
+
 def db_credentials() -> tuple[str, str, str]:
     """Return ``(user, password, dsn)`` from the process environment."""
     missing = [name for name in ENV_KEYS if not os.environ.get(name)]
@@ -90,7 +95,9 @@ def connect_rucio() -> object:
             "oracledb is not installed"
         ) from exc
     try:
-        return oracledb.connect(user=user, password=password, dsn=dsn)
+        connection = oracledb.connect(user=user, password=password, dsn=dsn)
+        connection.call_timeout = CALL_TIMEOUT_MS
+        return connection
     except Exception as exc:
         raise RucioDbError(f"database connection failed: {exc.__class__.__name__}: {exc}") from exc
 

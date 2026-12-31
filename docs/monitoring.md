@@ -64,7 +64,8 @@ with N = 200 looks like this:
 ├── ...
 ├── xrdhover_T1_US_FNAL__T2_CH_CERN__199.prom
 ├── tckestrel.prom
-└── tckestrel_loop_<campaign_id>.prom
+├── tckestrel_loop_<campaign_id>.prom
+└── tckestrel_health_<campaign_id>.prom
 ```
 
 | File | Who writes it | Scraped |
@@ -72,6 +73,7 @@ with N = 200 looks like this:
 | `xrdhover_{job_id}.prom` | The worker, via `condor_chirp put`, every snapshot | Yes. One job's `xrdhover_*` exposition. `job_id` is `{run_id}__{campaign_id}__{index}`. |
 | `tckestrel.prom` | `tckestrel run`, each tick, from the live queue | Yes. Job counts, one `tckestrel_job_running` series per Running job, worker nodes, slot CPU, memory, disk, holds. |
 | `tckestrel_loop_<campaign_id>.prom` | `tckestrel run`, each tick | Yes. Planned N, idle, running, achieved Gbps, submits. The campaign id uses the same token as `job_id`. |
+| `tckestrel_health_<campaign_id>.prom` | `tckestrel run`, each pass, failed ones too | Yes. `tckestrel_loop_failed_passes` is how many passes in a row have failed, and `tckestrel_loop_last_success_timestamp_seconds` is when one last finished. The two files above keep their last good values while passes fail, so alert on this one: `time() - tckestrel_loop_last_success_timestamp_seconds > 900` also covers a stopped process. |
 | `*.prom.tmp`, `*.pid`, `*.log` | Local writers beside the prom file | No. The collector only reads names ending in `.prom`. |
 
 `run_id` is the link, `{source}__{dest}`, shared by every job on that cell.

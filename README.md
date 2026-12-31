@@ -60,7 +60,7 @@ tckestrel COMMAND -c/--config YAML
 | `run` | Hold the queue and write both `.prom` files (`tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom`) |
 | `jobs` | Query the campaign on the schedd |
 | `diff` | Show what the edited `controller.yaml` and `matrix.csv` would change |
-| `status` | Show the version in force and each link's jobs |
+| `status` | Show the version in force, whether the last pass finished, and each link's jobs |
 | `rollback [VERSION]` | Copy an earlier version back over the two files |
 
 One `tckestrel run` holds `run/tckestrel.lock` until it exits. A second `tckestrel run` exits 2. The matrix selects cells.
@@ -140,7 +140,7 @@ cd /home/grid/rchauhan/tckestrel
 TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel run
 ```
 
-Ctrl-C stops that process. Stopping the process leaves the jobs in the queue. After Puppet installs the unit, `systemctl stop` does the same thing. Stopping the service leaves the jobs in the queue.
+Ctrl-C stops that process, once the pass it is in has finished. Stopping the process leaves the jobs in the queue. After Puppet installs the unit, `systemctl stop` does the same thing. Stopping the service leaves the jobs in the queue.
 
 To bring in a new version, from a push on this branch or from another machine, stop the running controller first:
 
@@ -213,3 +213,19 @@ Stderr lines in the log use the logging format above. The unit does not set a le
 ```sh
 uv run pytest
 ```
+
+`tests/fake_schedd.py` runs the real controller on a laptop, against stand-in Condor commands and a stand-in file catalog. No job runs. It can make a Condor command fail or hang, and hold or finish a link's jobs:
+
+```sh
+export TCKESTREL_HOME=/tmp/campaign   # holds controller.yaml and matrix.csv
+uv run python tests/fake_schedd.py run
+```
+
+From a second shell with the same `TCKESTREL_HOME`:
+
+```sh
+uv run python tests/fake_schedd.py fault condor_q fail 3
+uv run python tests/fake_schedd.py status
+```
+
+Set `submit.prom_path` in that `controller.yaml` to a local directory.

@@ -30,7 +30,7 @@ from tckestrel.desired import (
 )
 from tckestrel.home import HomeError, controller_path, controlroom, remember_home
 from tckestrel.controller import bps_to_gbps, cell_key, chirp_rate, jobs_in_queue
-from tckestrel.run import load_state, run_command, state_path
+from tckestrel.run import load_health, load_state, run_command, state_path
 from tckestrel.matrix import MatrixError
 from tckestrel.plan import (
     PlanError,
@@ -374,9 +374,15 @@ def _cmd_status(config_path: str | None) -> int:
         live = _live_state(home, controller_path(home, config_path), name, config)
         print(f"version  {name}  {desired.state}  {desired.reason}".rstrip())
         print(f"files    {live}")
-        path = state_path(config)
-        if path.is_file():
-            print(f"state saved {max(0, int(time.time() - path.stat().st_mtime))} s ago")
+        health = load_health(home)
+        if health is not None:
+            age = max(0, int(time.time() - health.finished_at))
+            result = (
+                f"FAILED, {health.failures} in a row: {health.error}"
+                if health.failures
+                else "ok"
+            )
+            print(f"last pass  {age} s ago  {result}")
         print("history  " + "  ".join(version_names(root)[-5:]))
         jobs = attach_prom(
             open_backend(config).query(config.campaign_id), config.submit.prom_path
@@ -385,7 +391,7 @@ def _cmd_status(config_path: str | None) -> int:
         _log_error("status", exc)
         return 1
     print()
-    print(format_links(desired, jobs, load_state(path, time.time()).stopped))
+    print(format_links(desired, jobs, load_state(state_path(config), time.time()).stopped))
     return 0
 
 

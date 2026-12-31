@@ -337,3 +337,25 @@ def write_tick_metrics(
         ),
     )
     return inventory, decision
+
+
+def write_health_metrics(
+    config: Config, *, failures: int, succeeded_at: float | None
+) -> Path:
+    """Whether passes finish. The other files stay as the last good pass left them."""
+    labels = _loop_labels(campaign_id=config.campaign_id)
+    lines = [
+        "# HELP tckestrel_loop_failed_passes Passes that failed in a row. 0 after a good pass.",
+        "# TYPE tckestrel_loop_failed_passes gauge",
+        f"tckestrel_loop_failed_passes{labels} {failures}",
+    ]
+    if succeeded_at is not None:
+        lines += [
+            "# HELP tckestrel_loop_last_success_timestamp_seconds When a pass last finished.",
+            "# TYPE tckestrel_loop_last_success_timestamp_seconds gauge",
+            f"tckestrel_loop_last_success_timestamp_seconds{labels} {succeeded_at:.0f}",
+        ]
+    safe = campaign_token(config.campaign_id) or "campaign"
+    path = loop_metrics_path(config).with_name(f"tckestrel_health_{safe}.prom")
+    write_metrics_file(path, "\n".join(lines) + "\n")
+    return path

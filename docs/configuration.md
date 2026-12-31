@@ -16,6 +16,7 @@ $TCKESTREL_HOME/
     <source>__<dest>/job_<index>.csv
   run/
     loop_state.json
+    last_pass.json
     rse_prefix.json
     prepare.lock
     tckestrel.lock
@@ -268,6 +269,10 @@ Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when C
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign.
 
 `tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `run/loop_state.json`. The campaign event log is `run/condor.log`. A job directory is `run/jobs/<source>__<dest>/<index>/<generation>/`. Each submit takes the next generation. A job already queued keeps the directory it was submitted with.
+
+A pass that fails does not end the process. A Condor command, the Rucio database, or the disk can fail for a while. The pass logs `pass failed (N in a row)` with the error, and the next one starts after the same 60 seconds from a new queue query. Jobs already queued keep running, and a chunk that reached the schedd before the failure is not submitted again. An unexpected error also logs its traceback. `run/last_pass.json` holds the last result, `tckestrel status` prints it, and `tckestrel_loop_failed_passes` counts it. Only a start that cannot read a valid campaign, or a second `tckestrel run`, exits.
+
+A Condor command that does not finish is stopped: after 900 seconds for `condor_submit` and 300 for the others. The jobs of a stopped submit may or may not be queued, and the next queue query settles it. One database call is limited to 30 minutes. These limits are fixed in code.
 
 `state`, `reason`, and how an edit is adopted are described in [Changing a running campaign](#changing-a-running-campaign). `running` submits every free index, prepares lists the adopted matrix is still short of, rewrites every list one hour after the last rewrite, and prepares again when `prepare.datasets` selects a different data-tier list. `paused` leaves the queue unchanged. `stopped` logs each matrix cell with `reason=stopped` and `remove` set to the jobs still in the queue, then runs `condor_rm` for the campaign when that queue is not empty. A failed queue query still runs that `condor_rm` and logs the failure instead of a cell line. A later pass logs the same cells with `remove=0` and leaves the process running. `condor_rm` exiting with `Couldn't find/remove all jobs` is an empty queue only after a query with the same constraint returns no jobs. A job that still matches stays an error.
 
