@@ -7,7 +7,12 @@ import math
 import os
 from pathlib import Path
 
-from tckestrel.scheduler import JobSpec, scoped_job_id
+from tckestrel.scheduler import (
+    EXIT_NO_READS,
+    NO_READS_WAIT_S,
+    JobSpec,
+    scoped_job_id,
+)
 
 LOG_DIR = "logs"
 WRAPPER_NAME = "run_xrdhover.sh"
@@ -198,7 +203,9 @@ def _batch_header(spec: JobSpec) -> dict[str, str]:
     return items
 
 
-def batch_submit_text(specs: list[JobSpec], rows_path: Path) -> tuple[str, str]:
+def batch_submit_text(
+    specs: list[JobSpec], rows_path: Path, *, spool: bool = False
+) -> tuple[str, str]:
     """One submit description and one itemdata row per slot.
 
     The description lives outside any job directory. ``executable`` expands
@@ -206,6 +213,10 @@ def batch_submit_text(specs: list[JobSpec], rows_path: Path) -> tuple[str, str]:
     ``transfer_input_files`` names the slot files without a directory;
     condor_submit opens them in ``initialdir``. The per-slot ClassAds come
     from the row.
+
+    A job that read nothing stays in the queue for a while after it ends, so
+    the loop can see its exit code. ``-spool`` already keeps every finished
+    job until its output is fetched, and that default is left alone.
     """
     if not specs:
         raise JdlError("batch submit needs at least one slot")
@@ -215,7 +226,13 @@ def batch_submit_text(specs: list[JobSpec], rows_path: Path) -> tuple[str, str]:
     if path != path.strip(" \t"):
         raise JdlError("batch row file path cannot have leading or trailing whitespace")
     _same_batch(specs)
-    lines = [f"{key:24s}= {value}" for key, value in _batch_header(specs[0]).items()]
+    items = _batch_header(specs[0])
+    if not spool:
+        items["leave_in_queue"] = (
+            f"JobStatus == 4 && ExitCode =?= {EXIT_NO_READS}"
+            f" && time() - CompletionDate < {NO_READS_WAIT_S}"
+        )
+    lines = [f"{key:24s}= {value}" for key, value in items.items()]
     names = ", ".join(_ROW_VARS)
     lines.append(f"queue {names} from {rows_path}")
     rows = "\n".join(_batch_row(spec) for spec in specs) + "\n"
@@ -248,10 +265,10 @@ def batch_paths(spec: JobSpec) -> tuple[Path, Path]:
     return directory / f"{stem}.sub", directory / f"{stem}.rows"
 
 
-def write_batch(specs: list[JobSpec]) -> Path:
+def write_batch(specs: list[JobSpec], *, spool: bool = False) -> Path:
     """Write one submit description and its itemdata. Return the ``.sub`` path."""
     sub, rows = batch_paths(specs[0])
-    description, itemdata = batch_submit_text(specs, rows)
+    description, itemdata = batch_submit_text(specs, rows, spool=spool)
     sub.parent.mkdir(parents=True, exist_ok=True)
     rows.write_text(itemdata, encoding="utf-8")
     sub.write_text(description, encoding="utf-8")

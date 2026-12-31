@@ -192,6 +192,7 @@ Q_RESOURCE_ATTRS = [
     "RemoteSysCpu",
     "RemoteWallClockTime",
     "ExitCode",
+    "CompletionDate",
     "JobStartDate",
     "RemoteHost",
     "Iwd",
@@ -280,6 +281,7 @@ def _job_from_ad(ad: object) -> JobRecord:
         remote_sys_cpu=_opt_float(ad, "RemoteSysCpu"),
         remote_wall_s=_opt_float(ad, "RemoteWallClockTime"),
         exit_code=_opt_int(ad, "ExitCode"),
+        completion_date=_opt_int(ad, "CompletionDate"),
         job_start_date=_opt_int(ad, "JobStartDate"),
         remote_host=_opt_str(ad, "RemoteHost"),
         iwd=_opt_str(ad, "Iwd"),
@@ -303,7 +305,7 @@ class LiveCondor:
         # condor_pool is -pool only; -name needs an explicit schedd.
         if not specs:
             return []
-        sub = write_batch(specs)
+        sub = write_batch(specs, spool=self.spool)
         argv = condor_argv(
             "condor_submit",
             str(sub),

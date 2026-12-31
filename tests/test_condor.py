@@ -693,6 +693,7 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "180.2",
             "undefined",
             "undefined",
+            "undefined",
             "slot1@wn-a.example",
             "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1",
             "undefined",
@@ -742,6 +743,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "undefined",
             "undefined",
             "127",
+            "undefined",
             "1700000000",
             "undefined",
             "undefined",
@@ -755,6 +757,17 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
     assert job.job_start_date == 1700000000
     assert job.hold_reason == "Error from slot1: job used too much memory"
     assert job.request_memory_mb == 1024
+
+
+def test_only_a_job_that_read_nothing_stays_in_the_queue(tmp_path: Path) -> None:
+    spec = replace(_spec(tmp_path), max_wall_time_mins=1)
+    text, _rows = batch_submit_text([spec], tmp_path / "rows")
+    assert _items(text)["leave_in_queue"] == (
+        "JobStatus == 4 && ExitCode =?= 3 && time() - CompletionDate < 900"
+    )
+    # -spool keeps every finished job until its output is fetched.
+    text, _rows = batch_submit_text([spec], tmp_path / "rows", spool=True)
+    assert "leave_in_queue" not in _items(text)
 
 
 def test_job_from_q_fields_short_line() -> None:

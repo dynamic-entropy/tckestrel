@@ -51,6 +51,12 @@ def scoped_job_id(run_id: str, campaign_id: str, index: int) -> str:
     return f"{run_id}__{token}__{index}"
 
 
+# xrdhover ends with this code after ten minutes in which it read nothing.
+EXIT_NO_READS = 3
+# The index of such a job stays taken for this long after the job ends.
+NO_READS_WAIT_S = 900
+
+
 @dataclass(frozen=True)
 class JobSpec:
     """One workload to submit.
@@ -140,6 +146,7 @@ class JobRecord:
     remote_sys_cpu: float | None = None
     remote_wall_s: float | None = None
     exit_code: int | None = None
+    completion_date: int | None = None
     job_start_date: int | None = None
     remote_host: str | None = None
     iwd: str | None = None

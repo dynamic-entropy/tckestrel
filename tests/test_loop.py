@@ -65,7 +65,7 @@ def _job(index: int, **overrides: object) -> JobRecord:
 
 def _tick(config, jobs, state):
     cells = build_plan(config)
-    return plan_tick(cells, jobs, state)
+    return plan_tick(cells, jobs, state, NOW)
 
 
 def test_tick_metrics_use_the_live_queue_only(tmp_path: Path) -> None:
@@ -231,7 +231,7 @@ def test_cern_ral_five_thousand_idle_holds_for_three_ticks(tmp_path: Path) -> No
     jobs = [_job(index) for index in range(5000)]
     state = LoopState(started_at=NOW - 10)
     for tick in range(3):
-        actions = plan_tick(cells, jobs, state)
+        actions = plan_tick(cells, jobs, state, NOW)
         assert len(actions) == 1
         action = actions[0]
         assert action.n_inflight == 5000
@@ -1202,3 +1202,28 @@ def test_a_failed_later_chunk_leaves_the_first_chunk_queued(tmp_path: Path) -> N
     assert state.next_index[cell_key(SOURCE, DEST)] == 200
 
 
+def _read_nothing(index: int, ended: float) -> JobRecord:
+    return _job(
+        index,
+        status="Completed",
+        exit_code=3,
+        remote_wall_s=610.0,
+        completion_date=int(ended),
+    )
+
+
+def test_an_index_that_read_nothing_waits_before_it_runs_again(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.3, plan={"target_rate_gbps": 0.1})
+    running = [_job(index, status="Running") for index in (0, 1)]
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(config, [*running, _read_nothing(2, NOW - 899)], state)
+    assert (action.reason, action.job_indexes, action.stop_reason) == ("no-reads", (), "")
+    (action,) = _tick(config, [*running, _read_nothing(2, NOW - 900)], state)
+    assert (action.reason, action.job_indexes) == ("replenish", (2,))
+
+
+def test_a_waiting_index_does_not_hold_the_others(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.3, plan={"target_rate_gbps": 0.1})
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(config, [_read_nothing(1, NOW - 60)], state)
+    assert (action.reason, action.job_indexes) == ("replenish", (0, 2))

@@ -242,3 +242,18 @@ def test_metrics_and_status_report_failed_passes(
     capsys.readouterr()
     assert main(["status"]) == 0
     assert "FAILED, 2 in a row: condor_q failed (1)" in capsys.readouterr().out
+
+
+def test_jobs_that_read_nothing_are_not_resubmitted_in_a_storm(
+    schedd: FakeSchedd, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(2) == 0
+    submits = schedd.calls("condor_submit")
+    schedd.finish(*LINK, 3)
+    assert _run(5) == 0
+    assert schedd.calls("condor_submit") == submits
+    assert "reason=no-reads" in capsys.readouterr().err
+    schedd.age(900)
+    assert _run(3) == 0
+    assert schedd.calls("condor_submit") == 2 * submits
+    assert _slots(schedd) == FULL

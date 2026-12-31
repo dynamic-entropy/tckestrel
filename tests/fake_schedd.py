@@ -9,6 +9,7 @@ tests use :class:`FakeSchedd`. By hand, with a campaign home:
     uv run python tests/fake_schedd.py status
     uv run python tests/fake_schedd.py fault condor_q fail 3
     uv run python tests/fake_schedd.py hold T2_CH_CERN T1_US_FNAL
+    uv run python tests/fake_schedd.py finish T2_CH_CERN T1_US_FNAL 3
 
 Any argument that is not ``fault``, ``hold``, or ``finish`` goes to
 ``tckestrel``. The payload never runs, so achieved rates stay empty.
@@ -30,7 +31,9 @@ TOOLS = ("condor_submit", "condor_q", "condor_rm")
 # fail: exit 1 and do nothing. hang: do nothing and never return.
 # fail-late, hang-late: do the work first, so the caller cannot tell.
 MODES = ("fail", "hang", "fail-late", "hang-late")
-HELD, IDLE, RUNNING = 5, 1, 2
+HELD, IDLE, RUNNING, COMPLETED = 5, 1, 2, 4
+# The one leave_in_queue rule this schedd understands: exit code and seconds.
+LEAVE = re.compile(r"^leave_in_queue\s*= .*ExitCode =\?= (\d+) .*< (\d+)$", re.M)
 
 
 class FakeSchedd:
@@ -89,16 +92,41 @@ class FakeSchedd:
                     changed += 1
         return changed
 
-    def finish(self, source: str, dest: str) -> int:
-        """The link's jobs end and leave the queue."""
+    def finish(self, source: str, dest: str, code: int = 0) -> int:
+        """The link's live jobs end. They leave the queue unless told to stay."""
+        ended = 0
         with self.state() as data:
-            before = len(data["jobs"])
-            data["jobs"] = [
-                job
-                for job in data["jobs"]
-                if (job["TckestrelSource"], job["TckestrelDest"]) != (source, dest)
-            ]
-            return before - len(data["jobs"])
+            for job in data["jobs"]:
+                if (job["TckestrelSource"], job["TckestrelDest"]) != (source, dest):
+                    continue
+                if job["JobStatus"] == COMPLETED:
+                    continue
+                job["JobStatus"] = COMPLETED
+                job["ExitCode"] = code
+                job["CompletionDate"] = int(time.time())
+                job["RemoteWallClockTime"] = 700.0
+                ended += 1
+            _drop_finished(data)
+        return ended
+
+    def age(self, seconds: int) -> None:
+        """Pretend finished jobs ended this much earlier."""
+        with self.state() as data:
+            for job in data["jobs"]:
+                if "CompletionDate" in job:
+                    job["CompletionDate"] -= seconds
+
+
+def _drop_finished(data: dict) -> None:
+    data["jobs"] = [
+        job
+        for job in data["jobs"]
+        if job["JobStatus"] != COMPLETED
+        or (
+            job["ExitCode"] == job["LeaveCode"]
+            and time.time() - job["CompletionDate"] < job["LeaveSeconds"]
+        )
+    ]
 
 
 def _submit(data: dict, args: list[str]) -> int:
@@ -106,6 +134,7 @@ def _submit(data: dict, args: list[str]) -> int:
     campaign = re.search(r'^\+TckestrelCampaign\s*= "(.*)"$', text, re.M)
     queue = re.search(r"^queue (.*) from (.*)$", text, re.M)
     assert campaign and queue
+    leave = LEAVE.search(text)
     names = [name.strip() for name in queue.group(1).split(",")]
     rows = Path(queue.group(2)).read_text(encoding="utf-8").splitlines()
     data["cluster"] += 1
@@ -123,6 +152,8 @@ def _submit(data: dict, args: list[str]) -> int:
                 "TckestrelRunId": row["runid"],
                 "TckestrelJobId": row["jobid"],
                 "Iwd": row["idir"],
+                "LeaveCode": int(leave.group(1)) if leave else None,
+                "LeaveSeconds": int(leave.group(2)) if leave else 0,
             }
         )
     print(f"{len(rows)} job(s) submitted to cluster {data['cluster']}.")
@@ -140,6 +171,7 @@ def _select(data: dict, constraint: str) -> list[dict]:
 
 def _query(data: dict, args: list[str]) -> int:
     attrs = args[args.index("-af:t") + 1 :]
+    _drop_finished(data)
     for job in _select(data, args[args.index("-const") + 1]):
         print("\t".join(str(job.get(attr, "undefined")) for attr in attrs))
         # An Idle job matches a slot by the next query.
@@ -265,7 +297,8 @@ def main(argv: list[str]) -> int:
         print(schedd.set_status(argv[1], argv[2], HELD, "fake hold"), "held")
         return 0
     if argv[:1] == ["finish"]:
-        print(schedd.finish(argv[1], argv[2]), "finished")
+        code = int(argv[3]) if len(argv) > 3 else 0
+        print(schedd.finish(argv[1], argv[2], code), "finished")
         return 0
     os.environ["PATH"] = f"{schedd.bin}{os.pathsep}{os.environ['PATH']}"
     rucio_db.connect_rucio = FakeConnection

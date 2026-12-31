@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from tckestrel.plan import PlannedCell
 from tckestrel.render import run_id_for
-from tckestrel.scheduler import JobRecord
+from tckestrel.scheduler import EXIT_NO_READS, NO_READS_WAIT_S, JobRecord
 
 # Requested Gbps → bytes/s. Chirp gauges are bytes/s.
 _BPS_PER_GBPS = 1e9 / 8.0
@@ -294,6 +294,7 @@ def plan_tick(
     cells: list[PlannedCell],
     jobs: list[JobRecord],
     state: LoopState,
+    now: float,
 ) -> list[CellAction]:
     """Decide submits and removes. Does not touch Condor."""
     by_cell: dict[tuple[str, str], list[JobRecord]] = defaultdict(list)
@@ -329,6 +330,7 @@ def plan_tick(
             global_inflight,
             dest_x[cell.dest],
             campaign_x,
+            now,
         )
         actions.append(action)
         idle_dest[cell.dest] += used_idle
@@ -360,6 +362,7 @@ def _plan_cell(
     global_inflight: int,
     dest_ceiling: int,
     campaign_ceiling: int,
+    now: float,
 ) -> tuple[CellAction, int, int]:
     run_id = run_id_for(cell.source, cell.dest)
     key = cell_key(cell.source, cell.dest)
@@ -409,7 +412,13 @@ def _plan_cell(
         and rate.n_failing * 2 > rate.n_series
     )
 
-    free = _free_indexes(jobs, _submit_limit(cell, n_target), remove_ids)
+    limit = _submit_limit(cell, n_target)
+    waiting = waiting_indexes(jobs, now)
+    free = [
+        index
+        for index in _free_indexes(jobs, limit, remove_ids)
+        if index not in waiting
+    ]
     reason = "hold"
     submit_n = 0
     indexes: tuple[int, ...] = ()
@@ -429,6 +438,8 @@ def _plan_cell(
             reason = "replenish"
         elif cap_reason:
             reason = cap_reason
+    elif any(index < limit for index in waiting):
+        reason = "no-reads"
     return (
         CellAction(
             source=cell.source,
@@ -515,6 +526,24 @@ def _free_indexes(
         if job.id in remove_ids or job.status in _OCCUPIED:
             taken.add(index)
     return [index for index in range(n_target) if index not in taken]
+
+
+def waiting_indexes(jobs: list[JobRecord], now: float) -> set[int]:
+    """Indexes whose last job read nothing and ended a short time ago.
+
+    The source or the file list is the likely cause, so an immediate submit
+    would only fail again. The submit file keeps such a job in the queue as
+    Completed. The age is checked here too, because the schedd removes it
+    late, and ``submit.spool`` keeps it for days.
+    """
+    waiting: set[int] = set()
+    for job in jobs:
+        if job.status != "Completed" or job.exit_code != EXIT_NO_READS:
+            continue
+        index = parse_job_index(job)
+        if index is not None and now - (job.completion_date or 0) < NO_READS_WAIT_S:
+            waiting.add(index)
+    return waiting
 
 
 def _cap_submit(

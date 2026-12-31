@@ -31,6 +31,7 @@ from tckestrel.controller import (
     plan_tick,
     setup_stop_reason,
     stopped_actions,
+    waiting_indexes,
 )
 from tckestrel.desired import DesiredError, DesiredState, LiveConfig
 from tckestrel.home import (
@@ -175,7 +176,7 @@ def run_tick(
     if _rate_handoff_due(state, config):
         actions = _rate_handoff(config, cells, visible, state, now, condor, submit_one)
     else:
-        actions = plan_tick(cells, visible, state)
+        actions = plan_tick(cells, visible, state, now)
         _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
 
@@ -252,11 +253,13 @@ def _rate_handoff(
         if stop_reason:
             indexes: tuple[int, ...] = ()
         else:
+            waiting = waiting_indexes(jobs, now)
             indexes = tuple(
                 index
                 for index in range(_submit_limit_for(cell))
                 if (cell.source, cell.dest, index) not in kept
                 and (cell.source, cell.dest, index) not in held
+                and index not in waiting
             )
         remove = tuple(
             item.id
