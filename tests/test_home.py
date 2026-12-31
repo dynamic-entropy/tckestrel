@@ -1,4 +1,4 @@
-"""TCKESTREL_HOME is read once. -c names only the seed file."""
+"""TCKESTREL_HOME is read once. -c names the controller file."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import pytest
 
 from helpers import dump_controller
 from tckestrel.cli import main
-from tckestrel.config import open_seed
+from tckestrel.desired import open_campaign
 from tckestrel.home import HomeError, forget_home, remember_home
 
 
@@ -96,7 +96,7 @@ def test_relative_config_is_read_from_the_home(
     assert "from-home" not in captured.err
 
 
-def test_config_flag_names_the_seed_file(
+def test_config_flag_names_the_controller_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     matrix = tmp_path / "rates.csv"
@@ -110,7 +110,7 @@ def test_config_flag_names_the_seed_file(
     code = main(["run", "--dry-run", "-c", str(seed)])
     assert code == 0
     assert "T2_CH_CERN" in capsys.readouterr().out
-    loaded = open_seed(str(seed))
+    loaded = open_campaign(str(seed))
     assert loaded.source_path == seed.resolve()
     assert loaded.home == tmp_path.resolve()
     assert loaded.matrix == (tmp_path / "matrix.csv").resolve()

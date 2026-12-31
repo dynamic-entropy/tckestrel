@@ -133,3 +133,17 @@ def write_link_campaign(
         encoding="utf-8",
     )
     return campaign
+
+
+def publish_snapshot(
+    directory: str | Path, *, matrix_text: str, controller_text: str, stamp: str
+) -> Path:
+    """Publish a version the way ``desired commit`` used to: no live marker."""
+    from tckestrel.desired import _point_latest
+
+    version = Path(directory) / stamp
+    version.mkdir(parents=True)
+    (version / "matrix.csv").write_text(matrix_text, encoding="utf-8")
+    (version / "controller.yaml").write_text(controller_text, encoding="utf-8")
+    _point_latest(version.parent, stamp)
+    return version

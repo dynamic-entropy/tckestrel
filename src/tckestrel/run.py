@@ -15,7 +15,7 @@ from pathlib import Path
 from tckestrel.cache import PrefixCache
 from tckestrel.chirp_cleanup import cleanup_prom_files
 from tckestrel.campaign import CampaignError
-from tckestrel.config import Config, ConfigError, load_config
+from tckestrel.config import Config
 from tckestrel.controller import (
     QUEUE_STATUS,
     CellAction,
@@ -32,8 +32,15 @@ from tckestrel.controller import (
     setup_stop_reason,
     stopped_actions,
 )
-from tckestrel.desired import DesiredError, DesiredState, load_desired, seed_latest
-from tckestrel.home import HomeError, controlroom, job_dir, prepare_dir, run_dir
+from tckestrel.desired import DesiredError, DesiredState, LiveConfig
+from tckestrel.home import (
+    HomeError,
+    controller_path,
+    job_dir,
+    prepare_dir,
+    remember_home,
+    run_dir,
+)
 from tckestrel.matrix import MatrixError
 from tckestrel.metrics import write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
@@ -450,15 +457,18 @@ def _one_pass(
     validate: bool,
     clock: Callable[[], float],
     desired: DesiredState | None = None,
+    config_rejected: bool = False,
 ) -> None:
     active = desired.config if desired is not None and desired.config is not None else config
     now = clock()
     path = state_path(active)
     state = load_state(path, now)
+    state.config_rejected = config_rejected
     if desired is not None and desired.state == "paused":
         _record(active, backend, state, now, [])
         return
     if desired is not None and desired.state == "stopped":
+        stop_reason = desired.reason or "stopped"
         try:
             live = _reconcile(backend, active.campaign_id)
         except (SchedulerError, LoopError, OSError) as exc:
@@ -467,7 +477,7 @@ def _one_pass(
             actions = stopped_actions(
                 [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells],
                 [],
-                stop_reason=desired.reason,
+                stop_reason=stop_reason,
             )
             save_state(path, state)
             _write_queue_metrics(active, [], actions, state, now)
@@ -475,7 +485,7 @@ def _one_pass(
         actions = stopped_actions(
             [(cell.source, cell.dest, cell.rate_gbps) for cell in desired.cells],
             live,
-            stop_reason=desired.reason,
+            stop_reason=stop_reason,
         )
         if live:
             _stop_campaign(backend, active.campaign_id)
@@ -519,8 +529,8 @@ def _one_pass(
         )
         return prepared.spec
 
-    refresh = _prepare_reason(state, desired.name, now) if desired is not None else None
-    prepared_before = (state.prepared_at, state.prepared_snapshot)
+    refresh = desired is not None and _refresh_due(state, now)
+    prepared_before = state.prepared_at
     with _prepare_lock(active.home):
         held: dict[str, set[str]] = {}
         blocked: set[str] = set()
@@ -544,7 +554,7 @@ def _one_pass(
             )
         else:
             cells = build_plan(active)
-        if (state.prepared_at, state.prepared_snapshot) != prepared_before:
+        if state.prepared_at != prepared_before:
             save_state(path, state)
         tick = run_tick(active, cells, backend, state, now, submit_one)
     save_state(path, state)
@@ -739,24 +749,39 @@ def _release_unreadable(
     return blocked_now
 
 
-def _prepare_reason(state: LoopState, snapshot: str, now: float) -> str | None:
-    """Why this pass rewrites the lists, or None when it should leave them.
+def _refresh_due(state: LoopState, now: float) -> bool:
+    """Whether this pass rewrites every list.
 
-    A new snapshot is a matrix or controller change. The hour fires on its
-    own, including when that snapshot is unchanged.
+    An edit does not. Only the links it leaves short of files are prepared:
+    a new link, a higher rate, longer jobs, or different data tiers.
     """
-    if snapshot != state.prepared_snapshot:
-        return "snapshot"
-    if state.prepared_at is None or now - state.prepared_at >= PREPARE_INTERVAL_S:
-        return "hour"
-    return None
+    return state.prepared_at is None or now - state.prepared_at >= PREPARE_INTERVAL_S
+
+
+def _drop_removed_links(lists: Path, rows: list[tuple[str, str, float]]) -> None:
+    """Delete the lists of links that left the matrix.
+
+    A link that comes back is then prepared from the catalog, and not from
+    lists that stopped being refreshed. A queued job reads its own copy.
+    """
+    from tckestrel.prepare import drop_job_lists
+
+    wanted = {f"{source}__{dest}" for source, dest, _rate in rows}
+    if not lists.is_dir():
+        return
+    removed = [
+        tuple(child.name.split("__", 1))
+        for child in lists.iterdir()
+        if child.is_dir() and "__" in child.name and child.name not in wanted
+    ]
+    drop_job_lists(lists, removed)
 
 
 def _running_cells(
     config: Config,
     desired: DesiredState,
     *,
-    refresh: str | None = None,
+    refresh: bool = False,
     state: LoopState | None = None,
     now: float = 0.0,
     held: dict[str, set[str]] | None = None,
@@ -769,6 +794,8 @@ def _running_cells(
     unread: set[str] = set()
     selection: dict | None = None
     unresolved = False
+    if assign_lists:
+        _drop_removed_links(prepare_dir(config.home), rows)
     from tckestrel.prepare import (
         drop_job_lists,
         expand_dataset_selection,
@@ -801,7 +828,7 @@ def _running_cells(
             selection = None
             unresolved = True
     if refresh and not unresolved and assign_lists and open_rows:
-        log.info("prepare: refreshing file lists (%s)", refresh)
+        log.info("prepare: refreshing file lists")
         try:
             if selection:
                 _prepare_refresh(config, open_rows, selection, held or {}, unread)
@@ -813,7 +840,6 @@ def _running_cells(
             # that source wait until the following hour.
             if state is not None and not blocked:
                 state.prepared_at = now
-                state.prepared_snapshot = desired.name
     if selection and assign_lists and open_rows:
         try:
             record_complete_links(
@@ -929,9 +955,10 @@ def _prepare_refresh(
 
     The query finishes before any ``job_N.csv`` is replaced. LFNs in
     ``held`` stay with the job that was submitted with them and are not
-    written into any index. A cell the catalog cannot fill keeps the list
-    it already has, and so do the others. That shortfall is not a completed
-    rewrite.
+    written into any index. When the catalog cannot fill a link, every link
+    of that source keeps the lists it has, because links of one source share
+    files. Other sources are rewritten. The short source is tried again at
+    the next refresh.
     """
     from tckestrel.prepare import (
         BYTES_PER_JOB,
@@ -968,7 +995,15 @@ def _prepare_refresh(
     short = [cell for cell in assigned if cell.shortfall]
     if short:
         names = ", ".join(f"{cell.source},{cell.dest}" for cell in short)
-        raise PrepareError(f"shortfall for {names}; left the lists on disk")
+        kept = {cell.source for cell in short}
+        log.warning(
+            "prepare: shortfall for %s; left the lists of %s on disk",
+            names,
+            ", ".join(sorted(kept)),
+        )
+        assigned = [cell for cell in assigned if cell.source not in kept]
+        if not assigned:
+            return
     lists = prepare_dir(config.home)
     log_step(f"writing file lists under {lists}")
     label = (
@@ -1094,13 +1129,6 @@ def _prepare_plan(config: Config) -> list[PlannedCell] | int:
     return cells
 
 
-def _adopt(config: Config) -> DesiredState | int:
-    """Seed ``latest`` when it is missing, then read it. An int is an exit code."""
-    try:
-        seed_latest(config)
-        return load_desired(controlroom(config.home), config)
-    except DesiredError as exc:
-        return _fail(exc, 2)
 
 
 def run_command(
@@ -1113,16 +1141,17 @@ def run_command(
     clock: Callable[[], float] = time.time,
 ) -> int:
     try:
-        from tckestrel.desired import open_campaign
-
-        config = open_campaign(config_path)
-    except (ConfigError, HomeError, DesiredError) as exc:
+        home = remember_home()
+    except HomeError as exc:
         return _fail(exc, 2)
+    live = LiveConfig(home, controller_path(home, config_path))
     if run_once:
-        adopted_once = _adopt(config)
-        if isinstance(adopted_once, int):
-            return adopted_once
-        active = adopted_once.config if adopted_once.config is not None else config
+        try:
+            adopted_once = live.start()
+        except DesiredError as exc:
+            return _fail(exc, 2)
+        active = adopted_once.config
+        assert active is not None
         if adopted_once.state == "paused":
             log.info("paused %s %s", adopted_once.name, adopted_once.reason)
             print("queued 0  written 0")
@@ -1168,7 +1197,7 @@ def run_command(
     cells: list[PlannedCell] = []
 
     try:
-        instance = _instance_lock(config.home)
+        instance = _instance_lock(home)
         instance.__enter__()
     except LoopError as exc:
         return _fail(exc, 2)
@@ -1185,29 +1214,33 @@ def run_command(
     previous_term = signal.signal(signal.SIGTERM, _handle)
     previous_int = signal.signal(signal.SIGINT, _handle)
     try:
+        # A signal waits while a version is being saved.
+        in_pass = True
+        try:
+            adopted = live.start()
+        except DesiredError as exc:
+            return _fail(exc, 2)
+        finally:
+            in_pass = False
+        if stop:
+            return 0
+        config = adopted.config
+        assert config is not None
         try:
             backend = open_backend(config)
         except _Stop:
             return 0
-        adopted: DesiredState | None = None
-        try:
-            seed_latest(config)
-        except DesiredError as exc:
-            return _fail(exc, 2)
+        log.info("desired %s %s", adopted.name, adopted.state)
+        first = True
         while True:
-            try:
-                loaded = load_desired(controlroom(config.home), config)
-            except DesiredError as exc:
-                if adopted is None:
-                    log.error("desired state rejected: %s", exc)
-                    return 2
-                log.warning("desired state rejected: %s", exc)
-            else:
-                if adopted is None or loaded.name != adopted.name:
-                    adopted = loaded
-                    log.info("desired %s %s", adopted.name, adopted.state)
             in_pass = True
             try:
+                if not first:
+                    previous = adopted.name
+                    adopted = live.poll()
+                    if adopted.name != previous:
+                        log.info("desired %s %s", adopted.name, adopted.state)
+                first = False
                 _one_pass(
                     config,
                     cells,
@@ -1215,6 +1248,7 @@ def run_command(
                     validate=validate,
                     clock=clock,
                     desired=adopted,
+                    config_rejected=bool(live.error),
                 )
             except _Stop:
                 return 0

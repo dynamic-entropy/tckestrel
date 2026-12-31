@@ -67,7 +67,6 @@ class LoopState:
     stopped: dict[str, str] = field(default_factory=dict)
     last_errors: dict[str, int] = field(default_factory=dict)
     prepared_at: float | None = None
-    prepared_snapshot: str = ""
     pending_release: list[PendingRelease] = field(default_factory=list)
     applied_target_rate_gbps: float | None = None
     handoff_rate_gbps: float | None = None
@@ -76,6 +75,9 @@ class LoopState:
     # Job ids this loop has seen in its own queue. Cleanup deletes a
     # pre-token ``{run_id}__{index}`` file only after that id leaves.
     prom_job_ids: list[str] = field(default_factory=list)
+    # This pass runs an older version because the home files do not load.
+    # Set on every pass and not saved.
+    config_rejected: bool = False
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -85,7 +87,6 @@ class LoopState:
             "stopped": self.stopped,
             "last_errors": self.last_errors,
             "prepared_at": self.prepared_at,
-            "prepared_snapshot": self.prepared_snapshot,
             "pending_release": [_release_json(item) for item in self.pending_release],
             "applied_target_rate_gbps": self.applied_target_rate_gbps,
             "handoff_rate_gbps": self.handoff_rate_gbps,
@@ -108,9 +109,6 @@ class LoopState:
             prepared = None if prepared_at is None else float(prepared_at)
         except (TypeError, ValueError):
             prepared = None
-        snapshot = raw.get("prepared_snapshot", "")
-        if not isinstance(snapshot, str):
-            snapshot = ""
         return cls(
             started_at=started_at,
             next_index=_int_map(raw.get("next_index")),
@@ -118,7 +116,6 @@ class LoopState:
             stopped=_str_map(raw.get("stopped")),
             last_errors=_int_map(raw.get("last_errors")),
             prepared_at=prepared,
-            prepared_snapshot=snapshot,
             pending_release=_pending_release(raw.get("pending_release")),
             applied_target_rate_gbps=_optional_rate(raw.get("applied_target_rate_gbps")),
             handoff_rate_gbps=_optional_rate(raw.get("handoff_rate_gbps")),

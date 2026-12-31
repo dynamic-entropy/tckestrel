@@ -615,18 +615,6 @@ def _optional_xrd_loglevel(raw: object) -> str | None:
     return text
 
 
-def open_seed(config_path: str | None = None) -> Config:
-    """Load the seed controller. Relative paths resolve against the home."""
-    from tckestrel.home import controller_path, remember_home
-
-    campaign_home = remember_home()
-    return load_config(
-        controller_path(campaign_home, config_path),
-        home=campaign_home,
-        path_base=campaign_home,
-    )
-
-
 def load_config(
     path: str | Path,
     *,
@@ -659,7 +647,7 @@ def load_config(
         config_path.parent if home is None else Path(home).resolve()
     )
     config_dir = campaign_home if path_base is None else Path(path_base).resolve()
-    state, reason = _campaign_control(raw)
+    state, reason = campaign_control(raw)
     prom_path = str(_opt(submit, "prom_path", "") or "")
     if not prom_path:
         raise ConfigError("submit.prom_path is required")
@@ -708,8 +696,12 @@ def load_config(
     else:
         matrix_dir = Path(matrix_base).resolve()
         expected_matrix = (matrix_dir / "matrix.csv").resolve()
-        matrix_error = "matrix must name matrix.csv in the snapshot"
+        matrix_error = "matrix must be matrix.csv in TCKESTREL_HOME"
     matrix_path = resolve_path(str(matrix_raw), matrix_dir)
+    if matrix_base is not None and matrix_path == (campaign_home / "matrix.csv").resolve():
+        # A saved version keeps the controller as written. The home path in it
+        # means the matrix saved beside it.
+        matrix_path = expected_matrix
     if matrix_path != expected_matrix:
         raise ConfigError(matrix_error)
     if not expected_matrix.is_file():
@@ -751,14 +743,16 @@ def load_config(
     )
 
 
-def _campaign_control(raw: dict) -> tuple[str, str]:
-    """``state`` and ``reason`` are optional on the process file and required on a snapshot."""
-    state = raw.get("state", "")
-    reason = raw.get("reason", "")
-    if state in (None, "") and reason in (None, ""):
-        return "", ""
+def campaign_control(raw: dict) -> tuple[str, str]:
+    """``state`` defaults to ``running``. ``reason`` is optional."""
+    state = raw.get("state")
+    reason = raw.get("reason")
+    if state is None:
+        state = "running"
     if not isinstance(state, str) or state not in _CAMPAIGN_STATES:
         raise ConfigError("state must be running, paused, or stopped")
-    if not isinstance(reason, str) or not str(reason).strip():
-        raise ConfigError("reason is empty")
-    return state, str(reason).strip()
+    if reason is None:
+        reason = ""
+    if not isinstance(reason, str):
+        raise ConfigError("reason must be text")
+    return state, reason.strip()

@@ -125,7 +125,7 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
 ) -> None:
     from contextlib import contextmanager
 
-    from tckestrel.desired import publish_snapshot
+    from helpers import publish_snapshot
 
     held = {"depth": 0}
     real_lock = __import__("tckestrel.run", fromlist=["_prepare_lock"])._prepare_lock
@@ -488,7 +488,7 @@ def test_run_once_starts_from_the_seed(
 def test_a_paused_snapshot_applies_when_links_csv_is_missing(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tckestrel.desired import publish_snapshot
+    from helpers import publish_snapshot
 
     desired = tmp_path / "controlroom"
     lists = tmp_path / "prepare"
@@ -527,7 +527,7 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
 def test_run_once_paused_does_not_prepare_or_submit(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tckestrel.desired import publish_snapshot
+    from helpers import publish_snapshot
 
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
@@ -560,7 +560,7 @@ def test_run_once_paused_does_not_prepare_or_submit(
 def test_run_once_stopped_removes_the_campaign(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tckestrel.desired import publish_snapshot
+    from helpers import publish_snapshot
 
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
@@ -596,7 +596,7 @@ def test_run_once_stopped_removes_the_campaign(
 def test_run_once_stopped_dry_run_does_not_contact_the_schedd(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tckestrel.desired import publish_snapshot
+    from helpers import publish_snapshot
 
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
@@ -699,7 +699,7 @@ def test_paused_pass_does_not_submit_or_remove(
 def test_stopped_then_paused_does_not_remove_again(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tckestrel.desired import publish_snapshot
+    from helpers import publish_snapshot
 
     desired = tmp_path / "controlroom"
     matrix = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
@@ -727,21 +727,17 @@ def test_stopped_then_paused_does_not_remove_again(
             )
         ]
     )
-    switched = {"done": False}
+    sleeps = {"n": 0}
 
     def sleep(seconds: float) -> None:
-        if not switched["done"]:
-            publish_snapshot(
-                desired,
-                matrix_text=matrix,
-                controller_text=snapshot_controller(
-                    yaml_path, state="paused", reason="leave them"
-                ),
-                stamp="2026-12-03T120100Z",
+        sleeps["n"] += 1
+        if sleeps["n"] == 1:
+            yaml_path.write_text(
+                snapshot_controller(yaml_path, state="paused", reason="leave them"),
+                encoding="utf-8",
             )
-            switched["done"] = True
-            return
-        signal.raise_signal(signal.SIGTERM)
+        if sleeps["n"] == 5:
+            signal.raise_signal(signal.SIGTERM)
 
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: backend)
     code = run_command(
@@ -753,7 +749,8 @@ def test_stopped_then_paused_does_not_remove_again(
         clock=lambda: 0.0,
     )
     assert code == 0
-    assert backend.campaign_removes == [("camp", None, None)]
+    # The pass that first sees the edit still runs the stopped version.
+    assert backend.campaign_removes == [("camp", None, None)] * 2
     assert backend.submitted == []
 
 
@@ -1058,14 +1055,14 @@ def test_ensure_file_lists_rebuilds_a_tier_mismatch(
     assert "PREMIX" in (lists / "links.csv").read_text(encoding="utf-8")
 
 
-def test_prepare_reason_is_a_new_snapshot_or_an_hour() -> None:
+def test_a_full_refresh_is_due_once_an_hour() -> None:
     from tckestrel.controller import LoopState
-    from tckestrel.run import PREPARE_INTERVAL_S, _prepare_reason
+    from tckestrel.run import PREPARE_INTERVAL_S, _refresh_due
 
-    state = LoopState(started_at=0.0, prepared_at=1_000.0, prepared_snapshot="snap-a")
-    assert _prepare_reason(state, "snap-b", 1_000.0) == "snapshot"
-    assert _prepare_reason(state, "snap-a", 1_000.0 + PREPARE_INTERVAL_S) == "hour"
-    assert _prepare_reason(state, "snap-a", 1_000.0 + PREPARE_INTERVAL_S - 1) is None
+    assert _refresh_due(LoopState(started_at=0.0), 1_000.0)
+    state = LoopState(started_at=0.0, prepared_at=1_000.0)
+    assert not _refresh_due(state, 1_000.0 + PREPARE_INTERVAL_S - 1)
+    assert _refresh_due(state, 1_000.0 + PREPARE_INTERVAL_S)
 
 
 def test_running_pass_leaves_complete_lists_until_the_hour(
@@ -1086,7 +1083,6 @@ def test_running_pass_leaves_complete_lists_until_the_hour(
         LoopState(
             started_at=0.0,
             prepared_at=now - 60,
-            prepared_snapshot="2026-12-07T210000Z",
         ),
     )
 
@@ -1117,7 +1113,7 @@ def test_running_pass_leaves_complete_lists_until_the_hour(
     assert "refreshing file lists" not in capsys.readouterr().err
 
 
-def test_running_pass_rewrites_lists_on_a_snapshot_and_each_hour(
+def test_running_pass_rewrites_lists_each_hour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from tckestrel.controller import LoopState
@@ -1131,7 +1127,7 @@ def test_running_pass_rewrites_lists_on_a_snapshot_and_each_hour(
     now = 20_000.0
     save_state(
         state_path(config),
-        LoopState(started_at=0.0, prepared_at=now, prepared_snapshot="older-snapshot"),
+        LoopState(started_at=0.0, prepared_at=now - 3600),
     )
 
     class Catalog:
@@ -1175,9 +1171,8 @@ def test_running_pass_rewrites_lists_on_a_snapshot_and_each_hour(
     ).read_text(encoding="utf-8")
     assert "/store/mc/fresh.root" in text
     assert "/store/mc/old.root" not in text
-    assert "refreshing file lists (snapshot)" in capsys.readouterr().err
+    assert "refreshing file lists" in capsys.readouterr().err
     saved = load_state(state_path(config), now)
-    assert saved.prepared_snapshot == "2026-12-07T210000Z"
     assert saved.prepared_at == now
 
     _write_complete_list(tmp_path, "/store/mc/hour.root")
@@ -1195,7 +1190,7 @@ def test_running_pass_rewrites_lists_on_a_snapshot_and_each_hour(
     ).read_text(encoding="utf-8")
     assert "/store/mc/fresh.root" in hour_text
     assert "/store/mc/hour.root" not in hour_text
-    assert "refreshing file lists (hour)" in capsys.readouterr().err
+    assert "refreshing file lists" in capsys.readouterr().err
     assert load_state(state_path(config), later).prepared_at == later
 
 
@@ -1257,8 +1252,7 @@ def test_refresh_keeps_lists_when_the_catalog_is_short(
     ).read_text(encoding="utf-8")
     assert "/store/mc/keep.root" in text
     saved = load_state(state_path(config), now)
-    assert saved.prepared_at is None
-    assert saved.prepared_snapshot == ""
+    assert saved.prepared_at == now
     _one_pass(
         config,
         [],
@@ -1267,7 +1261,7 @@ def test_refresh_keeps_lists_when_the_catalog_is_short(
         clock=lambda: now,
         desired=_running_desired(),
     )
-    assert calls["n"] == 2
+    assert calls["n"] == 1
 
 
 def test_a_missing_disk_skips_that_source_and_leaves_prepare(
@@ -1384,7 +1378,6 @@ def test_a_pass_reads_the_queue_while_holding_the_list_lock(
         LoopState(
             started_at=0.0,
             prepared_at=now - 60,
-            prepared_snapshot="2026-12-07T210000Z",
         ),
     )
     depth = {"n": 0}
@@ -1603,7 +1596,6 @@ def test_missing_submitted_list_is_removed_then_prepared(
         LoopState(
             started_at=0.0,
             prepared_at=1_000.0,
-            prepared_snapshot=desired.name,
             applied_target_rate_gbps=0.1,
         ),
     )
@@ -2038,7 +2030,6 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
         LoopState(
             started_at=0.0,
             prepared_at=1_000.0,
-            prepared_snapshot=desired.name,
             applied_target_rate_gbps=0.1,
         ),
     )
@@ -2234,7 +2225,7 @@ def test_blocked_source_keeps_the_refresh_due(
     fnal = next(cell for cell in plans[0] if cell.dest == "T1_US_FNAL")  # type: ignore[attr-defined]
     assert fnal.n_jobs == 1
     assert len(fnal.file_slices) == 1
-    assert load_state(state_path(config), 1_000.0).prepared_snapshot == ""
+    assert load_state(state_path(config), 1_000.0).prepared_at is None
     _one_pass(
         config,
         [],
@@ -2245,7 +2236,7 @@ def test_blocked_source_keeps_the_refresh_due(
     )
     assert "/store/mc/old.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
     assert load_state(state_path(config), 1_060.0).pending_release[0].id == "9.0"
-    assert load_state(state_path(config), 1_060.0).prepared_snapshot == ""
+    assert load_state(state_path(config), 1_060.0).prepared_at is None
     _one_pass(
         config,
         [],
@@ -2255,7 +2246,7 @@ def test_blocked_source_keeps_the_refresh_due(
         desired=desired,
     )
     assert "/store/mc/new.root" in (cern / "job_0.csv").read_text(encoding="utf-8")
-    assert load_state(state_path(config), 1_120.0).prepared_snapshot == desired.name
+    assert load_state(state_path(config), 1_120.0).prepared_at == 1_120.0
 
 
 def _running_home(tmp_path: Path, rate_gbps: float = 0.1):
@@ -2310,3 +2301,108 @@ def _loop_yaml(
         matrix=fixtures_dir / "one_link.csv",
         submit={"prom_path": str(tmp_path / "prom")},
     )
+
+
+def _catalog(monkeypatch: pytest.MonkeyPatch, sizes: dict[str, int]) -> list[str]:
+    """Serve ``sizes[disk]`` files. Returns the disks as they are read."""
+    from tckestrel.replicas import FileRecord
+
+    read: list[str] = []
+
+    class Catalog:
+        def __init__(self, connection: object, progress: object = None) -> None:
+            return None
+
+        def disk_rse(self, site: str) -> str:
+            return f"{site}_Disk"
+
+        def iter_files(self, rse: str, regexp: str | None = None):
+            read.append(rse)
+            for index in range(sizes[rse]):
+                yield FileRecord(
+                    lfn=f"/store/mc/{rse}/new{index}.root",
+                    size_bytes=200_000_000_000,
+                    rse=rse,
+                )
+
+    class Conn:
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
+    monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
+    return read
+
+
+def _desired_links(*links: tuple[str, str]):
+    from tckestrel.desired import DesiredState
+    from tckestrel.matrix import Cell
+
+    return DesiredState(
+        name="2026-12-07T210000Z",
+        state="running",
+        reason="",
+        cells=tuple(Cell(source=s, dest=d, rate_gbps=0.1) for s, d in links),
+    )
+
+
+CERN_FNAL = ("T2_CH_CERN", "T1_US_FNAL")
+UCSD_KIT = ("T2_US_UCSD", "T1_DE_KIT")
+
+
+def test_an_edit_prepares_only_the_new_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.run import _running_cells
+
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/keep.root")
+    read = _catalog(monkeypatch, {"T2_US_UCSD_Disk": 5})
+    cells = _running_cells(config, _desired_links(CERN_FNAL, UCSD_KIT))
+    assert read == ["T2_US_UCSD_Disk"]
+    assert [len(cell.file_slices) for cell in cells] == [1, 1]
+    kept = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    assert "/store/mc/keep.root" in kept.read_text(encoding="utf-8")
+
+
+def test_a_link_that_leaves_and_returns_gets_fresh_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.run import _running_cells
+
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/old.root")
+    _catalog(monkeypatch, {"T2_US_UCSD_Disk": 5, "T2_CH_CERN_Disk": 5})
+    job = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    _running_cells(config, _desired_links(UCSD_KIT))
+    assert not job.exists()
+    _running_cells(config, _desired_links(CERN_FNAL))
+    assert "/store/mc/T2_CH_CERN_Disk/new0.root" in job.read_text(encoding="utf-8")
+
+
+def test_a_short_source_does_not_block_the_refresh_of_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel.controller import LoopState
+    from tckestrel.run import _running_cells
+
+    config = _running_home(tmp_path)
+    _write_complete_list(tmp_path, "/store/mc/keep.root")
+    _catalog(monkeypatch, {"T2_CH_CERN_Disk": 0, "T2_US_UCSD_Disk": 5})
+    state = LoopState(started_at=0.0)
+    cells = _running_cells(
+        config,
+        _desired_links(CERN_FNAL, UCSD_KIT),
+        refresh=True,
+        state=state,
+        now=5_000.0,
+    )
+    lists = tmp_path / "prepare"
+    assert "/store/mc/keep.root" in (
+        lists / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert "new0.root" in (
+        lists / "T2_US_UCSD__T1_DE_KIT" / "job_0.csv"
+    ).read_text(encoding="utf-8")
+    assert [len(cell.file_slices) for cell in cells] == [1, 1]
+    assert state.prepared_at == 5_000.0

@@ -13,8 +13,11 @@ matrix: matrix.csv
 # site_map: site_map.csv
 # CMS site to Rucio RSE, used when a job list has no rse column.
 
-# state and reason belong on a desired snapshot: running, paused, or stopped.
-# The seed omits them. The first start writes state: running and reason: start.
+# This file and matrix.csv can be edited while tckestrel run is up. See
+# tckestrel diff. state is running, paused (leave the queue as it is), or
+# stopped (remove every job). reason is a note saved with each version.
+state: running
+# reason: start
 
 # Flow id on each XRootD open. XrdCl sends it as the scitag.flow CGI.
 # (expId << 6) | activityId. CMS Data Challenge is 196.

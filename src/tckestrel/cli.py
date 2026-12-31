@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,11 +15,30 @@ from tckestrel.campaign import CampaignError
 from tckestrel.backends.condor import CondorError
 from tckestrel.scheduler import JobRecord, open_backend, worker_node
 from tckestrel.config import Config, ConfigError
-from tckestrel.desired import DesiredError, open_campaign
-from tckestrel.home import HomeError
-from tckestrel.run import run_command
+from tckestrel.desired import (
+    DesiredError,
+    DesiredState,
+    controller_settings,
+    latest_name,
+    load_live,
+    load_version,
+    open_campaign,
+    read_live,
+    read_version,
+    restore_version,
+    version_names,
+)
+from tckestrel.home import HomeError, controller_path, controlroom, remember_home
+from tckestrel.controller import bps_to_gbps, cell_key, chirp_rate, jobs_in_queue
+from tckestrel.run import load_state, run_command, state_path
 from tckestrel.matrix import MatrixError
-from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing
+from tckestrel.plan import (
+    PlanError,
+    PlannedCell,
+    build_plan,
+    has_missing,
+    rates_for_cell,
+)
 from tckestrel.prom_read import attach_prom
 
 HEADERS = (
@@ -74,7 +94,7 @@ def format_table(rows: list[PlannedCell], *, uncapped: bool = False) -> str:
 
 
 def _campaign(config_path: str | None) -> Config:
-    """The snapshot ``latest`` names, or the seed when that link is absent."""
+    """The version in force, or the home files before the first run."""
     return open_campaign(config_path)
 
 
@@ -175,23 +195,204 @@ def _cmd_jobs(config_path: str | None) -> int:
     return 0
 
 
-def _cmd_desired(action: str, config_path: str | None) -> int:
-    from tckestrel.desired import commit_draft, open_draft
+def _live_campaign(config_path: str | None) -> Config:
+    """The home files as they are now, whether or not they are in force."""
+    home = remember_home()
+    active = latest_name(controlroom(home))
+    current = None if active is None else open_campaign(config_path)
+    config = load_live(home, controller_path(home, config_path), current).config
+    assert config is not None
+    return config
 
+
+def _table(rows: list[tuple[str, ...]]) -> str:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return "\n".join(
+        "  ".join(field.ljust(widths[i]) for i, field in enumerate(row)).rstrip()
+        for row in rows
+    )
+
+
+def _link_jobs(desired: DesiredState | None) -> dict[tuple[str, str], tuple[float, int | None]]:
+    """Rate and job count of each link. The count is ``None`` when uncapped."""
+    if desired is None or desired.config is None:
+        return {}
+    links: dict[tuple[str, str], tuple[float, int | None]] = {}
+    for cell in desired.cells:
+        rates = rates_for_cell(cell.rate_gbps, desired.config)
+        links[(cell.source, cell.dest)] = (
+            cell.rate_gbps,
+            None if rates is None else len(rates),
+        )
+    return links
+
+
+def format_diff(
+    old: DesiredState | None,
+    new: DesiredState,
+    old_settings: dict[str, object],
+    new_settings: dict[str, object],
+) -> str:
+    before, after = _link_jobs(old), _link_jobs(new)
+    lines: list[str] = []
+    rows: list[tuple[str, ...]] = []
+    for link in sorted(before.keys() | after.keys()):
+        if before.get(link) == after.get(link):
+            continue
+        old_rate, old_jobs = before.get(link, (0.0, 0))
+        new_rate, new_jobs = after.get(link, (0.0, 0))
+        mark = "+" if link not in before else "-" if link not in after else "~"
+        jobs = (
+            f"{'?' if old_jobs is None else old_jobs} -> "
+            f"{'?' if new_jobs is None else new_jobs}"
+        )
+        rows.append(
+            (mark, link[0], link[1], f"{old_rate:.12g} -> {new_rate:.12g} Gbps", f"{jobs} jobs")
+        )
+    if rows:
+        lines.append(_table(rows))
+    changed = [
+        key
+        for key in sorted(old_settings.keys() | new_settings.keys())
+        if old_settings.get(key) != new_settings.get(key)
+    ]
+    for key in changed:
+        lines.append(f"~ {key}: {old_settings.get(key, 'unset')} -> {new_settings.get(key, 'unset')}")
+    if not lines:
+        return "no changes"
+    totals = [
+        "?" if any(jobs is None for _rate, jobs in links.values())
+        else str(sum(jobs or 0 for _rate, jobs in links.values()))
+        for links in (before, after)
+    ]
+    rate = [sum(rate for rate, _jobs in links.values()) for links in (before, after)]
+    lines.append(
+        f"total: {len(before)} -> {len(after)} links, "
+        f"{rate[0]:.12g} -> {rate[1]:.12g} Gbps, {totals[0]} -> {totals[1]} jobs"
+    )
+    if old is not None:
+        if "plan.target_rate_gbps" in changed:
+            lines.append("plan.target_rate_gbps changed: every queued job is replaced")
+        elif any(key.split(".")[0] not in ("state", "reason") for key in changed):
+            lines.append("queued jobs keep their settings; new jobs use the new ones")
+    if new.state != "running":
+        lines.append(
+            "state is paused: nothing is submitted or removed"
+            if new.state == "paused"
+            else "state is stopped: every job is removed"
+        )
+    return "\n".join(lines)
+
+
+def _cmd_diff(config_path: str | None) -> int:
+    """Compare the home files with the version in force."""
     try:
-        config = open_campaign(config_path)
-        path = open_draft(config) if action == "new" else commit_draft(config)
+        home = remember_home()
+        controller = controller_path(home, config_path)
+        root = controlroom(home)
+        name = latest_name(root)
+        old = None if name is None else load_version(root, name, home=home)
+        new = load_live(home, controller, None if old is None else old.config)
+        settings = (
+            {} if name is None else controller_settings(read_version(root, name).controller)
+        )
+        text = format_diff(
+            old, new, settings, controller_settings(read_live(home, controller).controller)
+        )
     except (ConfigError, HomeError, DesiredError) as exc:
-        _log_error("desired", exc)
+        _log_error("diff", exc)
         return 2
-    print(path)
+    print(text)
+    return 0
+
+
+def _cmd_rollback(version: str | None, config_path: str | None) -> int:
+    try:
+        home = remember_home()
+        name, backups = restore_version(home, controller_path(home, config_path), version)
+        state = load_version(controlroom(home), name, home=home).state
+    except (ConfigError, HomeError, DesiredError) as exc:
+        _log_error("rollback", exc)
+        return 2
+    for path in backups:
+        print(f"kept your unsaved edit as {path.name}")
+    print(f"restored {name} (state {state}); a running controller adopts it in about two passes")
+    return 0
+
+
+def _live_state(home: Path, controller: Path, name: str, current: Config | None) -> str:
+    try:
+        if read_live(home, controller) == read_version(controlroom(home), name):
+            return "in force"
+        load_live(home, controller, current)
+    except (ConfigError, DesiredError) as exc:
+        return f"REJECTED: {exc}"
+    return "edited, not in force yet (see tckestrel diff)"
+
+
+def format_links(
+    desired: DesiredState, jobs: list[JobRecord], stopped: dict[str, str]
+) -> str:
+    """One row per matrix link, with what the queue holds for it."""
+    by_link: dict[tuple[str, str], list[JobRecord]] = {}
+    for job in jobs_in_queue(jobs):
+        by_link.setdefault((job.source, job.dest), []).append(job)
+    rows: list[tuple[str, ...]] = [
+        ("source", "dest", "target_gbps", "achieved_gbps", "X", "running", "idle", "held", "note")
+    ]
+    for (source, dest), (target, count) in sorted(_link_jobs(desired).items()):
+        queued = by_link.get((source, dest), [])
+        status = Counter(job.status for job in queued)
+        rate = chirp_rate(queued)
+        rows.append(
+            (
+                source,
+                dest,
+                f"{target:.12g}",
+                "-" if rate is None else f"{bps_to_gbps(rate.achieved_bps):.3g}",
+                "?" if count is None else str(count),
+                str(status["Running"]),
+                str(status["Idle"]),
+                str(status["Held"]),
+                stopped.get(cell_key(source, dest), ""),
+            )
+        )
+    return _table(rows)
+
+
+def _cmd_status(config_path: str | None) -> int:
+    try:
+        home = remember_home()
+        root = controlroom(home)
+        name = latest_name(root)
+        if name is None:
+            print("no version in force; tckestrel run has not started here")
+            return 0
+        desired = load_version(root, name, home=home)
+        config = desired.config
+        assert config is not None
+        live = _live_state(home, controller_path(home, config_path), name, config)
+        print(f"version  {name}  {desired.state}  {desired.reason}".rstrip())
+        print(f"files    {live}")
+        path = state_path(config)
+        if path.is_file():
+            print(f"state saved {max(0, int(time.time() - path.stat().st_mtime))} s ago")
+        print("history  " + "  ".join(version_names(root)[-5:]))
+        jobs = attach_prom(
+            open_backend(config).query(config.campaign_id), config.submit.prom_path
+        )
+    except (ConfigError, HomeError, DesiredError, CondorError, OSError) as exc:
+        _log_error("status", exc)
+        return 1
+    print()
+    print(format_links(desired, jobs, load_state(path, time.time()).stopped))
     return 0
 
 
 def _cmd_dry_run(config_path: str | None) -> int:
-    """Print the plan. Do not query the database, write lists, or submit."""
+    """Print the plan for the home files. Do not query the database or submit."""
     try:
-        config = _campaign(config_path)
+        config = _live_campaign(config_path)
         rows = build_plan(config)
     except (ConfigError, HomeError, DesiredError, MatrixError, CampaignError, PlanError) as exc:
         _log_error("run", exc)
@@ -281,7 +482,7 @@ def build_parser() -> argparse.ArgumentParser:
         "-c",
         "--config",
         default=None,
-        help="seed controller YAML (default: $TCKESTREL_HOME/controller.yaml)",
+        help="controller YAML (default: $TCKESTREL_HOME/controller.yaml)",
     )
 
     run = sub.add_parser(
@@ -309,20 +510,26 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[config, _log_level_parser()],
         help="query campaign jobs on the schedd",
     )
-    desired = sub.add_parser(
-        "desired",
-        help="open or publish a controller snapshot",
-    )
-    desired_sub = desired.add_subparsers(dest="desired_command", required=True)
-    desired_sub.add_parser(
-        "new",
+    sub.add_parser(
+        "diff",
         parents=[config, _log_level_parser()],
-        help="copy latest into a draft you can edit",
+        help="show what the edited home files would change",
     )
-    desired_sub.add_parser(
-        "commit",
+    sub.add_parser(
+        "status",
         parents=[config, _log_level_parser()],
-        help="point latest at the draft",
+        help="show the version in force and each link's jobs",
+    )
+    rollback = sub.add_parser(
+        "rollback",
+        parents=[config, _log_level_parser()],
+        help="copy an earlier version back over the home files",
+    )
+    rollback.add_argument(
+        "version",
+        nargs="?",
+        default=None,
+        help="saved version (default: the one before the version in force)",
     )
     return parser
 
@@ -358,7 +565,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config)
-    if args.command == "desired":
-        return _cmd_desired(args.desired_command, args.config)
+    if args.command == "diff":
+        return _cmd_diff(args.config)
+    if args.command == "status":
+        return _cmd_status(args.config)
+    if args.command == "rollback":
+        return _cmd_rollback(args.version, args.config)
     parser.error(f"unknown command: {args.command}")
     return 2

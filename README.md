@@ -22,7 +22,7 @@ On the schedd host, follow [## systemd](#systemd). Puppet installs the unit late
 
 A production install (`uv sync`) uses the site HTCondor binaries. File lists and the `root://` path come from the Rucio database through `oracledb`. The database credentials are `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD`, and `TCKESTREL_RUCIO_DB_DSN`. HTCondor is imported when `run`, `run --test`, or `jobs` talks to a local schedd.
 
-YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). `TCKESTREL_HOME` is the campaign directory. Relative paths resolve against that home. `$HOME` and `~` are expanded. `-c` / `--config` names the seed file. `tckestrel run --config seed.yaml` still reads `$TCKESTREL_HOME/matrix.csv`.
+YAML is nested under `plan` / `payload` / `submit` / `auth` / `loop`. Every key is documented in [docs/configuration.md](docs/configuration.md). `TCKESTREL_HOME` is the campaign directory. Relative paths resolve against that home. `$HOME` and `~` are expanded. `-c` / `--config` names another controller file, as in `tckestrel run --config other.yaml`. The matrix is always `$TCKESTREL_HOME/matrix.csv`.
 
 ```yaml
 campaign_id: cern-fnal
@@ -59,13 +59,15 @@ tckestrel COMMAND -c/--config YAML
 |---|---|
 | `run` | Hold the queue and write both `.prom` files (`tckestrel.prom` and `tckestrel_loop_<campaign_id>.prom`) |
 | `jobs` | Query the campaign on the schedd |
-| `desired new` / `desired commit` | Open a draft of `latest`, then publish it |
+| `diff` | Show what the edited `controller.yaml` and `matrix.csv` would change |
+| `status` | Show the version in force and each link's jobs |
+| `rollback [VERSION]` | Copy an earlier version back over the two files |
 
 One `tckestrel run` holds `run/tckestrel.lock` until it exits. A second `tckestrel run` exits 2. The matrix selects cells.
 
 | Flag | Commands | Notes |
 |---|---|---|
-| `--dry-run` | run | Print cells, `X`, and file-list counts, then exit. No database query and no submit |
+| `--dry-run` | run | For the files as edited, print cells, `X`, and file-list counts, then exit. No database query and no submit |
 | `--test` | run | Check the Rucio database and a condor query, then exit |
 | `--validate` | run | `xrdhover validate job.json` at submit |
 
@@ -77,7 +79,7 @@ uv run tckestrel run
 uv run tckestrel jobs
 ```
 
-`tckestrel run` seeds `controlroom/latest` when that link is missing, then follows the snapshot. `state` is `running`, `paused`, or `stopped`. A rejected snapshot leaves the previous one in force. The first failure exits 2. Edits go through `tckestrel desired new` and `tckestrel desired commit`. The contract is [docs/configuration.md](docs/configuration.md).
+To change a running campaign, edit `controller.yaml` and `matrix.csv` in the home. `tckestrel run` adopts an edit that is valid and unchanged since the previous pass, and saves each adopted version under `controlroom/`. A bad edit is logged and leaves the version in force. `state` is `running`, `paused`, or `stopped`. There is no confirmation step, so run `tckestrel diff` before a large edit. The contract is [docs/configuration.md](docs/configuration.md).
 
 `tckestrel run` writes the textfile directory when it runs on the schedd. node_exporter on that host serves it. CMS monitoring stores that scrape as `job=si`. [docs/monitoring.md](docs/monitoring.md).
 
@@ -149,15 +151,15 @@ UV_PYTHON_INSTALL_DIR=/home/grid/rchauhan/.local/share/uv/python \
   /home/grid/rchauhan/.local/bin/uv sync --no-dev --python 3.12
 ```
 
-Then start the run command again. `git pull` follows the branch that is checked out. `tckestrel.env` is gitignored, so a pull leaves it in place. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. Restarting leaves `controlroom/latest` where it is. A controller change opens a draft, edits it, and publishes it:
+Then start the run command again. `git pull` follows the branch that is checked out. `tckestrel.env` is gitignored, so a pull leaves it in place. If you edited code in this checkout and have not committed, skip `git pull` and run the `uv sync` line. A restart resumes the version in force. To change the campaign, edit the two files in the home while the controller runs, and check the effect with:
 
 ```sh
 cd /home/grid/rchauhan/tckestrel
-TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel desired new
-TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel desired commit
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel diff
+TCKESTREL_HOME=/home/grid/rchauhan/campaign .venv/bin/tckestrel status
 ```
 
-The run reads the snapshot `latest` names. It writes the file lists under `prepare/` from the database. Do not copy a file-list directory into the checkout.
+The run writes the file lists under `prepare/` from the database. Do not copy a file-list directory into the checkout.
 
 Watch the queue from a second shell. No `PATH` and no `uv`:
 

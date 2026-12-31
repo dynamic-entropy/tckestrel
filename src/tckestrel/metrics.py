@@ -228,6 +228,7 @@ def encode_loop_metrics(
     campaign_id: str,
     *,
     submits_last_minute: int,
+    config_rejected: bool = False,
 ) -> str:
     """Prometheus text for one control tick. One series per matrix cell."""
     lines: list[str] = []
@@ -299,6 +300,13 @@ def encode_loop_metrics(
             f"tckestrel_loop_submits_per_minute{_loop_labels(campaign_id=campaign_id)} {submits_last_minute}"
         ],
     )
+    emit(
+        "tckestrel_loop_config_rejected",
+        "1 while controller.yaml or matrix.csv in the home is rejected.",
+        [
+            f"tckestrel_loop_config_rejected{_loop_labels(campaign_id=campaign_id)} {int(config_rejected)}"
+        ],
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -322,7 +330,10 @@ def write_tick_metrics(
     write_metrics_file(
         decision,
         encode_loop_metrics(
-            actions, config.campaign_id, submits_last_minute=recent
+            actions,
+            config.campaign_id,
+            submits_last_minute=recent,
+            config_rejected=state.config_rejected,
         ),
     )
     return inventory, decision
