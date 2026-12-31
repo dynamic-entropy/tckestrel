@@ -91,6 +91,7 @@ def _spec(tmp_path: Path) -> JobSpec:
         source="T2_CH_CERN",
         run_id="test-6cell/T2_CH_CERN__T1_US_FNAL",
         job_id="job.0",
+        rate_gbps=0.1,
         payload=tmp_path / "xrdhover",
         cmssw=DEFAULT_CMSSW,
     )
@@ -109,7 +110,7 @@ def test_submit_module_does_not_import_condor() -> None:
     assert "tckestrel.backends.condor" not in source
 
 
-def _condor_row_fields(line: str, columns: int = 7) -> list[str]:
+def _condor_row_fields(line: str, columns: int = 8) -> list[str]:
     """Split one queue-from row the way condor_submit does.
 
     The default separators are comma, space, and tab. A row that contains
@@ -169,7 +170,7 @@ def test_batch_text_keeps_each_slot_on_its_own_row(tmp_path: Path) -> None:
     assert sum(line.startswith("universe") for line in lines) == 1
     queue = [line for line in lines if line.startswith("queue")]
     assert queue == [
-        "queue idir, source, dest, runid, jobid, wall, idx from " + str(rows_path)
+        "queue idir, source, dest, runid, jobid, wall, idx, rate from " + str(rows_path)
     ]
     assert item("initialdir") == "$(idir)"
     assert item("executable") == "$(idir)/run_xrdhover.sh"
@@ -195,6 +196,7 @@ def test_batch_text_keeps_each_slot_on_its_own_row(tmp_path: Path) -> None:
         scoped_job_id(first.run_id, first.campaign_id, 0),
         "134",
         "0",
+        "0.1",
     ]
     assert parsed[1] == [
         str(second_dir),
@@ -204,6 +206,7 @@ def test_batch_text_keeps_each_slot_on_its_own_row(tmp_path: Path) -> None:
         scoped_job_id(second.run_id, second.campaign_id, 7),
         "164",
         "7",
+        "0.1",
     ]
 
 
@@ -406,7 +409,7 @@ def test_batch_header_contract(tmp_path: Path) -> None:
     assert "accounting_group" not in items
     assert items["environment"] == '"TCKESTREL_INDEX=$(idx)"'
     assert text.splitlines()[-1] == (
-        "queue idir, source, dest, runid, jobid, wall, idx from "
+        "queue idir, source, dest, runid, jobid, wall, idx, rate from "
         + str(tmp_path / "rows")
     )
     fields = _condor_row_fields(rows.splitlines()[0])
@@ -478,6 +481,8 @@ def test_submit_cell_records_the_requested_index(
     assert _items(text)["+MaxWallTimeMins"] == "$(wall)"
     assert fields[5] == "164"
     assert fields[6] == "1"
+    assert fields[7] == "0.1"
+    assert _items(text)["+TckestrelRateGbps"] == "$(rate)"
     assert "files_$(idx).txt" in text
     assert "files_0.txt" not in text
     assert fields[4] == "T2_CH_CERN__T1_US_FNAL__x__1"
@@ -498,6 +503,7 @@ def test_batch_header_includes_proxy(tmp_path: Path) -> None:
         source="S",
         run_id="c/S__T1_US_FNAL",
         job_id="1",
+        rate_gbps=0.1,
         proxy=proxy,
     )
     items = _header(spec, tmp_path / "rows")
@@ -514,6 +520,7 @@ def test_batch_header_includes_xrd_loglevel(tmp_path: Path) -> None:
         source="S",
         run_id="c/S__T1_US_FNAL",
         job_id="1",
+        rate_gbps=0.1,
         xrd_loglevel="Debug",
     )
     items = _header(spec, tmp_path / "rows")
@@ -529,6 +536,7 @@ def test_batch_header_includes_accounting_group(tmp_path: Path) -> None:
         source="S",
         run_id="c/S__T1_US_FNAL",
         job_id="1",
+        rate_gbps=0.1,
         accounting_group="group_CMS.analysis",
     )
     items = _header(spec, tmp_path / "rows")
@@ -545,6 +553,7 @@ def test_bare_accounting_group_sets_group_user(tmp_path: Path) -> None:
         source="S",
         run_id="c/S__T1_UK_RAL",
         job_id="1",
+        rate_gbps=0.1,
         accounting_group="highprio",
         accounting_group_user="rchauhan",
     )
@@ -563,6 +572,7 @@ def test_batch_header_uses_spec_arch(tmp_path: Path) -> None:
         source="S",
         run_id="c/S__T1_US_FNAL",
         job_id="1",
+        rate_gbps=0.1,
         arch="aarch64",
         opsys="LINUX",
     )
@@ -661,7 +671,6 @@ def test_job_from_q_fields_undefined_chirp() -> None:
     assert job.chirp_achieved_rate is None
     assert job.chirp_target_rate is None
     assert job.chirp_bytes_total is None
-    assert job.chirp_wall_s is None
     assert job.glidein_site is None
     assert job.memory_usage_mb is None
     assert job.hold_reason is None
@@ -692,6 +701,7 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "3.1",
             "180.2",
             "undefined",
+            "0.4",
             "undefined",
             "undefined",
             "slot1@wn-a.example",
@@ -744,6 +754,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "undefined",
             "127",
             "undefined",
+            "0.1",
             "1700000000",
             "undefined",
             "undefined",
@@ -754,6 +765,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
     assert job.status == "Held"
     assert job.hold_reason_code == 34
     assert job.exit_code == 127
+    assert job.rate_gbps == 0.1
     assert job.job_start_date == 1700000000
     assert job.hold_reason == "Error from slot1: job used too much memory"
     assert job.request_memory_mb == 1024
@@ -1413,6 +1425,7 @@ def test_recording_query_and_remove() -> None:
                 source="T2_CH_CERN",
                 run_id="camp/T2_CH_CERN__T1_US_FNAL",
                 job_id="a",
+                rate_gbps=0.1,
             )
         ]
     )
@@ -1426,6 +1439,7 @@ def test_recording_query_and_remove() -> None:
                 source="T2_CH_CERN",
                 run_id="camp/T2_CH_CERN__T1_DE_KIT",
                 job_id="b",
+                rate_gbps=0.1,
             )
         ]
     )
@@ -1439,6 +1453,7 @@ def test_recording_query_and_remove() -> None:
                 source="T2_CH_CERN",
                 run_id="other/T2_CH_CERN__T1_US_FNAL",
                 job_id="c",
+                rate_gbps=0.1,
             )
         ]
     )
@@ -1480,6 +1495,7 @@ def test_submit_logs_pool_and_name(
         source="T2_CH_CERN",
         run_id="cern-fnal/T2_CH_CERN__T1_US_FNAL",
         job_id="cern-fnal/T2_CH_CERN__T1_US_FNAL__0",
+        rate_gbps=0.1,
         max_wall_time_mins=134,
     )
     sub = batch_paths(spec)[0]

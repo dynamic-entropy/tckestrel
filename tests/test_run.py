@@ -4,7 +4,7 @@ import shutil
 import signal
 from pathlib import Path
 
-from helpers import dump_controller, set_x509_proxy, snapshot_controller
+from helpers import dump_controller, set_state, set_x509_proxy, snapshot_controller
 from tckestrel.payload import Payload
 from tckestrel.rucio_backend import MappingBackend
 from tckestrel.run import run_command
@@ -59,6 +59,7 @@ def _rendered(source: str, dest: str, index: int) -> object:
             campaign_id="x",
             run_id=f"{source}__{dest}",
             job_id=str(index),
+            rate_gbps=0.1,
             proc_index=index,
             max_wall_time_mins=134,
         )
@@ -125,8 +126,6 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
 ) -> None:
     from contextlib import contextmanager
 
-    from helpers import publish_snapshot
-
     held = {"depth": 0}
     real_lock = __import__("tckestrel.run", fromlist=["_prepare_lock"])._prepare_lock
 
@@ -143,7 +142,6 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
         assert held["depth"] == 0
         signal.raise_signal(signal.SIGTERM)
 
-    desired = tmp_path / "controlroom"
     lists = tmp_path / "prepare"
     lists.mkdir()
     yaml_path = dump_controller(
@@ -151,12 +149,7 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
         matrix=fixtures_dir / "one_link.csv",
         submit={"prom_path": str(tmp_path / "prom")},
     )
-    publish_snapshot(
-        desired,
-        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
-        controller_text=snapshot_controller(yaml_path, state="paused", reason="hold"),
-        stamp="2026-12-03T120000Z",
-    )
+    set_state(yaml_path, "paused", "hold")
     monkeypatch.setattr("tckestrel.run._prepare_lock", counting)
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: object())
     monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
@@ -488,9 +481,6 @@ def test_run_once_starts_from_the_seed(
 def test_a_paused_snapshot_applies_when_links_csv_is_missing(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from helpers import publish_snapshot
-
-    desired = tmp_path / "controlroom"
     lists = tmp_path / "prepare"
     lists.mkdir()
     yaml_path = dump_controller(
@@ -498,12 +488,7 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
         matrix=fixtures_dir / "one_link.csv",
         submit={"prom_path": str(tmp_path / "prom")},
     )
-    publish_snapshot(
-        desired,
-        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
-        controller_text=snapshot_controller(yaml_path, state="paused", reason="hold"),
-        stamp="2026-12-03T120000Z",
-    )
+    set_state(yaml_path, "paused", "hold")
     seen: list[str] = []
 
     def one_pass(*args: object, **kwargs: object) -> None:
@@ -527,19 +512,12 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
 def test_run_once_paused_does_not_prepare_or_submit(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from helpers import publish_snapshot
-
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "one_link.csv",
         submit={"prom_path": str(tmp_path / "prom")},
     )
-    publish_snapshot(
-        tmp_path / "controlroom",
-        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
-        controller_text=snapshot_controller(yaml_path, state="paused", reason="hold"),
-        stamp="2026-12-05T120000Z",
-    )
+    set_state(yaml_path, "paused", "hold")
 
     def explode(*args: object, **kwargs: object) -> None:
         raise AssertionError("prepared or submitted")
@@ -560,20 +538,13 @@ def test_run_once_paused_does_not_prepare_or_submit(
 def test_run_once_stopped_removes_the_campaign(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from helpers import publish_snapshot
-
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         campaign_id="camp",
         matrix=fixtures_dir / "one_link.csv",
         submit={"prom_path": str(tmp_path / "prom")},
     )
-    publish_snapshot(
-        tmp_path / "controlroom",
-        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
-        controller_text=snapshot_controller(yaml_path, state="stopped", reason="drain"),
-        stamp="2026-12-05T120000Z",
-    )
+    set_state(yaml_path, "stopped", "drain")
     backend = _Backend()
 
     def explode(*args: object, **kwargs: object) -> None:
@@ -596,19 +567,12 @@ def test_run_once_stopped_removes_the_campaign(
 def test_run_once_stopped_dry_run_does_not_contact_the_schedd(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from helpers import publish_snapshot
-
     yaml_path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "one_link.csv",
         submit={"prom_path": str(tmp_path / "prom")},
     )
-    publish_snapshot(
-        tmp_path / "controlroom",
-        matrix_text="source,T1_US_FNAL\nT2_CH_CERN,0.1\n",
-        controller_text=snapshot_controller(yaml_path, state="stopped", reason="drain"),
-        stamp="2026-12-05T120000Z",
-    )
+    set_state(yaml_path, "stopped", "drain")
 
     def explode(*args: object, **kwargs: object) -> None:
         raise AssertionError("contacted the schedd")
@@ -699,21 +663,12 @@ def test_paused_pass_does_not_submit_or_remove(
 def test_stopped_then_paused_does_not_remove_again(
     tmp_path: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from helpers import publish_snapshot
-
-    desired = tmp_path / "controlroom"
-    matrix = "source,T1_US_FNAL\nT2_CH_CERN,0.1\n"
     yaml_path = _loop_yaml(
         tmp_path,
         fixtures_dir,
         campaign_id="camp",
     )
-    publish_snapshot(
-        desired,
-        matrix_text=matrix,
-        controller_text=snapshot_controller(yaml_path, state="stopped", reason="drain"),
-        stamp="2026-12-03T120000Z",
-    )
+    set_state(yaml_path, "stopped", "drain")
     backend = _Backend(
         [
             JobRecord(
@@ -723,7 +678,7 @@ def test_stopped_then_paused_does_not_remove_again(
                 source="T2_CH_CERN",
                 campaign_id="camp",
                 run_id="T2_CH_CERN__T1_US_FNAL",
-                job_id="T2_CH_CERN__T1_US_FNAL__0",
+                job_id="T2_CH_CERN__T1_US_FNAL__x__0",
             )
         ]
     )
@@ -766,7 +721,7 @@ def test_stopped_pass_removes_the_campaign(
         source="T2_CH_CERN",
         campaign_id="camp",
         run_id="T2_CH_CERN__T1_US_FNAL",
-        job_id="T2_CH_CERN__T1_US_FNAL__0",
+        job_id="T2_CH_CERN__T1_US_FNAL__x__0",
     )
     backend = _Backend([job])
     config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
@@ -797,7 +752,7 @@ def test_stopped_pass_logs_the_cell_and_a_later_pass_does_not_remove(
         source="T2_CH_CERN",
         campaign_id="camp",
         run_id="T2_CH_CERN__T1_US_FNAL",
-        job_id="T2_CH_CERN__T1_US_FNAL__0",
+        job_id="T2_CH_CERN__T1_US_FNAL__x__0",
     )
     backend = _Backend([job])
     config = load_config(str(_loop_yaml(tmp_path, fixtures_dir, campaign_id="camp")))
@@ -1478,7 +1433,7 @@ def test_refresh_does_not_assign_a_queued_jobs_lfn_to_another_index(
                     source="T2_CH_CERN",
                     campaign_id=config.campaign_id,
                     run_id="T2_CH_CERN__T1_US_FNAL",
-                    job_id="T2_CH_CERN__T1_US_FNAL__0",
+                    job_id="T2_CH_CERN__T1_US_FNAL__x__0",
                 )
             ]
         ),
@@ -1596,7 +1551,6 @@ def test_missing_submitted_list_is_removed_then_prepared(
         LoopState(
             started_at=0.0,
             prepared_at=1_000.0,
-            applied_target_rate_gbps=0.1,
         ),
     )
     backend = _Backend(
@@ -1608,7 +1562,7 @@ def test_missing_submitted_list_is_removed_then_prepared(
                 source="T2_CH_CERN",
                 campaign_id=config.campaign_id,
                 run_id="T2_CH_CERN__T1_US_FNAL",
-                job_id="T2_CH_CERN__T1_US_FNAL__0",
+                job_id="T2_CH_CERN__T1_US_FNAL__x__0",
             ),
             JobRecord(
                 id="4.0",
@@ -1617,7 +1571,7 @@ def test_missing_submitted_list_is_removed_then_prepared(
                 source="T2_US_UCSD",
                 campaign_id=config.campaign_id,
                 run_id="T2_US_UCSD__T1_DE_KIT",
-                job_id="T2_US_UCSD__T1_DE_KIT__0",
+                job_id="T2_US_UCSD__T1_DE_KIT__x__0",
             ),
         ]
     )
@@ -1730,7 +1684,7 @@ def test_unreadable_list_stays_when_the_remove_fails(
                 source="T2_CH_CERN",
                 campaign_id=config.campaign_id,
                 run_id="T2_CH_CERN__T1_US_FNAL",
-                job_id="T2_CH_CERN__T1_US_FNAL__0",
+                job_id="T2_CH_CERN__T1_US_FNAL__x__0",
             )
         ]
     )
@@ -1825,7 +1779,7 @@ def test_a_short_remove_count_leaves_that_source_unprepared(
                 source="T2_CH_CERN",
                 campaign_id=config.campaign_id,
                 run_id="T2_CH_CERN__T1_US_FNAL",
-                job_id="T2_CH_CERN__T1_US_FNAL__0",
+                job_id="T2_CH_CERN__T1_US_FNAL__x__0",
             )
         ]
     )
@@ -1920,7 +1874,7 @@ def test_pending_release_is_saved_before_the_next_queue_query(
                 source="T2_CH_CERN",
                 campaign_id=config.campaign_id,
                 run_id="T2_CH_CERN__T1_US_FNAL",
-                job_id="T2_CH_CERN__T1_US_FNAL__0",
+                job_id="T2_CH_CERN__T1_US_FNAL__x__0",
             )
         ]
     )
@@ -2030,7 +1984,6 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
         LoopState(
             started_at=0.0,
             prepared_at=1_000.0,
-            applied_target_rate_gbps=0.1,
         ),
     )
     backend = Keeps(
@@ -2042,7 +1995,7 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
                 source="T2_CH_CERN",
                 campaign_id=config.campaign_id,
                 run_id="T2_CH_CERN__T1_US_FNAL",
-                job_id="T2_CH_CERN__T1_US_FNAL__0",
+                job_id="T2_CH_CERN__T1_US_FNAL__x__0",
             )
         ]
     )
@@ -2190,7 +2143,7 @@ def test_blocked_source_keeps_the_refresh_due(
         source="T2_CH_CERN",
         campaign_id=config.campaign_id,
         run_id="T2_CH_CERN__T1_US_FNAL",
-        job_id="T2_CH_CERN__T1_US_FNAL__0",
+        job_id="T2_CH_CERN__T1_US_FNAL__x__0",
     )
     ucsd_job = JobRecord(
         id="4.0",
@@ -2199,7 +2152,7 @@ def test_blocked_source_keeps_the_refresh_due(
         source="T2_US_UCSD",
         campaign_id=config.campaign_id,
         run_id="T2_US_UCSD__T1_DE_KIT",
-        job_id="T2_US_UCSD__T1_DE_KIT__0",
+        job_id="T2_US_UCSD__T1_DE_KIT__x__0",
     )
     backend = Once([cern_job, ucsd_job])
     cern = tmp_path / "prepare" / "T2_CH_CERN__T1_US_FNAL"

@@ -82,41 +82,6 @@ def test_attach_prom_leaves_a_file_without_a_rate(tmp_path: Path) -> None:
     assert filled.chirp_achieved_rate == 9.0
 
 
-def test_cleanup_keeps_another_campaign(tmp_path: Path) -> None:
-    ours = tmp_path / "xrdhover_T2_CH_CERN__T1_UK_RAL__3.prom"
-    theirs = tmp_path / "xrdhover_T2_US_UCSD__T1_DE_KIT__0.prom"
-    ours.write_text("x\n", encoding="utf-8")
-    theirs.write_text("x\n", encoding="utf-8")
-    deleted = cleanup_prom_files(
-        tmp_path,
-        set(),
-        only_run_ids=("T2_CH_CERN__T1_UK_RAL",),
-    )
-    assert deleted == [ours]
-    assert not ours.exists()
-    assert theirs.is_file()
-
-
-def test_cleanup_keeps_the_same_link_for_another_campaign(tmp_path: Path) -> None:
-    run = "T2_CH_CERN__T1_UK_RAL"
-    ours = tmp_path / f"xrdhover_{run}__x__3.prom"
-    theirs = tmp_path / f"xrdhover_{run}__other__0.prom"
-    unseen = tmp_path / f"xrdhover_{run}__1.prom"
-    ours.write_text("x\n", encoding="utf-8")
-    theirs.write_text("x\n", encoding="utf-8")
-    unseen.write_text("x\n", encoding="utf-8")
-    deleted = cleanup_prom_files(
-        tmp_path,
-        set(),
-        only_run_ids=(run,),
-        campaign_id="x",
-    )
-    assert deleted == [ours]
-    assert not ours.exists()
-    assert theirs.is_file()
-    assert unseen.is_file()
-
-
 def test_campaign_token_keeps_slash_and_underscore_apart(tmp_path: Path) -> None:
     assert campaign_token("cern-fnal") == "cern-fnal"
     assert campaign_token("a/b") == "a_sb"
@@ -127,11 +92,6 @@ def test_campaign_token_keeps_slash_and_underscore_apart(tmp_path: Path) -> None
     under = tmp_path / f"xrdhover_{run}__{campaign_token('a_b')}__0.prom"
     slash.write_text("x\n", encoding="utf-8")
     under.write_text("x\n", encoding="utf-8")
-    deleted = cleanup_prom_files(
-        tmp_path,
-        set(),
-        only_run_ids=(run,),
-        campaign_id="a/b",
-    )
+    deleted = cleanup_prom_files(tmp_path, set(), "a/b")
     assert deleted == [slash]
     assert under.is_file()

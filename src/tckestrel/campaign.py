@@ -138,24 +138,14 @@ def _read_job_csv(sidecar: Path) -> list[JobRow]:
     with sidecar.open(encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         names = [name.strip() for name in (reader.fieldnames or [])]
-        if "lfn" in names:
-            lfn_key = "lfn"
-        elif "file" in names:
-            lfn_key = "file"
-        else:
-            raise CampaignError(f"job list needs an lfn column: {sidecar}")
-        if "bytes" in names:
-            bytes_key = "bytes"
-        elif "size" in names:
-            bytes_key = "size"
-        else:
-            bytes_key = None
+        if not {"lfn", "bytes"} <= set(names):
+            raise CampaignError(f"job list needs lfn and bytes columns: {sidecar}")
         rows: list[JobRow] = []
         for row in reader:
-            lfn = (row.get(lfn_key) or "").strip()
+            lfn = (row.get("lfn") or "").strip()
             if not lfn:
                 continue
-            raw_size = (row.get(bytes_key) or "").strip() if bytes_key else ""
+            raw_size = (row.get("bytes") or "").strip()
             size = int(raw_size) if raw_size else None
             rse = (row.get("rse") or "").strip() or None
             rows.append(JobRow(lfn=lfn, size_bytes=size, rse=rse))

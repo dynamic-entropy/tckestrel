@@ -227,6 +227,26 @@ def _link_jobs(desired: DesiredState | None) -> dict[tuple[str, str], tuple[floa
     return links
 
 
+def _jobs_changing_rate(old: DesiredState, new: DesiredState) -> int | None:
+    """Queued jobs the loop will replace. ``None`` when a job count is unknown."""
+    assert old.config is not None and new.config is not None
+    before = {(cell.source, cell.dest): cell.rate_gbps for cell in old.cells}
+    changing = 0
+    for cell in new.cells:
+        if (cell.source, cell.dest) not in before:
+            continue
+        rates = (
+            rates_for_cell(before[(cell.source, cell.dest)], old.config),
+            rates_for_cell(cell.rate_gbps, new.config),
+        )
+        if rates == (None, None):
+            continue
+        if rates[0] is None or rates[1] is None:
+            return None
+        changing += sum(1 for was, now in zip(*rates, strict=False) if was != now)
+    return changing
+
+
 def format_diff(
     old: DesiredState | None,
     new: DesiredState,
@@ -271,8 +291,11 @@ def format_diff(
         f"{rate[0]:.12g} -> {rate[1]:.12g} Gbps, {totals[0]} -> {totals[1]} jobs"
     )
     if old is not None:
-        if "plan.target_rate_gbps" in changed:
-            lines.append("plan.target_rate_gbps changed: every queued job is replaced")
+        changing = _jobs_changing_rate(old, new)
+        if changing is None:
+            lines.append("jobs replaced because their rate changes: ?")
+        elif changing:
+            lines.append(f"jobs replaced because their rate changes: {changing}")
         elif any(key.split(".")[0] not in ("state", "reason") for key in changed):
             lines.append("queued jobs keep their settings; new jobs use the new ones")
     if new.state != "running":

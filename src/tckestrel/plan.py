@@ -7,7 +7,6 @@ the smallest rate in the set. ``rest`` is the set for every other cell.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
 
@@ -261,49 +260,6 @@ def rates_for_cell(cell_gbps: float, config: Config) -> tuple[float, ...] | None
     )
 
 
-def slice_indexes(sizes: list[int], slice_bytes: int = SLICE_BYTES) -> list[list[int]]:
-    """Group job list rows, in order, into disjoint slices of ``slice_bytes``.
-
-    A file larger than the slice is its own slice. A trailing group that does
-    not reach the slice is unused.
-    """
-    if slice_bytes < 1:
-        raise PlanError("slice size must be >= 1")
-    return _slice_rows(sizes, lambda _index: slice_bytes, limit=None)
-
-
-def slice_index_targets(sizes: list[int], targets: tuple[int, ...]) -> list[list[int]]:
-    """Group rows, in order, so group ``k`` meets ``targets[k]``.
-
-    A file larger than the current target is its own group. A trailing group
-    that does not reach its target is unused. One target of 100 GB for every
-    index matches the leading groups from ``slice_indexes``.
-    """
-    if not targets or any(target < 1 for target in targets):
-        raise PlanError("slice size must be >= 1")
-    return _slice_rows(sizes, lambda index: targets[index], limit=len(targets))
-
-
-def _slice_rows(
-    sizes: list[int], target_at: Callable[[int], int], limit: int | None
-) -> list[list[int]]:
-    groups: list[list[int]] = []
-    current: list[int] = []
-    total = 0
-    for index, size in enumerate(sizes):
-        if limit is not None and len(groups) >= limit:
-            break
-        if size < 0:
-            raise PlanError("job list byte size must be >= 0")
-        current.append(index)
-        total += size
-        if total >= target_at(len(groups)):
-            groups.append(current)
-            current = []
-            total = 0
-    return groups
-
-
 def _prepared_slices(link: Link) -> tuple[tuple[int, ...], ...] | None:
     """One index group per ``job_N.csv``. ``None`` when the list is a single file."""
     indexed = _indexed_job_lists(link)
@@ -362,96 +318,50 @@ def _paced_prefix(
     return tuple(kept)
 
 
-def _sizes(link: Link) -> list[int]:
-    try:
-        rows = load_job_rows(link.job_list)
-    except CampaignError as exc:
-        raise PlanError(str(exc)) from exc
-    sizes: list[int] = []
-    for row in rows:
-        if row.size_bytes is None:
-            raise PlanError(f"job list row has no byte size: {link.job_list}")
-        sizes.append(row.size_bytes)
-    return sizes
-
-
 def _paced(rates: tuple[float, ...]) -> tuple[int, float, tuple[float, ...]]:
     """``(X, first job's rate, per-job rates)``. A uniform cell repeats one rate."""
     return len(rates), rates[0], rates
 
 
 def _assign(
-    cell_rate: float,
-    config: Config,
-    link: Link | None,
-    *,
-    missing: bool,
+    cell_rate: float, config: Config, link: Link | None
 ) -> tuple[int, float, tuple[float, ...], tuple[tuple[int, ...], ...]]:
     rates = rates_for_cell(cell_rate, config)
     indexed = None if link is None else _indexed_job_lists(link)
-    prepared = (
-        None
-        if indexed is None
-        else tuple(group for _, (group, _nbytes) in sorted(indexed.items()))
-    )
     if rates is None:
-        if prepared is not None:
-            if not prepared:
-                raise PlanError(
-                    f"{link.source},{link.dest} prepared no 100 GB job lists"
-                )
-            return len(prepared), 0.0, (), prepared
-        if missing or link is None:
+        if link is None or indexed is None:
             raise PlanError(
                 "plan.target_rate_gbps 0 needs a job list for every cell; "
                 "X is how many 100 GB slices that job list yields"
             )
-        groups = slice_indexes(_sizes(link))
-        if not groups:
-            raise PlanError(
-                f"{link.source},{link.dest} job list cannot fill a 100 GB slice"
-            )
-        return len(groups), 0.0, (), tuple(tuple(group) for group in groups)
+        if not indexed:
+            raise PlanError(f"{link.source},{link.dest} prepared no 100 GB job lists")
+        lists = tuple(group for _, (group, _nbytes) in sorted(indexed.items()))
+        return len(lists), 0.0, (), lists
 
     n_jobs, job_rate, job_rates = _paced(rates)
-    targets = byte_targets(config.plan.duration_s, job_rates)
-    if prepared is not None and link is not None and indexed is not None:
-        if len(prepared) < n_jobs:
-            raise PlanError(
-                f"{link.source},{link.dest} prepared {len(prepared)} job lists; "
-                f"X is {n_jobs}"
-            )
-        slices: list[tuple[int, ...]] = []
-        for index in range(n_jobs):
-            found = indexed.get(index)
-            have = 0 if found is None else found[1]
-            if found is None or have < targets[index]:
-                raise PlanError(
-                    f"{link.source},{link.dest} job_{index}.csv has {have} bytes; "
-                    f"index {index} needs {targets[index]}"
-                )
-            slices.append(found[0])
-        return n_jobs, job_rate, job_rates, tuple(slices)
-    if missing or link is None:
+    if link is None or indexed is None:
         return n_jobs, job_rate, job_rates, ()
-    groups = slice_index_targets(_sizes(link), targets)
-    if len(groups) < n_jobs:
-        if all(target == SLICE_BYTES for target in targets):
-            raise PlanError(
-                f"{link.source},{link.dest} job list has {len(groups)} full 100 GB slices; "
-                f"X is {n_jobs}"
-            )
-        need = targets[len(groups)]
+    if len(indexed) < n_jobs:
         raise PlanError(
-            f"{link.source},{link.dest} job list filled {len(groups)} indexes; "
-            f"index {len(groups)} needs {need} bytes; X is {n_jobs}"
+            f"{link.source},{link.dest} prepared {len(indexed)} job lists; "
+            f"X is {n_jobs}"
         )
-    assigned = tuple(tuple(group) for group in groups[:n_jobs])
-    return n_jobs, job_rate, job_rates, assigned
+    slices: list[tuple[int, ...]] = []
+    for index, need in enumerate(byte_targets(config.plan.duration_s, job_rates)):
+        found = indexed.get(index)
+        have = 0 if found is None else found[1]
+        if found is None or have < need:
+            raise PlanError(
+                f"{link.source},{link.dest} job_{index}.csv has {have} bytes; "
+                f"index {index} needs {need}"
+            )
+        slices.append(found[0])
+    return n_jobs, job_rate, job_rates, tuple(slices)
 
 
 def _from_cell(cell_rate: float, source: str, dest: str, config: Config, link: Link | None, *, missing: bool) -> PlannedCell:
-    n_jobs, job_rate, job_rates, slices = _assign(cell_rate, config, link, missing=missing)
+    n_jobs, job_rate, job_rates, slices = _assign(cell_rate, config, link)
     if missing or link is None:
         return PlannedCell(
             source=source,

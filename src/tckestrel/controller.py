@@ -23,6 +23,7 @@ _SETUP_EXIT = frozenset({2, 127})
 QUEUE_STATUS = frozenset({"Idle", "Running", "Transferring", "Held", "Suspended"})
 _INFLIGHT = QUEUE_STATUS - {"Held"}
 _SETUP_WALL_S = 90.0
+_RATE_TOLERANCE_GBPS = 1e-9
 _SETUP_TOKENS = ("libXrdCl", "GLIBC_", "GLIBCXX_", "libssl")
 
 
@@ -68,14 +69,8 @@ class LoopState:
     last_errors: dict[str, int] = field(default_factory=dict)
     prepared_at: float | None = None
     pending_release: list[PendingRelease] = field(default_factory=list)
-    applied_target_rate_gbps: float | None = None
-    handoff_rate_gbps: float | None = None
-    reset_ids: list[PendingRelease] = field(default_factory=list)
     next_generation: int = 0
-    # Job ids this loop has seen in its own queue. Cleanup deletes a
-    # pre-token ``{run_id}__{index}`` file only after that id leaves.
-    prom_job_ids: list[str] = field(default_factory=list)
-    # This pass runs an older version because the home files do not load.
+    # This pass runs the saved version because the home files do not load.
     # Set on every pass and not saved.
     config_rejected: bool = False
 
@@ -88,11 +83,7 @@ class LoopState:
             "last_errors": self.last_errors,
             "prepared_at": self.prepared_at,
             "pending_release": [_release_json(item) for item in self.pending_release],
-            "applied_target_rate_gbps": self.applied_target_rate_gbps,
-            "handoff_rate_gbps": self.handoff_rate_gbps,
-            "reset_ids": [_release_json(item) for item in self.reset_ids],
             "next_generation": self.next_generation,
-            "prom_job_ids": list(self.prom_job_ids),
         }
 
     @classmethod
@@ -117,11 +108,7 @@ class LoopState:
             last_errors=_int_map(raw.get("last_errors")),
             prepared_at=prepared,
             pending_release=_pending_release(raw.get("pending_release")),
-            applied_target_rate_gbps=_optional_rate(raw.get("applied_target_rate_gbps")),
-            handoff_rate_gbps=_optional_rate(raw.get("handoff_rate_gbps")),
-            reset_ids=_pending_release(raw.get("reset_ids")),
             next_generation=_optional_generation(raw.get("next_generation")),
-            prom_job_ids=_str_list(raw.get("prom_job_ids")),
         )
 
 
@@ -144,6 +131,12 @@ class CellAction:
     stop_reason: str
     reason: str
     errors: int = 0
+    # Jobs with the wrong rate. They leave after this pass has submitted.
+    replaced: tuple[str, ...] = ()
+
+    @property
+    def n_remove(self) -> int:
+        return len(self.remove) + len(self.replaced)
 
 
 def bps_to_gbps(bps: float) -> float:
@@ -169,7 +162,7 @@ def cell_key(source: str, dest: str) -> str:
 
 
 def parse_job_index(job: JobRecord) -> int | None:
-    """Index from ``{source}__{dest}__{index}`` or ``{source}__{dest}__{campaign}__{index}``."""
+    """Index from ``{source}__{dest}__{campaign}__{index}``."""
     prefix = f"{job.source}__{job.dest}__"
     if not job.job_id.startswith(prefix):
         return None
@@ -260,7 +253,7 @@ def format_tick(actions: list[CellAction]) -> str:
                     f"achieved={action.achieved_gbps:.6g} Gbps",
                     f"credited={action.credited_gbps:.6g} Gbps",
                     f"submit={action.submit_n} jobs",
-                    f"remove={len(action.remove)} jobs",
+                    f"remove={action.n_remove} jobs",
                     f"reason={action.reason}",
                 ]
             )
@@ -302,10 +295,22 @@ def plan_tick(
         if job.source and job.dest:
             by_cell[(job.source, job.dest)].append(job)
 
+    pending = {item.id for item in state.pending_release}
+    wrong = {
+        (cell.source, cell.dest): wrong_rate_jobs(
+            cell, by_cell.get((cell.source, cell.dest), []), state, pending
+        )
+        for cell in cells
+    }
+    # Their replacements are counted when they are submitted.
+    leaving = {job.id for found in wrong.values() for job in found}
+
     inflight_dest: dict[str, int] = defaultdict(int)
     idle_dest: dict[str, int] = defaultdict(int)
     global_inflight = 0
     for job in jobs:
+        if job.id in leaving:
+            continue
         if job.status in _INFLIGHT:
             global_inflight += 1
             inflight_dest[job.dest] += 1
@@ -331,6 +336,7 @@ def plan_tick(
             dest_x[cell.dest],
             campaign_x,
             now,
+            wrong[(cell.source, cell.dest)],
         )
         actions.append(action)
         idle_dest[cell.dest] += used_idle
@@ -363,6 +369,7 @@ def _plan_cell(
     dest_ceiling: int,
     campaign_ceiling: int,
     now: float,
+    wrong: list[JobRecord],
 ) -> tuple[CellAction, int, int]:
     run_id = run_id_for(cell.source, cell.dest)
     key = cell_key(cell.source, cell.dest)
@@ -387,7 +394,8 @@ def _plan_cell(
     else:
         remove = tuple(job.id for job in _excess(jobs, n_target))
 
-    remove_ids = set(remove)
+    replaced = tuple(job.id for job in wrong)
+    remove_ids = set(remove).union(replaced)
     kept = [
         job
         for job in jobs
@@ -414,10 +422,17 @@ def _plan_cell(
 
     limit = _submit_limit(cell, n_target)
     waiting = waiting_indexes(jobs, now)
+    leaving = set(replaced)
+    staying = [job for job in jobs if job.id not in leaving]
+    open_indexes = _free_indexes(staying, limit, set(remove))
+    # A job with the wrong rate is replaced whatever the caps and errors say:
+    # it holds its slot either way.
+    wrong_indexes = {parse_job_index(job) for job in wrong}
+    again = [index for index in open_indexes if index in wrong_indexes]
     free = [
         index
-        for index in _free_indexes(jobs, limit, remove_ids)
-        if index not in waiting
+        for index in open_indexes
+        if index not in wrong_indexes and index not in waiting
     ]
     reason = "hold"
     submit_n = 0
@@ -429,9 +444,11 @@ def _plan_cell(
     elif free:
         submit_n, cap_reason = _cap_submit(
             len(free),
-            cell_room=n_target - n_idle,
-            dest_room=dest_ceiling - dest_inflight,
-            campaign_room=campaign_ceiling - global_inflight,
+            cell_room=n_target
+            - sum(1 for job in staying if job.status == "Idle")
+            - len(again),
+            dest_room=dest_ceiling - dest_inflight - len(again),
+            campaign_room=campaign_ceiling - global_inflight - len(again),
         )
         indexes = tuple(free[:submit_n])
         if submit_n > 0:
@@ -440,6 +457,10 @@ def _plan_cell(
             reason = cap_reason
     elif any(index < limit for index in waiting):
         reason = "no-reads"
+    if replaced:
+        reason = "rate"
+        indexes = tuple(sorted([*again, *indexes]))
+        submit_n = len(indexes)
     return (
         CellAction(
             source=cell.source,
@@ -459,6 +480,7 @@ def _plan_cell(
             stop_reason=stop_reason,
             reason=reason,
             errors=errors,
+            replaced=replaced,
         ),
         submit_n,
         submit_n,
@@ -495,6 +517,29 @@ def _submit_limit(cell: PlannedCell, n_target: int) -> int:
     if cell.lists_known:
         return min(n_target, len(cell.file_slices))
     return n_target
+
+
+def wrong_rate_jobs(
+    cell: PlannedCell, jobs: list[JobRecord], state: LoopState, skip: set[str]
+) -> list[JobRecord]:
+    """Queued jobs that were submitted with another rate than their index has now.
+
+    A job stays while its index has no new list to submit. ``skip`` is jobs
+    already marked for removal, which may no longer have a rate to read.
+    """
+    if setup_stop_reason(jobs, state, cell.source, cell.dest):
+        return []
+    limit = _submit_limit(cell, cell.n_jobs)
+    wrong: list[JobRecord] = []
+    for job in jobs:
+        index = parse_job_index(job)
+        if job.status not in QUEUE_STATUS or job.rate_gbps is None or job.id in skip:
+            continue
+        if index is None or index >= limit:
+            continue
+        if abs(job.rate_gbps - cell.rate_at(index)) > _RATE_TOLERANCE_GBPS:
+            wrong.append(job)
+    return wrong
 
 
 def _excess(jobs: list[JobRecord], n_target: int) -> list[JobRecord]:
@@ -589,7 +634,7 @@ def _is_setup(job: JobRecord) -> bool:
         return True
     if job.status != "Completed":
         return False
-    wall = job.remote_wall_s if job.remote_wall_s is not None else job.chirp_wall_s
+    wall = job.remote_wall_s
     if wall is None or wall >= _SETUP_WALL_S:
         return False
     return (job.chirp_bytes_total or 0) == 0 and (job.chirp_achieved_rate or 0.0) == 0.0
@@ -610,18 +655,6 @@ def _release_json(item: PendingRelease) -> dict[str, object]:
         "dest": item.dest,
         "index": item.index,
     }
-
-
-def _optional_rate(raw: object) -> float | None:
-    if raw is None:
-        return None
-    try:
-        rate = float(raw)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    if rate < 0:
-        return None
-    return rate
 
 
 def _optional_generation(raw: object) -> int:
@@ -667,12 +700,6 @@ def _int_map(raw: object) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return out
-
-
-def _str_list(raw: object) -> list[str]:
-    if not isinstance(raw, list):
-        return []
-    return [item for item in raw if isinstance(item, str) and item]
 
 
 def _str_map(raw: object) -> dict[str, str]:

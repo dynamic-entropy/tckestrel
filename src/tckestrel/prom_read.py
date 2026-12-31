@@ -104,17 +104,3 @@ def attach_prom(jobs: list[JobRecord], prom_dir: str | Path) -> list[JobRecord]:
             continue
         out.append(replace(job, **fields))
     return out
-
-
-def campaign_run_ids(cells: list[object], jobs: list[JobRecord]) -> tuple[str, ...]:
-    """Link ids this campaign may have written a ``.prom`` file for."""
-    ids: set[str] = set()
-    for cell in cells:
-        source = getattr(cell, "source", None)
-        dest = getattr(cell, "dest", None)
-        if source and dest:
-            ids.add(f"{source}__{dest}")
-    for job in jobs:
-        if job.run_id:
-            ids.add(job.run_id)
-    return tuple(sorted(ids))

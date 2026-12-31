@@ -135,15 +135,11 @@ def write_link_campaign(
     return campaign
 
 
-def publish_snapshot(
-    directory: str | Path, *, matrix_text: str, controller_text: str, stamp: str
-) -> Path:
-    """Publish a version the way ``desired commit`` used to: no live marker."""
-    from tckestrel.desired import _point_latest
-
-    version = Path(directory) / stamp
-    version.mkdir(parents=True)
-    (version / "matrix.csv").write_text(matrix_text, encoding="utf-8")
-    (version / "controller.yaml").write_text(controller_text, encoding="utf-8")
-    _point_latest(version.parent, stamp)
-    return version
+def set_state(controller: Path, state: str, reason: str) -> None:
+    """Set the home files: this state, and one 0.1 Gbps link."""
+    controller.write_text(
+        snapshot_controller(controller, state=state, reason=reason), encoding="utf-8"
+    )
+    (controller.parent / "matrix.csv").write_text(
+        "source,T1_US_FNAL\nT2_CH_CERN,0.1\n", encoding="utf-8"
+    )

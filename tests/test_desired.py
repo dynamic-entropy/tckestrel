@@ -8,13 +8,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from helpers import dump_controller, publish_snapshot, snapshot_controller
+from helpers import dump_controller
 from tckestrel.cli import main
-from tckestrel.config import load_config
 from tckestrel.desired import (
     DesiredError,
     LiveConfig,
-    load_desired,
     open_campaign,
     version_names,
 )
@@ -223,65 +221,6 @@ def test_a_restart_with_a_bad_edit_resumes_the_saved_version(tmp_path: Path) -> 
     assert open_campaign().campaign_id == "camp"
 
 
-def test_upgrade_copies_the_published_version_over_older_home_files(
-    tmp_path: Path,
-) -> None:
-    controller = _home(tmp_path)
-    old_controller = controller.read_bytes()
-    room = tmp_path / "controlroom"
-    publish_snapshot(
-        room,
-        matrix_text=HEADER + "T2_CH_CERN,0.5\n",
-        controller_text=snapshot_controller(controller, state="paused", reason="hold"),
-        stamp="2026-12-03T120000Z",
-    )
-    live = _live(tmp_path)
-    adopted = live.start()
-    assert (adopted.name, adopted.state) == ("2026-12-03T120000Z", "paused")
-    assert _rates(live) == [0.5]
-    assert "0.5" in (tmp_path / "matrix.csv").read_text(encoding="utf-8")
-    [saved] = tmp_path.glob("matrix.csv.*.bak")
-    assert saved.read_text(encoding="utf-8") == MATRIX
-    [saved] = tmp_path.glob("controller.yaml.*.bak")
-    assert saved.read_bytes() == old_controller
-    # From here on the home files lead.
-    _set_rate(tmp_path, 0.1)
-    again = _live(tmp_path)
-    again.start()
-    assert _rates(again) == [0.1]
-
-
-def test_upgrade_keeps_a_home_controller_that_only_differs_in_comments(
-    tmp_path: Path,
-) -> None:
-    controller = _home(tmp_path)
-    text = "# my notes\n" + controller.read_text(encoding="utf-8")
-    controller.write_text(text, encoding="utf-8")
-    publish_snapshot(
-        tmp_path / "controlroom",
-        matrix_text=MATRIX,
-        controller_text=snapshot_controller(controller, state="running", reason="start"),
-        stamp="2026-12-03T120000Z",
-    )
-    _live(tmp_path).start()
-    assert controller.read_text(encoding="utf-8") == text
-    assert list(tmp_path.glob("*.bak")) == []
-
-
-def test_an_unreadable_published_version_is_an_error(tmp_path: Path) -> None:
-    controller = _home(tmp_path)
-    publish_snapshot(
-        tmp_path / "controlroom",
-        matrix_text=MATRIX,
-        controller_text="state: running\nreason: x\n",
-        stamp="2026-12-03T120000Z",
-    )
-    with pytest.raises(DesiredError):
-        _live(tmp_path).start()
-    with pytest.raises(DesiredError):
-        load_desired(tmp_path / "controlroom", load_config(controller))
-
-
 def test_the_loop_follows_edits_and_reports_a_rejected_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -357,7 +296,7 @@ def test_diff_shows_links_settings_and_totals(
     ]
     _edit(controller, plan={"duration_s": 9000, "target_rate_gbps": 0.05})
     main(["diff"])
-    assert "every queued job is replaced" in capsys.readouterr().out
+    assert "jobs replaced because their rate changes: 1\n" in capsys.readouterr().out
     controller.write_text("nope: [\n", encoding="utf-8")
     assert main(["diff"]) == 2
 
@@ -396,18 +335,6 @@ def test_rollback_restores_the_earlier_version(
     live.poll()
     assert _rates(live) == [0.2]
     assert main(["rollback", "2020-01-01T000000Z"]) == 2
-
-
-def test_rollback_ignores_an_uncommitted_old_draft(tmp_path: Path) -> None:
-    _home(tmp_path)
-    room = tmp_path / "controlroom"
-    draft = room / "2020-01-01T000000Z"
-    draft.mkdir(parents=True)
-    (draft / "controller.yaml").write_text("half", encoding="utf-8")
-    (room / "draft").symlink_to(draft.name)
-    _live(tmp_path).start()
-    assert draft.name not in version_names(room)
-    assert main(["rollback"]) == 2
 
 
 def test_status_shows_the_version_and_each_link(

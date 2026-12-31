@@ -23,15 +23,11 @@ from tckestrel.controller import (
     LoopState,
     PendingRelease,
     absent_links,
-    cell_key,
     commit_state,
     format_tick,
     jobs_in_queue,
-    parse_job_index,
     plan_tick,
-    setup_stop_reason,
     stopped_actions,
-    waiting_indexes,
 )
 from tckestrel.desired import DesiredError, DesiredState, LiveConfig
 from tckestrel.home import (
@@ -47,7 +43,7 @@ from tckestrel.metrics import write_health_metrics, write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
 from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing, plan_for_cells
 from tckestrel.prepare import PrepareError, prepare_missing
-from tckestrel.prom_read import attach_prom, campaign_run_ids
+from tckestrel.prom_read import attach_prom
 from tckestrel.render import RenderError, link_id, workload_seed
 from tckestrel.resolve import ResolveError, cache_file, default_backend
 from tckestrel.scheduler import (
@@ -108,26 +104,12 @@ class TickResult:
     live_jobs: list[JobRecord]
 
 
-_RATE_TOLERANCE = 1e-9
-
-
 def submit_directory(
     state: LoopState, home: Path, source: str, dest: str, index: int
 ) -> Path:
     """A fresh initialdir for one submit. The previous directory stays put."""
     state.next_generation += 1
     return job_dir(home, source, dest, index) / str(state.next_generation)
-
-
-def _rate_differs(state: LoopState, target_rate_gbps: float) -> bool:
-    saved = state.applied_target_rate_gbps
-    if saved is None:
-        return True
-    return abs(saved - target_rate_gbps) > _RATE_TOLERANCE
-
-
-def _rate_handoff_due(state: LoopState, config: Config) -> bool:
-    return bool(state.reset_ids) or _rate_differs(state, config.plan.target_rate_gbps)
 
 
 def run_tick(
@@ -140,13 +122,6 @@ def run_tick(
 ) -> TickResult:
     """Reconcile the live queue, decide, remove faults, submit the deficit."""
     queued = _queue(condor, config.campaign_id)
-    pending = list(state.reset_ids)
-    present = {job.id for job in queued}
-    state.reset_ids = [item for item in pending if item.id in present]
-    if pending and not state.reset_ids:
-        if state.handoff_rate_gbps is not None:
-            state.applied_target_rate_gbps = state.handoff_rate_gbps
-        state.handoff_rate_gbps = None
     live = attach_prom(
         _hold_pending(jobs_in_queue(queued), state, config.campaign_id),
         config.submit.prom_path,
@@ -157,151 +132,10 @@ def run_tick(
     # Before submit. A job started during this pass can put its .prom file
     # before the pass ends, and that id is not in the queue snapshot yet.
     live_ids = {job.job_id for job in live if job.job_id}
-    prom_dir = Path(config.submit.prom_path)
-    cleanup_prom_files(
-        prom_dir,
-        live_ids,
-        only_run_ids=campaign_run_ids(cells, live),
-        campaign_id=config.campaign_id,
-        seen_job_ids=set(state.prom_job_ids),
-    )
-    # A legacy id is remembered until its file is gone. A failed unlink would
-    # otherwise drop the id, and the next tick would no longer select it.
-    stuck = [
-        key
-        for key in state.prom_job_ids
-        if key not in live_ids and (prom_dir / f"xrdhover_{key}.prom").is_file()
-    ]
-    state.prom_job_ids = sorted(live_ids.union(stuck))
-    if _rate_handoff_due(state, config):
-        actions = _rate_handoff(config, cells, visible, state, now, condor, submit_one)
-    else:
-        actions = plan_tick(cells, visible, state, now)
-        _apply(condor, actions, state, now, submit_one)
+    cleanup_prom_files(config.submit.prom_path, live_ids, config.campaign_id)
+    actions = plan_tick(cells, visible, state, now)
+    _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
-
-
-def _rate_handoff(
-    config: Config,
-    cells: list[PlannedCell],
-    visible: list[JobRecord],
-    state: LoopState,
-    now: float,
-    condor: object,
-    submit_one: Callable[[str, str, int], JobSpec],
-) -> list[CellAction]:
-    """Submit the new indexes, then remove the jobs saved before that submit.
-
-    A failed submit leaves ``handoff_rate_gbps`` set. The next pass then
-    continues: a queued job that was not saved is one this handoff submitted.
-
-    A same-pass replenish would see the pre-submit queue and submit again.
-    The rate those jobs were submitted with is stored once the saved ids
-    have left the schedd. A newer config rate waits until that store.
-    """
-    from tckestrel.render import run_id_for
-
-    started = (
-        state.handoff_rate_gbps is not None
-        and abs(state.handoff_rate_gbps - config.plan.target_rate_gbps)
-        <= _RATE_TOLERANCE
-    )
-    if (
-        _rate_differs(state, config.plan.target_rate_gbps)
-        and not state.reset_ids
-        and not started
-    ):
-        state.handoff_rate_gbps = config.plan.target_rate_gbps
-        for job in visible:
-            if job.status not in QUEUE_STATUS:
-                continue
-            index = parse_job_index(job)
-            state.reset_ids.append(
-                PendingRelease(
-                    id=job.id,
-                    source=job.source,
-                    dest=job.dest,
-                    index=index if index is not None else -1,
-                )
-            )
-        save_state(state_path(config), state)
-    reset_ids = {item.id for item in state.reset_ids}
-    kept: set[tuple[str, str, int]] = set()
-    for job in visible:
-        if job.id in reset_ids or job.status not in QUEUE_STATUS:
-            continue
-        index = parse_job_index(job)
-        if index is None or index < 0:
-            continue
-        kept.add((job.source, job.dest, index))
-    held = {
-        (item.source, item.dest, item.index)
-        for item in state.pending_release
-        if item.index >= 0
-    }
-    actions: list[CellAction] = []
-    for cell in cells:
-        jobs = [
-            job
-            for job in visible
-            if job.source == cell.source and job.dest == cell.dest
-        ]
-        key = cell_key(cell.source, cell.dest)
-        stop_reason = state.stopped.get(key) or setup_stop_reason(
-            jobs, state, cell.source, cell.dest
-        )
-        if stop_reason:
-            indexes: tuple[int, ...] = ()
-        else:
-            waiting = waiting_indexes(jobs, now)
-            indexes = tuple(
-                index
-                for index in range(_submit_limit_for(cell))
-                if (cell.source, cell.dest, index) not in kept
-                and (cell.source, cell.dest, index) not in held
-                and index not in waiting
-            )
-        remove = tuple(
-            item.id
-            for item in state.reset_ids
-            if item.source == cell.source and item.dest == cell.dest
-        )
-        actions.append(
-            CellAction(
-                source=cell.source,
-                dest=cell.dest,
-                run_id=run_id_for(cell.source, cell.dest),
-                target_gbps=cell.rate_gbps,
-                n_target=cell.n_jobs,
-                n_idle=sum(1 for job in jobs if job.status == "Idle"),
-                n_running=sum(1 for job in jobs if job.status == "Running"),
-                n_held=sum(1 for job in jobs if job.status == "Held"),
-                n_inflight=sum(
-                    1
-                    for job in jobs
-                    if job.status in QUEUE_STATUS and job.status != "Held"
-                ),
-                achieved_gbps=0.0,
-                credited_gbps=0.0,
-                submit_n=len(indexes),
-                job_indexes=indexes,
-                remove=remove,
-                stop_reason=stop_reason,
-                reason="stopped" if stop_reason else "rate",
-            )
-        )
-    _apply(condor, actions, state, now, submit_one, submit_first=True)
-    if not state.reset_ids and state.handoff_rate_gbps is not None:
-        state.applied_target_rate_gbps = state.handoff_rate_gbps
-        state.handoff_rate_gbps = None
-    return actions
-
-
-def _submit_limit_for(cell: PlannedCell) -> int:
-    """Indexes this handoff may submit. Matches the replenish list check."""
-    if cell.lists_known:
-        return min(cell.n_jobs, len(cell.file_slices))
-    return cell.n_jobs
 
 
 def _remove_absent(
@@ -405,19 +239,15 @@ def _apply(
     state: LoopState,
     now: float,
     submit_one: Callable[[str, str, int], JobSpec],
-    *,
-    submit_first: bool = False,
 ) -> None:
-    """Remove, then submit, across the whole pass.
+    """Remove, submit, then remove the jobs that were replaced.
 
-    A rate handoff (``submit_first``) submits every chunk before any
-    ``condor_rm``. A same-pass read of the queue must not see the old jobs
-    gone and submit those slots again.
+    A failed submit leaves the replaced jobs in the queue. The next pass finds
+    them by their rate, and does not submit the indexes that did land.
     """
     remover = getattr(condor, "remove_jobs", None)
 
-    def remove_all() -> None:
-        ids = [job_id for action in actions for job_id in action.remove]
+    def remove_all(ids: list[str]) -> None:
         if not ids:
             return
         if remover is None:
@@ -450,14 +280,10 @@ def _apply(
         if idle:
             commit_state(state, idle, now)
 
-    if submit_first:
-        flush(collect())
-        finish()
-        remove_all()
-    else:
-        remove_all()
-        flush(collect())
-        finish()
+    remove_all([job_id for action in actions for job_id in action.remove])
+    flush(collect())
+    finish()
+    remove_all([job_id for action in actions for job_id in action.replaced])
 
 
 @dataclass

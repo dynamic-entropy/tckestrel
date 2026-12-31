@@ -152,6 +152,7 @@ def _submit(data: dict, args: list[str]) -> int:
                 "TckestrelRunId": row["runid"],
                 "TckestrelJobId": row["jobid"],
                 "Iwd": row["idir"],
+                "TckestrelRateGbps": row["rate"],
                 "LeaveCode": int(leave.group(1)) if leave else None,
                 "LeaveSeconds": int(leave.group(2)) if leave else 0,
             }

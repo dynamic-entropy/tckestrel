@@ -257,3 +257,52 @@ def test_jobs_that_read_nothing_are_not_resubmitted_in_a_storm(
     assert _run(3) == 0
     assert schedd.calls("condor_submit") == 2 * submits
     assert _slots(schedd) == FULL
+
+
+def _edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def _rates(schedd: FakeSchedd) -> list[float]:
+    return sorted(float(job["TckestrelRateGbps"]) for job in schedd.jobs())
+
+
+@pytest.mark.parametrize("text", [None, "{broken"])
+def test_a_lost_state_file_replaces_nothing(
+    schedd: FakeSchedd, tmp_path: Path, text: str | None
+) -> None:
+    assert _run(2) == 0
+    before = schedd.jobs()
+    state = tmp_path / "run" / "loop_state.json"
+    state.unlink()
+    if text is not None:
+        state.write_text(text, encoding="utf-8")
+    assert _run(3) == 0
+    ids = [(job["ClusterId"], job["ProcId"]) for job in before]
+    assert [(job["ClusterId"], job["ProcId"]) for job in schedd.jobs()] == ids
+
+
+def test_a_rate_sets_edit_ends_at_the_matrix_rate(
+    schedd: FakeSchedd, tmp_path: Path
+) -> None:
+    _edit(
+        tmp_path / "controller.yaml",
+        "target_rate_gbps: 0.1",
+        "target_rate_gbps: 0.1\n  rate_sets: {rest: [0.4, 0.1]}",
+    )
+    _edit(tmp_path / "matrix.csv", "0.5", "1.5")
+    assert _run(2) == 0
+    assert _rates(schedd) == [0.1] * 3 + [0.4] * 3
+    before = {(job["ClusterId"], job["ProcId"]) for job in schedd.jobs()}
+    # Two edits: a smaller link, then another set. A job keeps its place when
+    # its rate is still right.
+    _edit(tmp_path / "matrix.csv", "1.5", "1.0")
+    assert _run(4) == 0
+    assert _rates(schedd) == [0.1] * 2 + [0.4] * 2
+    after = {(job["ClusterId"], job["ProcId"]) for job in schedd.jobs()}
+    assert len(after & before) == 3
+    _edit(tmp_path / "controller.yaml", "[0.4, 0.1]", "[0.3, 0.2]")
+    assert _run(4) == 0
+    assert _rates(schedd) == [0.2] * 2 + [0.3] * 2

@@ -87,9 +87,7 @@ it. The loop file is per campaign.
 A clean exit leaves the xrdhover file. The next pass deletes a file whose
 name carries this campaign's token when that job id is no longer in the
 queue. A file with another campaign's token stays, including on the same
-link. A file named `{run_id}__{index}` (no campaign token) is deleted only
-after this loop has seen that id in its own queue and the id has since
-left. The freshness window below drops a stale file from Grafana after
+link. The freshness window below drops a stale file from Grafana after
 120 seconds.
 
 The schedd cron deletes directories at depth 2 under the grid home whose

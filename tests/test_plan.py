@@ -11,10 +11,7 @@ from tckestrel.plan import (
     has_missing,
     jobs_for_rate,
     plan_for_cells,
-    slice_index_targets,
-    slice_indexes,
 )
-from tckestrel.config import SLICE_BYTES
 
 
 def test_jobs_for_rate_requires_an_integer_multiple() -> None:
@@ -22,25 +19,6 @@ def test_jobs_for_rate_requires_an_integer_multiple() -> None:
     assert jobs_for_rate(0.1, 0.1) == 1
     with pytest.raises(PlanError, match="integer multiple"):
         jobs_for_rate(0.017, 0.1)
-
-
-def test_slice_indexes_keeps_full_groups_only() -> None:
-    groups = slice_indexes([60_000_000_000, 40_000_000_000, 10])
-    assert groups == [[0, 1]]
-    assert slice_indexes([SLICE_BYTES + 1]) == [[0]]
-    assert slice_indexes([SLICE_BYTES - 1]) == []
-
-
-def test_slice_index_targets_keep_the_100gb_groups() -> None:
-    sizes = [60_000_000_000, 40_000_000_000, SLICE_BYTES, 10]
-    assert slice_index_targets(sizes, (SLICE_BYTES, SLICE_BYTES)) == slice_indexes(sizes)
-    hundred = 100_000_000_000
-    assert slice_index_targets([hundred, hundred], (2 * hundred,)) == [[0, 1]]
-    assert slice_index_targets([hundred], (2 * hundred,)) == []
-    assert slice_index_targets(
-        [hundred, hundred, 22_500_000_000],
-        (hundred, 122_500_000_000),
-    ) == [[0], [1, 2]]
 
 
 def test_one_csv_fills_its_index_from_several_rows(tmp_path: Path) -> None:
@@ -56,8 +34,9 @@ def test_one_csv_fills_its_index_from_several_rows(tmp_path: Path) -> None:
         matrix=matrix,
         plan={"duration_s": 16000, "target_rate_gbps": 0.1},
     )
-    job = tmp_path / "files.csv"
-    job.write_text(
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    (lists / "job_0.csv").write_text(
         "lfn,bytes,rse\n"
         f"/store/a.root,{hundred},T2_CH_CERN_Disk\n"
         f"/store/b.root,{hundred},T2_CH_CERN_Disk\n",
@@ -68,12 +47,12 @@ def test_one_csv_fills_its_index_from_several_rows(tmp_path: Path) -> None:
         dest="T1_US_FNAL",
         rate_gbps=0.1,
         rse="T2_CH_CERN_Disk",
-        file_list="files.csv",
+        file_list="lists",
         n_files=2,
         selected_bytes=2 * hundred,
         target_bytes=2 * hundred,
         shortfall=False,
-        job_list=job,
+        job_list=lists,
     )
     cell = _from_cell(
         0.1,
@@ -87,8 +66,9 @@ def test_one_csv_fills_its_index_from_several_rows(tmp_path: Path) -> None:
     assert cell.bytes_at(0) == 200_000_000_000
     assert cell.file_slices == ((0, 1),)
 
-    short = tmp_path / "short.csv"
-    short.write_text(
+    short = tmp_path / "short"
+    short.mkdir()
+    (short / "job_0.csv").write_text(
         f"lfn,bytes,rse\n/store/a.root,{hundred},T2_CH_CERN_Disk\n",
         encoding="utf-8",
     )
@@ -103,7 +83,7 @@ def test_one_csv_fills_its_index_from_several_rows(tmp_path: Path) -> None:
                 dest="T1_US_FNAL",
                 rate_gbps=0.1,
                 rse="T2_CH_CERN_Disk",
-                file_list="short.csv",
+                file_list="short",
                 n_files=1,
                 selected_bytes=hundred,
                 target_bytes=hundred,

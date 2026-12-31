@@ -105,6 +105,7 @@ def make_spec(
     executable: Path,
     payload: Path,
     *,
+    rate_gbps: float,
     proc_index: int = 0,
     n_jobs: int = 1,
     duration_s: int | None = None,
@@ -137,6 +138,7 @@ def make_spec(
             else job_duration_s(config.plan.wall_s, proc_index, n_jobs)
         ),
         proc_index=proc_index,
+        rate_gbps=rate_gbps,
     )
 
 
@@ -188,6 +190,7 @@ def render_slot(
             proc_index=index,
             n_jobs=planned.n_jobs,
             duration_s=planned.duration_s(index),
+            rate_gbps=planned.rate_at(index),
         )
         (spec.job_dir / LOG_DIR).mkdir(parents=True, exist_ok=True)
         if spec.event_log is not None:

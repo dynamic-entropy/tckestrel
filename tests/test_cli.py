@@ -299,6 +299,7 @@ def test_jobs_cli(
                 source="T2_CH_CERN",
                 run_id="test-6cell/T2_CH_CERN__T1_US_FNAL",
                 job_id="listed.0",
+                rate_gbps=0.1,
             )
         ]
     )

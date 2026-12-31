@@ -193,6 +193,7 @@ Q_RESOURCE_ATTRS = [
     "RemoteWallClockTime",
     "ExitCode",
     "CompletionDate",
+    "TckestrelRateGbps",
     "JobStartDate",
     "RemoteHost",
     "Iwd",
@@ -238,7 +239,7 @@ def _opt_str(ad: object, key: str) -> str | None:
 
 
 def job_from_q_fields(fields: list[str]) -> JobRecord | None:
-    """Parse one ``condor_q -af:t`` line (identity, chirp, then resource attrs)."""
+    """Parse one ``condor_q -af:t`` line (identity, then resource attrs)."""
     need = len(Q_AF_ATTRS)
     if len(fields) < len(Q_IDENTITY_ATTRS):
         return None
@@ -259,14 +260,6 @@ def _job_from_ad(ad: object) -> JobRecord:
         campaign_id=str(ad.get("TckestrelCampaign") or ""),
         run_id=str(ad.get("TckestrelRunId") or ""),
         job_id=str(ad.get("TckestrelJobId") or ""),
-        chirp_achieved_rate=_opt_float(ad, "ChirpXrdhoverAchievedRate"),
-        chirp_target_rate=_opt_float(ad, "ChirpXrdhoverTargetRate"),
-        chirp_bytes_total=_opt_int(ad, "ChirpXrdhoverBytesTotal"),
-        chirp_sessions_ok=_opt_int(ad, "ChirpXrdhoverSessionsOk"),
-        chirp_sessions_fail=_opt_int(ad, "ChirpXrdhoverSessionsFail"),
-        chirp_errors_total=_opt_int(ad, "ChirpXrdhoverErrorsTotal"),
-        chirp_inflight=_opt_int(ad, "ChirpXrdhoverInflight"),
-        chirp_wall_s=_opt_float(ad, "ChirpXrdhoverWallS"),
         glidein_site=_opt_str(ad, "MachineAttrGLIDEIN_CMSSite0"),
         memory_usage_mb=_opt_float(ad, "MemoryUsage"),
         resident_set_kb=_opt_int(ad, "ResidentSetSize"),
@@ -282,6 +275,7 @@ def _job_from_ad(ad: object) -> JobRecord:
         remote_wall_s=_opt_float(ad, "RemoteWallClockTime"),
         exit_code=_opt_int(ad, "ExitCode"),
         completion_date=_opt_int(ad, "CompletionDate"),
+        rate_gbps=_opt_float(ad, "TckestrelRateGbps"),
         job_start_date=_opt_int(ad, "JobStartDate"),
         remote_host=_opt_str(ad, "RemoteHost"),
         iwd=_opt_str(ad, "Iwd"),
@@ -502,6 +496,7 @@ class RecordingCondor:
                     campaign_id=spec.campaign_id,
                     run_id=spec.run_id,
                     job_id=spec.job_id,
+                    rate_gbps=spec.rate_gbps,
                 )
             )
             results.append(SubmitResult(id=job_id))

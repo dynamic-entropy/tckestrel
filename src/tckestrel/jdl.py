@@ -61,7 +61,7 @@ def accounting_items(group: str, user: str | None) -> dict[str, str]:
 # shared queue lock for the entire commit.
 SUBMIT_CHUNK = 200
 
-_ROW_VARS = ("idir", "source", "dest", "runid", "jobid", "wall", "idx")
+_ROW_VARS = ("idir", "source", "dest", "runid", "jobid", "wall", "idx", "rate")
 # Condor splits a queue-from row on comma, space, and tab. A row that
 # contains U+001F is split only on that character, so a field can contain
 # a space. Leading and trailing whitespace is still trimmed.
@@ -142,6 +142,7 @@ def _batch_row(spec: JobSpec) -> str:
             _classad_field(job_id),
             str(spec.max_wall_time_mins),
             str(spec.proc_index),
+            f"{spec.rate_gbps:.12g}",
         )
     )
 
@@ -187,6 +188,7 @@ def _batch_header(spec: JobSpec) -> dict[str, str]:
         "+TckestrelJobId": '"$(jobid)"',
         "+DESIRED_Sites": '"$(dest)"',
         "+MaxWallTimeMins": "$(wall)",
+        "+TckestrelRateGbps": "$(rate)",
         "want_io_proxy": "true",
     }
     if spec.accounting_group:

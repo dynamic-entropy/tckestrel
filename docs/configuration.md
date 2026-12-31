@@ -46,8 +46,6 @@ Every adopted version is saved read-only, as written, in `controlroom/<stamp>/`,
 
 The process holds `run/tckestrel.lock` until it exits. A second `tckestrel run` exits 2. `run --dry-run` and `run --test` do not take the lock.
 
-A home from the earlier `desired new` / `desired commit` flow has no `controlroom/live` file. Its first start copies `latest` over the home files, because those were read only once and are older. A home file that differs is kept as `<name>.<stamp>.bak`. An open draft is not adopted.
-
 Prometheus textfiles stay at `submit.prom_path`. Before `condor_submit`, the process fetches the xrdhover binary when `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover` is missing, and reads that file. `transfer_input_files` names it. The env file is `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home when that variable is unset. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
 
 Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and [examples/matrix.csv](../examples/matrix.csv) into the home under those names. Do not copy the home to cmscon or vocms059.
@@ -67,7 +65,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.6.3"
+  xrdhover_version: "0.6.10"
   required_os: rhel9
 
 submit:
@@ -188,7 +186,11 @@ campaign_ceiling = sum of X in the campaign
 | `read_size_bytes` | no | `8000000` (8 MB) | One XRootD `Read()` (`read_pattern.read_size`). Max 16 MiB. |
 | `max_session_bytes` | no | `512000000` (512 MB) | Bytes of one Open..Close (`read_pattern.max_session_bytes`). Must be ≥ 1. `0` and `"auto"` are invalid values of this key. |
 
-Changing `target_rate_gbps` changes `X` and replaces the queue when `rate_sets` is omitted. With `rate_sets` set, that key does not change `X` or the rate assigned to each index. The pass still replaces the queue when the stored `target_rate_gbps` differs, and the new jobs keep the rates `rate_sets` assigned. The pass submits `0 .. X-1`, each into `run/jobs/<source>__<dest>/<index>/<generation>/`, then `condor_rm`s the jobs that were already queued. A running job keeps the `target_rate` in the `job.json` it was submitted with until that remove finishes. `run/loop_state.json` stores that submitted rate once those ids have left the schedd. A config change while the ids are still listed does not store the newer rate. When the stored rate and the config differ, the next pass replaces the jobs. An index whose file list could not be read is not submitted until that job has left the queue. A cell stopped for setup is not submitted, and that stop stays. A later start with the same stored rate leaves those jobs in place. Changing `duration_s` changes every paced list. A rate change or a duration change is a new snapshot, so the next pass rewrites the lists. The pass also rewrites them one hour after the last rewrite.
+Each job carries the rate it was submitted with, as `TckestrelRateGbps` in the queue. Every pass compares that with the rate its index has now, and replaces only the jobs that differ. It does not matter whether the change came from `target_rate_gbps`, `rate_sets`, or the matrix. The pass submits the new jobs, each into `run/jobs/<source>__<dest>/<index>/<generation>/`, then runs `condor_rm` on the old ones and logs `reason=rate`. If a submit fails partway, the old jobs stay and the next pass submits only what is missing. `tckestrel diff` prints how many jobs an edit replaces.
+
+A job keeps its old rate while its index has no file list to submit. An index whose file list could not be read is not submitted until that job has left the queue. A cell stopped for setup is not submitted. `run/loop_state.json` holds no rates, so losing that file replaces nothing.
+
+Changing `duration_s` changes every paced list. A rate change or a duration change is a new snapshot, so the next pass rewrites the lists. The pass also rewrites them one hour after the last rewrite.
 
 ## `payload`
 
@@ -196,7 +198,7 @@ Changing `target_rate_gbps` changes `X` and replaces the queue when `rate_sets` 
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or `0.6.3`; a leading `v` is stripped). `0.6.3` is the first release that sends `scitag`. The file is `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover`. |
+| `xrdhover_version` | no | `latest` | GitHub release tag (`latest` or a version; a leading `v` is stripped). The file is `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover`. |
 | `cmssw` | no | `CMSSW_20_1_0_pre2` | CVMFS release whose scram `LD_LIBRARY_PATH` supplies `libXrdCl.so.6`. 15.x–20.0 still ship XRootD 5. |
 | `required_os` | no | `rhel9` | Condor `+REQUIRED_OS`. Must match `cmssw` (`el9_*` → `rhel9`) and the payload ABI. |
 | `xrd_loglevel` | no | unset (XrdCl default) | JDL `environment` `XRD_LOGLEVEL` (`Dump` / `Debug` / `Info` / `Warning` / `Error`). `Debug` for FNAL Auth failed. Wrapper also prints `voms-proxy-info --all` on the WN. |
@@ -264,7 +266,7 @@ Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when C
 
 ## The pass
 
-`tckestrel run` walks the adopted matrix. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits every free index on that pass, and never an index ≥ `X`. The next submit of an index reads the `job_N.csv` on disk and starts again at the first file. Prepare rewrites that file on disk once an hour, so a later submit can get a new list. That rewrite does not remove a job whose submitted file list can be read, and it does not change a job already in the queue. A queued job whose `files_<index>.txt` is missing or unreadable is marked for removal before prepare. The tick submits that index again only after the job has left the queue, and only when the index is still below `X`. An edit that lowers `X` does not submit an index that is now at or above `X`. The pass reads the queue after it takes `prepare.lock`, so a submit still holding that lock is reserved before any list is replaced. The tick does not edit a running job’s `target_rate`. When `plan.target_rate_gbps` is missing from `run/loop_state.json` or differs from the adopted value, the pass submits the new indexes and then removes the saved ids. It does not replenish on that same pass. It stores the rate those jobs were submitted with once the schedd no longer lists those ids. An index marked because its list could not be read waits until that job has left. A setup stop stays, and that cell is not submitted. It does not add jobs past `X` when the achieved rate is low. A refill waits with `reason=errors` while the link's error count is rising and more than half of its reporting jobs have more failed than completed sessions. Errors from fewer jobs do not hold it.
+`tckestrel run` walks the adopted matrix. `n_target` is `X`. Indexes are `0 .. X-1`. Idle, Running, Transferring, Suspended, and Held occupy an index. Suspended still holds its slot, so it counts as in flight. Held occupies the index and does not. A refill submits every free index on that pass, and never an index ≥ `X`. The next submit of an index reads the `job_N.csv` on disk and starts again at the first file. Prepare rewrites that file on disk once an hour, so a later submit can get a new list. That rewrite does not remove a job whose submitted file list can be read, and it does not change a job already in the queue. A queued job whose `files_<index>.txt` is missing or unreadable is marked for removal before prepare. The tick submits that index again only after the job has left the queue, and only when the index is still below `X`. An edit that lowers `X` does not submit an index that is now at or above `X`. The pass reads the queue after it takes `prepare.lock`, so a submit still holding that lock is reserved before any list is replaced. The tick does not edit a running job’s `target_rate`. A job whose rate differs from its index's rate is replaced on that pass ([rates](#plan)). An index marked because its list could not be read waits until that job has left. A setup stop stays, and that cell is not submitted. It does not add jobs past `X` when the achieved rate is low. A refill waits with `reason=errors` while the link's error count is rising and more than half of its reporting jobs have more failed than completed sessions. Errors from fewer jobs do not hold it.
 
 Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum of `X` in the campaign.
 
@@ -278,6 +280,6 @@ A Condor command that does not finish is stopped: after 900 seconds for `condor_
 
 Exit 2, exit 127, a `libXrdCl` / `GLIBC_` / `GLIBCXX_` / `libssl` hold, or Completed in under 90s with no bytes stops that cell. A low chirp rate does not remove a Running job. A completed index is free on the next tick, except after exit 3.
 
-xrdhover exits 3 when it has read nothing for ten minutes, so the source or the file list is the likely cause. The submit file keeps such a job in the queue as Completed for 15 minutes (`leave_in_queue`), and its index is not submitted again until then. The link logs `reason=no-reads` when only such indexes are missing. The other indexes are not affected. This needs xrdhover 0.7.0 or newer. An older one keeps trying until its run time ends. The 15 minutes are fixed in code.
+xrdhover exits 3 when it has read nothing for ten minutes, so the source or the file list is the likely cause. The submit file keeps such a job in the queue as Completed for 15 minutes (`leave_in_queue`), and its index is not submitted again until then. The link logs `reason=no-reads` when only such indexes are missing. The other indexes are not affected. The 15 minutes are fixed in code.
 
 Requirements already require `TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites`, so a matched job is at the matrix dest.

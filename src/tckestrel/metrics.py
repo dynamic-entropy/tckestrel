@@ -267,7 +267,7 @@ def encode_loop_metrics(
     emit(
         "tckestrel_loop_remove",
         "Jobs this tick decided to remove.",
-        [f"tckestrel_loop_remove{cell_labels(action)} {len(action.remove)}" for action in actions],
+        [f"tckestrel_loop_remove{cell_labels(action)} {action.n_remove}" for action in actions],
     )
     emit(
         "tckestrel_loop_stopped",

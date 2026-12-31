@@ -29,9 +29,6 @@ log = logging.getLogger("tckestrel.run")
 _STAMP_FORMAT = "%Y-%m-%dT%H%M%SZ"
 _STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{6}Z$")
 _STAGING = ".staging"
-# Present once the home files are the source. Without it, ``latest`` was
-# published by the older draft and commit flow and is newer than the home.
-_LIVE_MARKER = "live"
 
 
 class DesiredError(ValueError):
@@ -145,28 +142,16 @@ def latest_name(root: Path) -> str | None:
     return _stamp_link(latest)
 
 
-def load_desired(directory: str | Path, bootstrap: Config) -> DesiredState:
-    """Read the version ``latest`` names."""
-    root = Path(directory)
-    name = latest_name(root)
-    if name is None:
-        raise DesiredError("latest is missing")
-    return load_version(root, name, home=bootstrap.home, current=bootstrap)
-
-
 def version_names(root: Path) -> list[str]:
-    """Adopted versions, oldest first. An unpublished old draft is left out."""
+    """Adopted versions, oldest first."""
     if not root.is_dir():
         return []
-    draft = root / "draft"
-    skipped = os.readlink(draft) if draft.is_symlink() else ""
     return sorted(
         child.name
         for child in root.iterdir()
         if child.is_dir()
         and not child.is_symlink()
         and _STAMP.match(child.name)
-        and child.name != skipped
     )
 
 
@@ -211,17 +196,11 @@ class LiveConfig:
         self.root.mkdir(parents=True, exist_ok=True)
         name = latest_name(self.root)
         if name is not None:
-            published = not (self.root / _LIVE_MARKER).exists()
             try:
                 self.current = load_version(self.root, name, home=self.home)
                 self._adopted = read_version(self.root, name)
             except DesiredError as exc:
-                if published:
-                    raise
                 log.warning("desired: %s cannot be read: %s; using the home files", name, exc)
-            else:
-                if published:
-                    self._import_published(name, self._adopted)
         try:
             files = read_live(self.home, self.controller)
             if files != self._adopted:
@@ -230,7 +209,6 @@ class LiveConfig:
             if self.current is None:
                 raise
             self._reject(exc)
-        (self.root / _LIVE_MARKER).touch()
         if self.current is None:
             raise DesiredError("no desired state")
         return self.current
@@ -272,27 +250,6 @@ class LiveConfig:
         self._adopted = files
         self._waiting = None
         self.error = ""
-
-    def _import_published(self, name: str, files: LiveFiles) -> None:
-        """Copy a version from the draft and commit flow over older home files.
-
-        Those home files were read only once, to create the first version.
-        Adopting them now would undo every commit since.
-        """
-        targets = (
-            (self.controller, files.controller, _same_controller),
-            (self.home / "matrix.csv", files.matrix, lambda old, new: old == new),
-        )
-        try:
-            for path, wanted, same in targets:
-                if path.is_file():
-                    if same(path.read_bytes(), wanted):
-                        continue
-                    backup = _back_up(path)
-                    log.warning("desired: %s was older than %s; kept it as %s", path, name, backup.name)
-                _replace_file(path, wanted)
-        except OSError as exc:
-            raise DesiredError(f"{name} could not be copied to the home: {exc}") from exc
 
 
 def restore_version(
@@ -450,17 +407,6 @@ def controller_settings(data: bytes) -> dict[str, object]:
     flat["state"] = state
     flat["reason"] = reason
     return flat
-
-
-def _same_controller(old: bytes, new: bytes) -> bool:
-    """Whether two controllers differ only in comments, layout, or ``reason``."""
-    try:
-        left, right = controller_settings(old), controller_settings(new)
-    except DesiredError:
-        return False
-    left.pop("reason")
-    right.pop("reason")
-    return left == right
 
 
 def _require_control(raw: dict) -> tuple[str, str]:

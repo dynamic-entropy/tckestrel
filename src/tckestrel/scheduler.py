@@ -24,9 +24,7 @@ def campaign_token(campaign_id: str) -> str:
     """Filename token. Distinct campaign ids stay distinct.
 
     ``_`` is written ``_u`` and ``/`` is written ``_s``. The result contains
-    no ``__``, so it still fits ``{run_id}__{token}__{index}``. An id with
-    neither character is unchanged, so a file already named for that
-    campaign keeps its name.
+    no ``__``, so it still fits ``{run_id}__{token}__{index}``.
     """
     out: list[str] = []
     for char in campaign_id:
@@ -45,10 +43,7 @@ def scoped_job_id(run_id: str, campaign_id: str, index: int) -> str:
     ``run_id`` is the link, ``{source}__{dest}``. The campaign token is what
     keeps two campaigns on that link from sharing one ``.prom`` file.
     """
-    token = campaign_token(campaign_id)
-    if not token:
-        return f"{run_id}__{index}"
-    return f"{run_id}__{token}__{index}"
+    return f"{run_id}__{campaign_token(campaign_id)}__{index}"
 
 
 # xrdhover ends with this code after ten minutes in which it read nothing.
@@ -74,6 +69,7 @@ class JobSpec:
     source: str
     run_id: str
     job_id: str
+    rate_gbps: float  # 0 is uncapped
     proxy: Path | None = None  # xrdhover storage; make_spec always sets X509_USER_PROXY
     required_os: str = "rhel9"
     request_cpus: int = 1
@@ -131,7 +127,6 @@ class JobRecord:
     chirp_sessions_fail: int | None = None
     chirp_errors_total: int | None = None
     chirp_inflight: int | None = None
-    chirp_wall_s: float | None = None
     glidein_site: str | None = None
     memory_usage_mb: float | None = None
     resident_set_kb: int | None = None
@@ -147,6 +142,8 @@ class JobRecord:
     remote_wall_s: float | None = None
     exit_code: int | None = None
     completion_date: int | None = None
+    # The rate this job was submitted with.
+    rate_gbps: float | None = None
     job_start_date: int | None = None
     remote_host: str | None = None
     iwd: str | None = None
