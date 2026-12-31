@@ -5,6 +5,7 @@ import pytest
 
 from tckestrel.cache import PrefixCache
 from tckestrel.config import load_config
+from tckestrel.pfn import parse_root_pfn
 from tckestrel.render import (
     RenderError,
     format_duration,
@@ -80,12 +81,12 @@ def test_format_size() -> None:
 def test_write_index_filelists_can_write_one_slice(tmp_path: Path) -> None:
     written = write_index_filelists(
         tmp_path,
-        ["a", "b", "c"],
+        [parse_root_pfn(f"root://h.example:1094//store/{name}") for name in "abc"],
         ((0,), (1,), (2,)),
         only_index=1,
     )
     assert [path.name for path in written] == ["files_1.txt"]
-    assert (tmp_path / "files_1.txt").read_text(encoding="utf-8") == "b\n"
+    assert (tmp_path / "files_1.txt").read_text(encoding="utf-8") == "/store/b\n"
     assert not (tmp_path / "files_0.txt").exists()
     assert not (tmp_path / "files_2.txt").exists()
 

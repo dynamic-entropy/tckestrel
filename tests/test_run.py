@@ -1541,6 +1541,7 @@ def test_missing_submitted_list_is_removed_then_prepared(
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     monkeypatch.setattr("tckestrel.run.ensure_payload", lambda config: object())
     monkeypatch.setattr("tckestrel.run.default_backend", lambda: object())
+    monkeypatch.setattr("tckestrel.run.resolve_cell", lambda *args, **kwargs: None)
     monkeypatch.setattr("tckestrel.run.render_slot", record_submit)
     monkeypatch.setattr(
         "tckestrel.run.write_tick_metrics",
@@ -1974,6 +1975,7 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     monkeypatch.setattr("tckestrel.run.ensure_payload", lambda config: object())
     monkeypatch.setattr("tckestrel.run.default_backend", lambda: object())
+    monkeypatch.setattr("tckestrel.run.resolve_cell", lambda *args, **kwargs: None)
     monkeypatch.setattr("tckestrel.run.render_slot", record_submit)
     monkeypatch.setattr(
         "tckestrel.run.write_tick_metrics",

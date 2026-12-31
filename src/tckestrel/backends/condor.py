@@ -193,6 +193,7 @@ Q_RESOURCE_ATTRS = [
     "RemoteWallClockTime",
     "ExitCode",
     "CompletionDate",
+    "EnteredCurrentStatus",
     "TckestrelRateGbps",
     "JobStartDate",
     "RemoteHost",
@@ -276,6 +277,7 @@ def _job_from_ad(ad: object) -> JobRecord:
         remote_wall_s=_opt_float(ad, "RemoteWallClockTime"),
         exit_code=_opt_int(ad, "ExitCode"),
         completion_date=_opt_int(ad, "CompletionDate"),
+        status_date=_opt_int(ad, "EnteredCurrentStatus"),
         rate_gbps=_opt_float(ad, "TckestrelRateGbps"),
         job_start_date=_opt_int(ad, "JobStartDate"),
         # Condor renames RemoteHost when the job ends.

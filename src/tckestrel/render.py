@@ -11,6 +11,7 @@ from pathlib import Path
 from tckestrel.cache import PrefixCache
 from tckestrel.config import Config
 from tckestrel.home import job_dir
+from tckestrel.pfn import ParsedPfn
 from tckestrel.plan import PlannedCell, build_plan
 from tckestrel.resolve import ResolvedSlice, cache_file, resolve_cell
 from tckestrel.rucio_backend import RucioBackend
@@ -201,7 +202,7 @@ def write_filelist(path: Path, lines: list[str]) -> None:
 
 def write_index_filelists(
     dest_dir: Path,
-    paths: list[str],
+    pfns: list[ParsedPfn],
     slices: tuple[tuple[int, ...], ...],
     *,
     only_index: int | None = None,
@@ -225,11 +226,11 @@ def write_index_filelists(
     for index, members in selected:
         chosen: list[str] = []
         for member in members:
-            if member < 0 or member >= len(paths):
+            if member < 0 or member >= len(pfns):
                 raise RenderError(
                     f"slice {index} index {member} is outside the resolved file list"
                 )
-            chosen.append(paths[member])
+            chosen.append(pfns[member].path)
         path = dest_dir / index_filelist_name(index)
         write_filelist(path, chosen)
         written.append(path)
@@ -291,7 +292,7 @@ def render_cell(
     job_json = dest_dir / WORKLOAD_NAME
     lists = write_index_filelists(
         dest_dir,
-        [pfn.path for pfn in stamped.pfns],
+        stamped.pfns,
         planned.file_slices,
         only_index=only_index,
     )

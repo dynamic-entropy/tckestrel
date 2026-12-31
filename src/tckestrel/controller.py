@@ -14,6 +14,7 @@ from tckestrel.render import run_id_for
 from tckestrel.scheduler import (
     EXIT_NO_READS,
     FAILED_WAIT_S,
+    HELD_BY_USER,
     SETUP_EXITS,
     SETUP_WALL_S,
     JobRecord,
@@ -425,6 +426,7 @@ def _plan_cell(
     n_inflight = n_idle + n_running + n_transfer + n_suspended
 
     leave = _excess(jobs, n_target)
+    leave += [job for job in jobs if job not in leave and _stays_held(job, now)]
     if stop is not None and not stop.probing(now):
         # Running jobs got past their setup, or are about to show that they
         # did not. An Idle job would start with whatever is broken.
@@ -594,6 +596,16 @@ def wrong_rate_jobs(
         if abs(job.rate_gbps - cell.rate_at(index)) > _RATE_TOLERANCE_GBPS:
             wrong.append(job)
     return wrong
+
+
+def _stays_held(job: JobRecord, now: float) -> bool:
+    """Held for 15 minutes. Nothing releases it, and it would keep its index."""
+    return (
+        job.status == "Held"
+        and job.hold_reason_code != HELD_BY_USER
+        and job.status_date is not None
+        and now - job.status_date >= FAILED_WAIT_S
+    )
 
 
 def _excess(jobs: list[JobRecord], n_target: int) -> list[JobRecord]:

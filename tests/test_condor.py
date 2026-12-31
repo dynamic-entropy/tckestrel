@@ -705,6 +705,7 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "0.4",
             "undefined",
             "undefined",
+            "undefined",
             "slot1@wn-a.example",
             "slot1@wn-old.example",
             "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1",
@@ -756,6 +757,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
             "undefined",
             "127",
             "undefined",
+            "1700000900",
             "0.1",
             "1700000000",
             "undefined",
@@ -770,6 +772,7 @@ def test_job_from_q_fields_held_reason_keeps_spaces() -> None:
     assert job.exit_code == 127
     assert job.rate_gbps == 0.1
     assert job.job_start_date == 1700000000
+    assert job.status_date == 1700000900
     assert job.hold_reason == "Error from slot1: job used too much memory"
     assert job.request_memory_mb == 1024
 

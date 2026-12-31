@@ -55,6 +55,8 @@ SETUP_WALL_S = 90
 # A job that failed in one of these ways stays in the queue as Completed for
 # this long, so that a pass sees it. The waits after a failure are as long.
 FAILED_WAIT_S = 900
+# HoldReasonCode of ``condor_hold``. Such a job is left for the person who held it.
+HELD_BY_USER = 1
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,8 @@ class JobRecord:
     remote_wall_s: float | None = None
     exit_code: int | None = None
     completion_date: int | None = None
+    # When the job got the status it has now.
+    status_date: int | None = None
     # The rate this job was submitted with.
     rate_gbps: float | None = None
     job_start_date: int | None = None

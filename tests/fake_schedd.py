@@ -92,6 +92,7 @@ class FakeSchedd:
             for job in data["jobs"]:
                 if (job["TckestrelSource"], job["TckestrelDest"]) == (source, dest):
                     job["JobStatus"] = status
+                    job["EnteredCurrentStatus"] = int(time.time())
                     if reason:
                         job["HoldReason"] = reason
                     changed += 1
@@ -127,10 +128,10 @@ class FakeSchedd:
         return ended
 
     def age(self, seconds: int) -> None:
-        """Pretend that jobs started and ended this much earlier."""
+        """Pretend that everything happened to the jobs this much earlier."""
         with self.state() as data:
             for job in data["jobs"]:
-                for key in ("JobStartDate", "CompletionDate"):
+                for key in ("JobStartDate", "CompletionDate", "EnteredCurrentStatus"):
                     if key in job:
                         job[key] -= seconds
 

@@ -371,3 +371,66 @@ def test_a_proxy_that_ends_too_soon_submits_nothing(
     proxy.write_text(good, encoding="utf-8")
     assert _run(2) == 0
     assert len(schedd.jobs()) == len(before)
+
+
+def test_held_jobs_are_replaced(
+    schedd: FakeSchedd, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _run(2) == 0
+    before = {(job["ClusterId"], job["ProcId"]) for job in schedd.jobs()}
+    schedd.set_status(*LINK, fake_schedd.HELD, "no space left")
+    assert _run(3) == 0
+    assert {(job["ClusterId"], job["ProcId"]) for job in schedd.jobs()} == before
+    schedd.age(900)
+    assert _run(3) == 0
+    after = {(job["ClusterId"], job["ProcId"]) for job in schedd.jobs()}
+    assert len(after) == 5 and not after & before
+    assert _slots(schedd) == FULL
+    assert "removing 5 held jobs: no space left" in capsys.readouterr().err
+
+
+def test_a_lost_state_file_does_not_reuse_a_directory(
+    schedd: FakeSchedd, tmp_path: Path
+) -> None:
+    assert _run(2) == 0
+    before = {job["Iwd"] for job in schedd.jobs()}
+    schedd.finish(*LINK, 0)
+    (tmp_path / "run" / "loop_state.json").unlink()
+    assert _run(2) == 0
+    after = {job["Iwd"] for job in schedd.jobs()}
+    assert len(after) == 5 and not after & before
+
+
+def test_old_directories_go_and_queued_ones_stay(
+    schedd: FakeSchedd, tmp_path: Path
+) -> None:
+    assert _run(2) == 0
+    done = [Path(job["Iwd"]) for job in schedd.jobs()]
+    schedd.finish(*LINK, 0)
+    assert _run(2) == 0
+    queued = [Path(job["Iwd"]) for job in schedd.jobs()]
+    for path in (tmp_path / "run").rglob("*"):
+        os.utime(path, (1, 1))
+    state = tmp_path / "run" / "loop_state.json"
+    raw = json.loads(state.read_text(encoding="utf-8"))
+    raw["prepared_at"] = 1.0
+    state.write_text(json.dumps(raw), encoding="utf-8")
+    assert _run(1) == 0
+    assert not any(path.exists() for path in done)
+    assert all(path.is_dir() for path in queued)
+    assert list((tmp_path / "run" / "batches").iterdir()) == []
+
+
+def test_the_lists_of_a_link_are_resolved_once_per_pass(
+    schedd: FakeSchedd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tckestrel import run
+
+    calls: list[object] = []
+    real = run.resolve_cell
+    monkeypatch.setattr(
+        run, "resolve_cell", lambda *a, **k: calls.append(a) or real(*a, **k)
+    )
+    assert _run(2) == 0
+    assert _slots(schedd) == FULL
+    assert len(calls) == 1

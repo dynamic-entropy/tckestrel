@@ -7,6 +7,7 @@ import json
 import logging
 import signal
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -45,7 +46,14 @@ from tckestrel.plan import PlanError, PlannedCell, build_plan, has_missing, plan
 from tckestrel.prepare import PrepareError, prepare_missing
 from tckestrel.prom_read import attach_prom
 from tckestrel.render import RenderError, link_id, workload_seed
-from tckestrel.resolve import ResolveError, cache_file, default_backend
+from tckestrel.resolve import (
+    ResolvedSlice,
+    ResolveError,
+    cache_file,
+    default_backend,
+    resolve_cell,
+)
+from tckestrel.run_cleanup import clean_run_dir
 from tckestrel.scheduler import (
     JobBackend,
     JobRecord,
@@ -107,9 +115,17 @@ class TickResult:
 def submit_directory(
     state: LoopState, home: Path, source: str, dest: str, index: int
 ) -> Path:
-    """A fresh initialdir for one submit. The previous directory stays put."""
-    state.next_generation += 1
-    return job_dir(home, source, dest, index) / str(state.next_generation)
+    """A fresh initialdir for one submit. The previous directory stays put.
+
+    The number restarts when ``loop_state.json`` is lost, so a directory that
+    is there is passed over: a queued job may be using it.
+    """
+    root = job_dir(home, source, dest, index)
+    while True:
+        state.next_generation += 1
+        path = root / str(state.next_generation)
+        if not path.exists():
+            return path
 
 
 def run_tick(
@@ -134,8 +150,20 @@ def run_tick(
     live_ids = {job.job_id for job in live if job.job_id}
     cleanup_prom_files(config.submit.prom_path, live_ids, config.campaign_id)
     actions = plan_tick(cells, visible, state, now)
+    _log_held(visible, {job_id for action in actions for job_id in action.remove})
     _apply(condor, actions, state, now, submit_one)
     return TickResult(actions=actions, live_jobs=live)
+
+
+def _log_held(jobs: list[JobRecord], removed: set[str]) -> None:
+    """Why the held jobs that leave on this pass were held. The queue forgets it."""
+    reasons = Counter(
+        (job.source, job.dest, job.hold_reason or "unknown")
+        for job in jobs
+        if job.status == "Held" and job.id in removed
+    )
+    for (source, dest, reason), count in sorted(reasons.items()):
+        log.warning("%s,%s: removing %s held jobs: %s", source, dest, count, reason)
 
 
 def _remove_absent(
@@ -409,30 +437,34 @@ def _one_pass(
     binary: Payload | None = None
     catalog = None
     store = None
-    site = None
+    # Lists do not change while this pass submits, so each is read once.
+    links: dict[tuple[str, str], tuple[PlannedCell, ResolvedSlice]] = {}
 
     def submit_one(source: str, dest: str, index: int) -> JobSpec:
         nonlocal binary, catalog, store
-        cell = next(row for row in cells if row.source == source and row.dest == dest)
         if binary is None:
             binary = ensure_payload(active)
         if catalog is None or store is None:
             catalog = default_backend()
             store = PrefixCache(cache_file(active))
+        if (source, dest) not in links:
+            links[source, dest] = (
+                next(row for row in cells if (row.source, row.dest) == (source, dest)),
+                resolve_cell(active, source, dest, backend=catalog, cache=store),
+            )
+        cell, resolved = links[source, dest]
         out_dir = submit_directory(state, active.home, source, dest, index)
-        save_state(state_path(active), state)
         prepared = render_slot(
             active,
             source,
             dest,
             job_id=scoped_job_id(link_id(source, dest), active.campaign_id, index),
             out_dir=out_dir,
-            backend=catalog,
             cache=store,
-            site_map=site,
             payload=binary,
             validate=validate,
             cell=cell,
+            resolved=resolved,
             seed=workload_seed(index),
             index=index,
         )
@@ -463,6 +495,8 @@ def _one_pass(
             )
         else:
             cells = build_plan(active)
+        if refresh:
+            clean_run_dir(active.home, queued, now)
         if state.prepared_at != prepared_before:
             save_state(path, state)
         try:

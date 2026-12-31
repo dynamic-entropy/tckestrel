@@ -7,7 +7,6 @@ $TCKESTREL_HOME/
   controller.yaml
   matrix.csv
   controlroom/
-    live
     latest -> YYYY-MM-DDTHHMMSSZ
     <stamp>/{controller.yaml,matrix.csv}
   prepare/
@@ -21,7 +20,8 @@ $TCKESTREL_HOME/
     prepare.lock
     tckestrel.lock
     condor.log
-    jobs/<source>__<dest>/<index>/
+    batches/
+    jobs/<source>__<dest>/<index>/<generation>/
   vendor/xrdhover/<version>/<arch>/xrdhover
 ```
 
@@ -65,7 +65,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.6.10"
+  xrdhover_version: "0.7.0"
   required_os: rhel9
 
 submit:
@@ -272,6 +272,8 @@ Ceilings are `X - idle` for the cell, the sum of `X` at that dest, and the sum o
 
 `tckestrel run` finishes a pass, sleeps 60 seconds, and starts the next pass. A long pass still sleeps 60 seconds. State is stored in `run/loop_state.json`. The campaign event log is `run/condor.log`. A job directory is `run/jobs/<source>__<dest>/<index>/<generation>/`. Each submit takes the next generation. A job already queued keeps the directory it was submitted with.
 
+The hourly rewrite of the lists also cleans `run/`. It deletes job directories and batch files that are more than a day old, except the directory of any job the schedd still lists. Copy a job's logs elsewhere to keep them longer. `condor.log` becomes `condor.log.1` when it passes 200 MB, and the previous `condor.log.1` is dropped. These limits are fixed in code.
+
 A pass that fails does not end the process. A Condor command, the Rucio database, or the disk can fail for a while. The pass logs `pass failed (N in a row)` with the error, and the next one starts after the same 60 seconds from a new queue query. Jobs already queued keep running, and a chunk that reached the schedd before the failure is not submitted again. An unexpected error also logs its traceback. `run/last_pass.json` holds the last result, `tckestrel status` prints it, and `tckestrel_loop_failed_passes` counts it. Only a start that cannot read a valid campaign, or a second `tckestrel run`, exits.
 
 A pass that has jobs to submit first reads the end of the certificate in `X509_USER_PROXY` with `openssl`, and the end of its VOMS attributes when `voms-proxy-info` is installed. If either is sooner than `auth.proxy.min_ttl_s`, the pass fails with the hours left and submits nothing. Queued jobs stay. A renewed file is read on the next pass.
@@ -294,6 +296,8 @@ A link stops when its setup failures of the last 15 minutes cover all of these:
 | `setup-probe` | Then it keeps three test jobs in the queue. The first one that runs for 90 s ends the stop, and the same pass refills the link. Three failures start the 15 minutes again. |
 
 `tckestrel status` shows the failure, how many jobs and workers it hit, and the minutes until the next probe. An edit does not shorten the wait. These numbers are fixed in code.
+
+A job that has been Held for 15 minutes is removed, and its index is submitted on the next pass. The pass logs how many it removed and the hold reason. A job that someone held with `condor_hold` stays.
 
 A low chirp rate does not remove a Running job. A completed index is free on the next tick, except after exit 3 or repeated setup failures.
 

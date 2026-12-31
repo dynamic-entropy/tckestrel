@@ -1194,3 +1194,20 @@ def test_a_link_of_one_job_can_stop(tmp_path: Path) -> None:
     assert action.reason == "replenish"
     (action,) = _tick(config, bad, LoopState(started_at=NOW))
     assert action.reason == "setup"
+
+
+def test_a_job_held_for_15_minutes_is_replaced(tmp_path: Path) -> None:
+    config = _config(tmp_path, 0.4, plan={"target_rate_gbps": 0.1})
+    held = {"status": "Held", "hold_reason": "disk full"}
+    jobs = [
+        _job(0, status_date=int(NOW - 900), hold_reason_code=13, **held),
+        _job(1, status_date=int(NOW - 899), hold_reason_code=13, **held),
+        # Someone ran condor_hold.
+        _job(2, status_date=int(NOW - 9000), hold_reason_code=1, **held),
+        _job(3, status="Running"),
+    ]
+    state = LoopState(started_at=NOW)
+    (action,) = _tick(config, jobs, state)
+    assert (action.remove, action.job_indexes) == (("1.0",), ())
+    (action,) = _tick(config, jobs[1:], state)
+    assert (action.remove, action.job_indexes) == ((), (0,))
