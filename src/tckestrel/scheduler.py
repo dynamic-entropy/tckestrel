@@ -20,6 +20,10 @@ class SchedulerError(RuntimeError):
     """Job submit, query, or remove failed."""
 
 
+class SchedulerTimeout(SchedulerError):
+    """The scheduler did not answer. The next command would wait as long."""
+
+
 def campaign_token(campaign_id: str) -> str:
     """Filename token. Distinct campaign ids stay distinct.
 

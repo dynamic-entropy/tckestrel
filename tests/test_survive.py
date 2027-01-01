@@ -106,7 +106,9 @@ def test_a_submit_that_fails_partway_fills_each_slot_once(
     schedd.fault("condor_submit", mode, after=after)
     assert _run(1) == 0
     landed = {(j["ClusterId"], j["ProcId"]) for j in schedd.jobs()}
-    assert len(landed) == min(5, 2 * (after + (mode == "fail-late")))
+    # The chunk that failed is short. The others land on the same pass.
+    lost = 0 if mode == "fail-late" else [2, 2, 1][after]
+    assert len(landed) == 5 - lost
     assert _run(3) == 0
     assert _slots(schedd) == FULL
     # The jobs that did land are kept, not replaced.
@@ -187,6 +189,42 @@ def test_a_dropped_database_session_keeps_the_running_links(
 
     assert _run(6, {1: add_link_without_a_database, 4: database_is_back, 6: dests}) == 0
     assert seen == [{"T1_US_FNAL": 5}, {"T1_US_FNAL": 5, "T1_DE_KIT": 1}]
+    health = load_health(tmp_path)
+    assert health is not None and health.failures == 0
+
+
+def test_a_link_that_cannot_be_written_is_reported_and_the_others_run(
+    schedd: FakeSchedd,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from tckestrel import run
+
+    # T1_DE_KIT is planned before T1_US_FNAL.
+    (tmp_path / "matrix.csv").write_text(
+        "source,T1_US_FNAL,T1_DE_KIT\nT2_CH_CERN,0.5,0.1\n", encoding="utf-8"
+    )
+    real = run.render_slot
+
+    def render_slot(config: object, source: str, dest: str, **kwargs: object):
+        if dest == "T1_DE_KIT":
+            raise run.RenderError("bad list")
+        return real(config, source, dest, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(run, "render_slot", render_slot)
+    assert _run(2) == 0
+    assert Counter(job["TckestrelDest"] for job in schedd.jobs()) == {"T1_US_FNAL": 5}
+    health = load_health(tmp_path)
+    assert health is not None and health.failures == 2
+    assert health.error == "T2_CH_CERN,T1_DE_KIT: submit failed: bad list"
+    err = capsys.readouterr().err
+    assert "reason=submit-failed" in err
+    assert "Traceback" not in err
+
+    monkeypatch.setattr(run, "render_slot", real)
+    assert _run(2) == 0
+    assert len(schedd.jobs()) == 6
     health = load_health(tmp_path)
     assert health is not None and health.failures == 0
 

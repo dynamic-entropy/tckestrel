@@ -10,7 +10,13 @@ import signal
 import subprocess
 
 from tckestrel.jdl import ad_string, write_batch
-from tckestrel.scheduler import JobRecord, JobSpec, SchedulerError, SubmitResult
+from tckestrel.scheduler import (
+    JobRecord,
+    JobSpec,
+    SchedulerError,
+    SchedulerTimeout,
+    SubmitResult,
+)
 
 _BATCH_LINE = re.compile(r"^(\d+) job\(s\) submitted to cluster (\d+)\.?$")
 log = logging.getLogger(__name__)
@@ -34,6 +40,10 @@ JOB_STATUS = {
 
 class CondorError(SchedulerError):
     """Schedd submit, query, or remove failed."""
+
+
+class CondorTimeout(CondorError, SchedulerTimeout):
+    """A command was stuck and was stopped."""
 
 
 def campaign_constraint(
@@ -117,7 +127,7 @@ def _run_condor(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         except BaseException as exc:
             _kill_group(proc)
             if isinstance(exc, subprocess.TimeoutExpired):
-                raise CondorError(
+                raise CondorTimeout(
                     f"{cmd[0]} did not finish in {timeout:g} s and was stopped"
                 ) from exc
             raise

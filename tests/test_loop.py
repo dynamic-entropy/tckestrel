@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from helpers import dump_controller, write_link_campaign
-from tckestrel.backends.condor import CondorError, RecordingCondor
+from tckestrel.backends.condor import CondorError, CondorTimeout, RecordingCondor
 from tckestrel.scheduler import JobRecord, JobSpec
 from tckestrel.config import load_config
 from tckestrel.controller import (
@@ -20,9 +20,11 @@ from tckestrel.controller import (
     plan_tick,
 )
 from tckestrel.home import job_dir
+from tckestrel.jdl import JdlError
 from tckestrel.metrics import encode_loop_metrics, write_tick_metrics
 from tckestrel.run import run_tick
 from tckestrel.plan import build_plan
+from tckestrel.render import RenderError
 
 SOURCE = "T2_CH_CERN"
 DEST = "T1_UK_RAL"
@@ -962,18 +964,19 @@ def test_a_failed_later_chunk_leaves_the_first_chunk_queued(tmp_path: Path) -> N
         _job(0, status="Running", campaign_id=config.campaign_id, rate_gbps=0.1)
     ]
     state = LoopState(started_at=NOW)
-    with pytest.raises(CondorError, match="second chunk"):
-        run_tick(
-            config,
-            build_plan(config),
-            condor,
-            state,
-            NOW,
-            lambda source, dest, index: _slot(config, source, dest, index),
-        )
+    tick = run_tick(
+        config,
+        build_plan(config),
+        condor,
+        state,
+        NOW,
+        lambda source, dest, index: _slot(config, source, dest, index),
+    )
+    assert tick.errors == [f"{SOURCE},{DEST}: submit failed: second chunk"]
     queued = condor.query(config.campaign_id)
-    assert condor.remove_calls == 0
-    assert "1.0" in {job.id for job in queued}
+    # Index 0 has its new job, so the old one is gone.
+    assert condor.remove_calls == 1
+    assert "1.0" not in {job.id for job in queued}
     landed = {job.job_id for job in queued}
     assert f"{SOURCE}__{DEST}__{config.campaign_id}__199" in landed
     assert f"{SOURCE}__{DEST}__{config.campaign_id}__200" not in landed
@@ -1211,3 +1214,108 @@ def test_a_job_held_for_15_minutes_is_replaced(tmp_path: Path) -> None:
     assert (action.remove, action.job_indexes) == (("1.0",), ())
     (action,) = _tick(config, jobs[1:], state)
     assert (action.remove, action.job_indexes) == ((), (0,))
+
+
+OTHER = "T1_US_FNAL"
+
+
+def _two_links(tmp_path: Path, rate_gbps: float = 0.2):
+    """Two links of 0.1 Gbps jobs. ``DEST`` is planned first."""
+    config = _config(tmp_path, rate_gbps, plan={"target_rate_gbps": 0.1})
+    (tmp_path / "matrix.csv").write_text(
+        f"source,{OTHER},{DEST}\n{SOURCE},{rate_gbps},{rate_gbps}\n", encoding="utf-8"
+    )
+    return config
+
+
+def _pass(config, condor, bad: str = "", error: Exception | None = None):
+    """One tick. Writing a job for the dest ``bad`` raises ``error``."""
+
+    def submit(source: str, dest: str, index: int) -> JobSpec:
+        if dest == bad and error is not None:
+            raise error
+        return _slot(config, source, dest, index)
+
+    return run_tick(
+        config, build_plan(config), condor, LoopState(started_at=NOW), NOW, submit
+    )
+
+
+@pytest.mark.parametrize("bad, good", [(DEST, OTHER), (OTHER, DEST)])
+@pytest.mark.parametrize("error", [RenderError("no list"), OSError("disk"), JdlError("row")])
+def test_a_link_that_cannot_be_written_does_not_stop_the_others(
+    tmp_path: Path, bad: str, good: str, error: Exception
+) -> None:
+    condor = RecordingCondor()
+    tick = _pass(_two_links(tmp_path), condor, bad, error)
+    assert [job.dest for job in condor.jobs] == [good, good]
+    by_dest = {action.dest: action for action in tick.actions}
+    assert (by_dest[bad].reason, by_dest[bad].submit_n) == ("submit-failed", 0)
+    assert (by_dest[good].reason, by_dest[good].submit_n) == ("replenish", 2)
+    assert tick.errors == [f"{SOURCE},{bad}: submit failed: {error}"]
+
+
+def test_a_link_the_submit_file_rejects_does_not_stop_its_chunk(tmp_path: Path) -> None:
+    class Strict(RecordingCondor):
+        def submit_many(self, specs: list[JobSpec]) -> list:
+            if any(spec.dest == OTHER for spec in specs):
+                raise JdlError("bad row")
+            return super().submit_many(specs)
+
+    condor = Strict()
+    tick = _pass(_two_links(tmp_path), condor)
+    assert [job.dest for job in condor.jobs] == [DEST, DEST]
+    assert tick.errors == [f"{SOURCE},{OTHER}: submit failed: bad row"]
+
+
+def test_a_stuck_submit_ends_the_pass(tmp_path: Path) -> None:
+    """Every further chunk would wait for the whole timeout again."""
+
+    class Stuck(RecordingCondor):
+        calls = 0
+
+        def submit_many(self, specs: list[JobSpec]) -> list:
+            self.calls += 1
+            raise CondorTimeout("stuck")
+
+    condor = Stuck()
+    with pytest.raises(CondorTimeout):
+        _pass(_two_links(tmp_path, 20.1), condor)
+    assert condor.calls == 1
+
+
+def test_a_failed_remove_does_not_stop_the_submit(tmp_path: Path) -> None:
+    class NoRemove(RecordingCondor):
+        def remove_jobs(self, ids: list[str]) -> int:
+            raise CondorError("denied")
+
+        def remove(self, *args: object, **kwargs: object) -> int:
+            raise CondorError("denied")
+
+    config = _two_links(tmp_path)
+    condor = NoRemove()
+    # An index past X, and a link that left the matrix.
+    gone = "T1_DE_KIT"
+    condor.jobs = [
+        _job(7, campaign_id=config.campaign_id, rate_gbps=0.1),
+        _job(0, campaign_id=config.campaign_id, id="9.0", dest=gone,
+             job_id=f"{SOURCE}__{gone}__x__0"),
+    ]
+    tick = _pass(config, condor)
+    # The job past X is still queued, so it counts toward the cap of its link.
+    assert [job.dest for job in condor.jobs[2:]] == [DEST, OTHER, OTHER]
+    assert tick.errors == ["2 links: remove failed: denied"]
+
+
+def test_a_replaced_job_stays_when_its_replacement_cannot_be_written(
+    tmp_path: Path,
+) -> None:
+    config = _two_links(tmp_path)
+    condor = RecordingCondor()
+    condor.jobs = [
+        _job(index, status="Running", campaign_id=config.campaign_id, rate_gbps=0.05)
+        for index in range(2)
+    ]
+    tick = _pass(config, condor, DEST, RenderError("no list"))
+    assert [job.id for job in condor.jobs if job.dest == DEST] == ["1.0", "2.0"]
+    assert {action.dest: action.n_remove for action in tick.actions}[DEST] == 0

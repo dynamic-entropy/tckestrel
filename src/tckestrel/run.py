@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from tckestrel.cache import PrefixCache
@@ -27,6 +27,7 @@ from tckestrel.controller import (
     commit_state,
     format_tick,
     jobs_in_queue,
+    parse_job_index,
     plan_tick,
     stopped_actions,
 )
@@ -39,6 +40,7 @@ from tckestrel.home import (
     remember_home,
     run_dir,
 )
+from tckestrel.jdl import JdlError
 from tckestrel.matrix import MatrixError
 from tckestrel.metrics import write_health_metrics, write_tick_metrics
 from tckestrel.payload import Payload, PayloadError, ensure_payload
@@ -59,6 +61,7 @@ from tckestrel.scheduler import (
     JobRecord,
     JobSpec,
     SchedulerError,
+    SchedulerTimeout,
     open_backend,
     scoped_job_id,
 )
@@ -106,10 +109,14 @@ def save_state(path: Path, state: LoopState) -> None:
 
 @dataclass(frozen=True)
 class TickResult:
-    """One reconcile. ``live_jobs`` is the queue, without schedd history."""
+    """One reconcile. ``live_jobs`` is the queue, without schedd history.
+
+    ``errors`` is what failed for some links while the others went on.
+    """
 
     actions: list[CellAction]
     live_jobs: list[JobRecord]
+    errors: list[str] = field(default_factory=list)
 
 
 def submit_directory(
@@ -142,7 +149,8 @@ def run_tick(
         _hold_pending(jobs_in_queue(queued), state, config.campaign_id),
         config.submit.prom_path,
     )
-    _remove_absent(condor, config.campaign_id, cells, live)
+    errors = _LinkErrors()
+    _remove_absent(condor, config.campaign_id, cells, live, errors)
     absent = set(absent_links(cells, live))
     visible = [job for job in live if (job.source, job.dest) not in absent]
     # Before submit. A job started during this pass can put its .prom file
@@ -151,8 +159,28 @@ def run_tick(
     cleanup_prom_files(config.submit.prom_path, live_ids, config.campaign_id)
     actions = plan_tick(cells, visible, state, now)
     _log_held(visible, {job_id for action in actions for job_id in action.remove})
-    _apply(condor, actions, state, now, submit_one)
-    return TickResult(actions=actions, live_jobs=live)
+    actions = _apply(condor, actions, visible, state, now, submit_one, errors)
+    return TickResult(actions=actions, live_jobs=live, errors=errors.summary())
+
+
+class _LinkErrors:
+    """Failures of single links in one pass. Each link is logged once per error."""
+
+    def __init__(self) -> None:
+        self._links: dict[str, list[str]] = {}
+
+    def add(self, source: str, dest: str, what: str, exc: Exception) -> None:
+        link = f"{source},{dest}"
+        links = self._links.setdefault(f"{what}: {exc}", [])
+        if link not in links:
+            links.append(link)
+            log.error("%s: %s: %s", link, what, exc)
+
+    def summary(self) -> list[str]:
+        return [
+            f"{links[0] if len(links) == 1 else f'{len(links)} links'}: {message}"
+            for message, links in self._links.items()
+        ]
 
 
 def _log_held(jobs: list[JobRecord], removed: set[str]) -> None:
@@ -171,12 +199,18 @@ def _remove_absent(
     campaign_id: str,
     cells: list[PlannedCell],
     jobs: list[JobRecord],
+    errors: _LinkErrors,
 ) -> None:
     remover = getattr(condor, "remove", None)
     for source, dest in absent_links(cells, jobs):
         if remover is None:
             raise LoopError("job backend cannot remove a link")
-        remover(campaign_id, source, dest)
+        try:
+            remover(campaign_id, source, dest)
+        except SchedulerTimeout:
+            raise
+        except (SchedulerError, OSError) as exc:
+            errors.add(source, dest, "remove failed", exc)
 
 
 def _queue(condor: object, campaign_id: str) -> list[JobRecord]:
@@ -261,57 +295,126 @@ def _commit_slots(
         commit_state(state, partials, now)
 
 
+# One link's files, lists, or submit rows can cause these.
+_LINK_ERRORS = (SubmitError, RenderError, ResolveError, JdlError, OSError)
+
+_Slot = tuple[CellAction, int, JobSpec]
+
+
 def _apply(
+    condor: object,
+    actions: list[CellAction],
+    jobs: list[JobRecord],
+    state: LoopState,
+    now: float,
+    submit_one: Callable[[str, str, int], JobSpec],
+    errors: _LinkErrors,
+) -> list[CellAction]:
+    """Remove, submit, then remove the jobs that were replaced.
+
+    A link that fails is left for the next pass, and the others go on. A job
+    is removed as replaced only when the job for its index did land. The
+    returned actions have the indexes that landed.
+    """
+    _remove(condor, actions, [action.remove for action in actions], errors)
+    landed = _submit(condor, actions, state, now, submit_one, errors)
+    index_of = {job.id: parse_job_index(job) for job in jobs}
+    done: list[CellAction] = []
+    for action in actions:
+        indexes = tuple(landed.get((action.source, action.dest), ()))
+        missing = set(action.job_indexes) - set(indexes)
+        if missing:
+            action = replace(
+                action,
+                job_indexes=indexes,
+                submit_n=len(indexes),
+                replaced=tuple(
+                    job_id
+                    for job_id in action.replaced
+                    if index_of.get(job_id) not in missing
+                ),
+                reason="submit-failed",
+            )
+        done.append(action)
+    idle = [action for action in done if not action.job_indexes]
+    if idle:
+        commit_state(state, idle, now)
+    _remove(condor, done, [action.replaced for action in done], errors)
+    return done
+
+
+def _remove(
+    condor: object,
+    actions: list[CellAction],
+    ids: list[tuple[str, ...]],
+    errors: _LinkErrors,
+) -> None:
+    """One ``condor_rm`` for the pass. Jobs it leaves keep their indexes."""
+    wanted = [job_id for group in ids for job_id in group]
+    if not wanted:
+        return
+    remover = getattr(condor, "remove_jobs", None)
+    if remover is None:
+        raise LoopError("job backend cannot remove individual jobs")
+    try:
+        remover(wanted)
+    except SchedulerTimeout:
+        raise
+    except (SchedulerError, OSError) as exc:
+        for action, group in zip(actions, ids, strict=True):
+            if group:
+                errors.add(action.source, action.dest, "remove failed", exc)
+
+
+def _submit(
     condor: object,
     actions: list[CellAction],
     state: LoopState,
     now: float,
     submit_one: Callable[[str, str, int], JobSpec],
-) -> None:
-    """Remove, submit, then remove the jobs that were replaced.
+    errors: _LinkErrors,
+) -> dict[tuple[str, str], list[int]]:
+    """Submit every link that can be written. Return the indexes that landed."""
+    landed: dict[tuple[str, str], list[int]] = {}
+    slots: list[_Slot] = []
+    for action in actions:
+        for index in action.job_indexes:
+            try:
+                spec = submit_one(action.source, action.dest, index)
+            except _LINK_ERRORS as exc:
+                errors.add(action.source, action.dest, "submit failed", exc)
+                break
+            slots.append((action, index, spec))
+    submit_many = getattr(condor, "submit_many", None)
+    if slots and submit_many is None:
+        raise LoopError("job backend cannot submit a batch")
 
-    A failed submit leaves the replaced jobs in the queue. The next pass finds
-    them by their rate, and does not submit the indexes that did land.
-    """
-    remover = getattr(condor, "remove_jobs", None)
-
-    def remove_all(ids: list[str]) -> None:
-        if not ids:
-            return
-        if remover is None:
-            raise LoopError("job backend cannot remove individual jobs")
-        remover(ids)
-
-    def collect() -> list[tuple[CellAction, int, JobSpec]]:
-        return [
-            (action, index, submit_one(action.source, action.dest, index))
-            for action in actions
-            for index in action.job_indexes
-        ]
-
-    def flush(slots: list[tuple[CellAction, int, JobSpec]]) -> None:
-        if not slots:
-            return
-        submit_many = getattr(condor, "submit_many", None)
-        if submit_many is None:
-            raise LoopError("job backend cannot submit a batch")
-        for chunk in iter_chunks(slots):
+    def send(chunk: list[_Slot]) -> None:
+        links = {(action.source, action.dest) for action, _index, _spec in chunk}
+        try:
             submit_many([spec for _action, _index, spec in chunk])
-            _commit_slots(
-                state,
-                [(action, index) for action, index, _spec in chunk],
-                now,
-            )
+        except SchedulerTimeout:
+            raise
+        except JdlError as exc:
+            # Raised while the submit file is written, so nothing was
+            # submitted, and the links can go one by one.
+            if len(links) == 1:
+                errors.add(*links.pop(), "submit failed", exc)
+                return
+            for link in sorted(links):
+                send([slot for slot in chunk if (slot[0].source, slot[0].dest) == link])
+        except (SchedulerError, OSError) as exc:
+            # Some of these may have landed. The next queue query decides.
+            for link in sorted(links):
+                errors.add(*link, "submit failed", exc)
+        else:
+            _commit_slots(state, [(action, index) for action, index, _ in chunk], now)
+            for action, index, _spec in chunk:
+                landed.setdefault((action.source, action.dest), []).append(index)
 
-    def finish() -> None:
-        idle = [action for action in actions if not action.job_indexes]
-        if idle:
-            commit_state(state, idle, now)
-
-    remove_all([job_id for action in actions for job_id in action.remove])
-    flush(collect())
-    finish()
-    remove_all([job_id for action in actions for job_id in action.replaced])
+    for chunk in iter_chunks(slots):
+        send(chunk)
+    return landed
 
 
 @dataclass
@@ -508,6 +611,10 @@ def _one_pass(
             raise
     save_state(path, state)
     _emit(active, tick.live_jobs, tick.actions, state, now)
+    if tick.errors:
+        # The other links are done. The pass still counts as failed, so alerts
+        # and ``status`` show it.
+        raise LoopError("; ".join(tick.errors))
 
 
 @contextmanager
