@@ -25,6 +25,7 @@ import yaml
 from tckestrel.prom_read import parse_prom_text
 
 CONTROLLER = Path(__file__).with_name("controller.py")
+XROOTD_LOG = Path("/var/log/xrootd/xrootd.log")
 CAMPAIGNS = Path.home() / "campaigns"
 SOURCE = "T2_CH_CERN"
 FNAL = "T1_US_FNAL"
@@ -227,6 +228,32 @@ def test_links_hold_their_rate(campaign: Campaign) -> None:
     for dest, target in ((FNAL, 0.02), (KIT, 0.01)):
         assert float(links[dest][2]) == target
         assert float(links[dest][3]) == pytest.approx(target, rel=0.2)
+
+
+def test_a_job_opens_its_files_in_order(campaign: Campaign) -> None:
+    """The achieved rate is right even when a job skips most of its list."""
+    start = XROOTD_LOG.stat().st_size
+    # One new file every 1.6 s, so an open always waits for the rate limit.
+    campaign.write({FNAL: 0.05}, job_rate=0.05, duration_s=2400)
+    campaign.start()
+    (job,) = campaign.wait_running(1)
+    files = [
+        Path(line).name
+        for line in (Path(job["Iwd"]) / "files_0.txt").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+    assert len(files) > 10
+
+    def opened() -> list[str] | None:
+        with XROOTD_LOG.open() as log:
+            log.seek(start)
+            found = re.findall(r" (\S+) Xrootd_Protocol: open \S+ (\S+)", log.read())
+        # The last client to connect. A job of an earlier test may still be closing.
+        names = [Path(path).name for client, path in found if client == found[-1][0]]
+        return names if len(names) > len(files) else None
+
+    names = campaign.wait("job past the end of its list", opened)
+    assert names[: len(files) + 1] == [*files, files[0]]  # type: ignore[index]
 
 
 def test_finished_job_is_replaced(campaign: Campaign) -> None:

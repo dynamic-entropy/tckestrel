@@ -15,6 +15,8 @@ oss.localroot /srv/xrootd
 all.export /store r/o
 all.adminpath /var/spool/xrootd
 all.pidpath /run/xrootd
+# Logs every open, for the file-order test.
+xrootd.trace fs
 CFG
 xrootd -b -R xrootd -l /var/log/xrootd/xrootd.log -c /etc/xrootd/integration.cfg
 
