@@ -1,0 +1,10 @@
+#!/bin/bash
+# Stand-in for "scramv1 runtime -sh". The libraries are the host's XRootD 6.
+# A wrapper that evaluates more than LD_LIBRARY_PATH breaks here.
+case "$PWD" in
+  /cvmfs/cms.cern.ch/el9_*/cms/cmssw/*) ;;
+  *) echo "scramv1: $PWD is not an el9 release" >&2; exit 1 ;;
+esac
+echo 'export LD_LIBRARY_PATH="/usr/lib64";'
+echo 'export PATH="/nonexistent";'
+echo 'export X509_USER_PROXY="/nonexistent";'

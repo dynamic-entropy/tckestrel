@@ -228,3 +228,14 @@ uv run python tests/fake_schedd.py status
 ```
 
 Set `submit.prom_path` in that `controller.yaml` to a local directory.
+
+### Integration tests
+
+```sh
+integration/run.sh                 # needs docker, and xrdhover in ../xrdhover
+integration/run.sh -k finished     # arguments go to pytest
+```
+
+One el9 container runs an HTCondor pool with two sites, an XRootD server, and xrdhover built from `XRDHOVER_DIR` (default `../xrdhover`). The real controller submits real jobs. They read over `root://` and report through `condor_chirp`. Two parts are stand-ins: the Rucio database, and CVMFS, whose `libXrdCl` is the container's own. The container tests neither the SQL nor the CMSSW libraries. Job directories and logs are left in `integration/output/`.
+
+GitHub Actions runs `uv run pytest` and `integration/run.sh` on every pull request, on every push to `master`, and on every `v*` or `ci-*` tag, with the `master` branch of xrdhover. Push a `ci-*` tag to test a commit that is not released. Start the workflow by hand to test another xrdhover branch or tag.

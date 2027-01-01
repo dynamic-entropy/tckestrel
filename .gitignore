@@ -234,3 +234,6 @@ __marimo__/
 
 # Payload binary
 /vendor/
+
+# Logs of the last integration/run.sh
+/integration/output/

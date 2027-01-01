@@ -1,0 +1,56 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+    # v* is a release. ci-* only runs the tests.
+    tags: ['v*', 'ci-*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      xrdhover_ref:
+        description: xrdhover branch, tag, or commit to test with
+        default: master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --frozen pytest
+
+  # Real HTCondor, XRootD, and xrdhover in one el9 container.
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout xrdhover
+        uses: actions/checkout@v4
+        with:
+          repository: dynamic-entropy/xrdhover
+          ref: ${{ inputs.xrdhover_ref || 'master' }}
+          path: xrdhover
+
+      - name: Run the campaign tests
+        env:
+          XRDHOVER_DIR: xrdhover
+        run: integration/run.sh
+
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-logs
+          path: integration/output
+          retention-days: 7

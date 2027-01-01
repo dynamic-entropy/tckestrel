@@ -1,0 +1,8 @@
+*
+!README.md
+!pyproject.toml
+!uv.lock
+!src
+!integration
+integration/output
+**/__pycache__
