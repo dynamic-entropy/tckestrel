@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from tckestrel.chirp_cleanup import cleanup_prom_files
 from tckestrel.prom_read import attach_prom, parse_prom_text
 from tckestrel.scheduler import JobRecord, campaign_token
@@ -95,3 +97,19 @@ def test_campaign_token_keeps_slash_and_underscore_apart(tmp_path: Path) -> None
     deleted = cleanup_prom_files(tmp_path, set(), "a/b")
     assert deleted == [slash]
     assert under.is_file()
+
+
+@pytest.mark.parametrize("value", ["1.2e", "-", "nan", "inf"])
+@pytest.mark.parametrize("name", ["achieved_rate_bytes", "bytes_read_total"])
+def test_a_cut_or_non_finite_number_is_not_a_sample(
+    tmp_path: Path, name: str, value: str
+) -> None:
+    text = f"xrdhover_achieved_rate_bytes 5\nxrdhover_{name} {value}\n"
+    assert parse_prom_text(text) is None
+    (tmp_path / f"xrdhover_{JOB_ID}.prom").write_text(text, encoding="utf-8")
+    assert attach_prom([_job()], tmp_path) == [_job()]
+
+
+def test_a_file_that_is_not_text_is_not_a_sample(tmp_path: Path) -> None:
+    (tmp_path / f"xrdhover_{JOB_ID}.prom").write_bytes(b"\xff\xfe\x00")
+    assert attach_prom([_job()], tmp_path) == [_job()]

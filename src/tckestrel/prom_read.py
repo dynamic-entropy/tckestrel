@@ -1,12 +1,13 @@
 """Fill job rate fields from ``xrdhover_{job_id}.prom``.
 
-The control loop and ``tckestrel jobs`` read these files. A missing file
-leaves the job's rate fields as they were.
+The control loop and ``tckestrel jobs`` read these files. A missing
+or damaged file leaves the job's rate fields as they were.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -26,9 +27,24 @@ _LABEL = re.compile(
 def parse_prom_text(text: str) -> dict[str, float | int | None] | None:
     """Map one exposition file onto ``JobRecord`` chirp fields.
 
-    ``None`` when the file has no achieved-rate sample. A parsed file with
-    no ``xrdhover_errors_total`` line has zero errors.
+    ``None`` when the file has no achieved-rate sample, or when a number in it
+    is cut short or not finite. A parsed file with no
+    ``xrdhover_errors_total`` line has zero errors.
     """
+    try:
+        return _parse(text)
+    except ValueError:
+        return None
+
+
+def _number(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"not a finite number: {text}")
+    return value
+
+
+def _parse(text: str) -> dict[str, float | int | None] | None:
     achieved: float | None = None
     target: float | None = None
     bytes_total: int | None = None
@@ -50,21 +66,21 @@ def parse_prom_text(text: str) -> dict[str, float | int | None] | None:
         }
         value = match.group("value")
         if name == "xrdhover_achieved_rate_bytes":
-            achieved = float(value)
+            achieved = _number(value)
         elif name == "xrdhover_target_rate_bytes":
-            target = float(value)
+            target = _number(value)
         elif name == "xrdhover_bytes_read_total":
-            bytes_total = int(float(value))
+            bytes_total = int(_number(value))
         elif name == "xrdhover_sessions_total":
-            count = int(float(value))
+            count = int(_number(value))
             if labels.get("result") == "ok":
                 sessions_ok = count
             elif labels.get("result") == "fail":
                 sessions_fail = count
         elif name == "xrdhover_errors_total":
-            errors += int(float(value))
+            errors += int(_number(value))
         elif name == "xrdhover_inflight_reads":
-            inflight = int(float(value))
+            inflight = int(_number(value))
     if achieved is None:
         return None
     return {
@@ -94,7 +110,7 @@ def attach_prom(jobs: list[JobRecord], prom_dir: str | Path) -> list[JobRecord]:
             continue
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             log.warning("could not read %s: %s", path, exc)
             out.append(job)
             continue
