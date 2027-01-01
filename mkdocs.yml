@@ -1,0 +1,49 @@
+site_name: tckestrel + xrdhover
+site_description: Hold a planned matrix of XRootD traffic between grid sites
+site_url: https://dynamic-entropy.github.io/tckestrel/
+use_directory_urls: false
+repo_url: https://github.com/dynamic-entropy/tckestrel
+edit_uri: ""
+copyright: 'MIT License · <a href="https://github.com/dynamic-entropy/tckestrel/tree/website">Site source</a>'
+theme:
+  name: material
+  custom_dir: overrides
+  font: false
+  logo: assets/mark.svg
+  favicon: assets/mark.svg
+  palette:
+    - scheme: default
+      primary: white
+      toggle: {icon: material/weather-night, name: Use dark mode}
+    - scheme: slate
+      primary: black
+      toggle: {icon: material/weather-sunny, name: Use light mode}
+  features: [navigation.sections, navigation.top, navigation.footer, search.highlight, content.code.copy, toc.follow]
+plugins: [search]
+hooks: [hooks.py]
+extra: {generator: false}
+extra_css: [assets/site.css]
+extra_javascript: [assets/plan.js, assets/bucket.js, assets/site.js]
+exclude_docs: data/plan-cases.json
+markdown_extensions:
+  - attr_list
+  - admonition
+  - md_in_html
+  - pymdownx.details
+  - pymdownx.superfences
+  - toc: {permalink: true, toc_depth: 2}
+nav:
+  - Overview: index.md
+  - How it works:
+    - Workload matrix: matrix.md
+    - Architecture: architecture.md
+    - Rate control: rate-control.md
+    - Failures and recovery: failures.md
+    - Design decisions: decisions.md
+  - Use it:
+    - Run xrdhover: xrdhover.md
+    - Run a campaign: campaign.md
+    - HTCondor: htcondor.md
+    - Monitoring: monitoring.md
+    - Troubleshooting: troubleshooting.md
+  - Testing: testing.md

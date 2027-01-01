@@ -1,0 +1,10 @@
+<svg viewBox="0 0 860 190" role="img" aria-label="A link moves from open to stopped when setup failures are widespread, to probing after fifteen minutes, and back to open when a probe survives.">
+<defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="tip" d="M0 0 10 5 0 10z"/></marker></defs>
+<rect class="box own" x="30" y="60" width="190" height="66" rx="6"/><text class="name" x="46" y="88">Open</text><text class="small" x="46" y="108">free slots are refilled</text>
+<rect class="box" x="345" y="60" width="180" height="66" rx="6"/><text class="name" x="361" y="88">Stopped</text><text class="small" x="361" y="108">no new jobs for 15 min</text>
+<rect class="box" x="640" y="60" width="190" height="66" rx="6"/><text class="name" x="656" y="88">Probing</text><text class="small" x="656" y="108">up to 3 jobs test the link</text>
+<path class="wire" d="M220 82h123"/><text class="small" x="230" y="74">setup fails widely</text>
+<path class="wire" d="M525 82h113"/><text class="small" x="545" y="74">wait is over</text>
+<path class="wire" d="M640 110H527"/><text class="small" x="541" y="127">probes fail</text>
+<path class="wire" d="M735 126v36H125v-34"/><text class="small" x="345" y="179">a probe runs for 90 s: open again</text>
+</svg>

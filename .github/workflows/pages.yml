@@ -1,0 +1,49 @@
+name: pages
+
+on:
+  push:
+    branches: [website]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # The commit that the recorded scenarios and the source links refer to.
+      - uses: actions/checkout@v7
+        with:
+          ref: 7d528fb9231efbb152066c5f9427b584414b1217
+          path: .tckestrel
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - run: pip install -r requirements.txt
+      - run: python traces.py --tckestrel .tckestrel --check
+      - run: node check.js
+      - run: mkdocs build --strict
+      - run: python verify.py
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
