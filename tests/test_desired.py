@@ -245,7 +245,7 @@ def test_the_loop_follows_edits_and_reports_a_rejected_one(
     monkeypatch.setattr("tckestrel.run.open_backend", lambda config: object())
     monkeypatch.setattr("tckestrel.run._one_pass", one_pass)
     code = run_command(
-        None, run_once=False, dry_run=False, validate=False, sleep=sleep, clock=lambda: 0.0
+        None, run_once=False, dry_run=False, sleep=sleep, clock=lambda: 0.0
     )
     assert code == 0
     assert seen == [
@@ -263,7 +263,7 @@ def test_first_bad_file_exits_2(
 ) -> None:
     configure("INFO")
     _home(tmp_path).write_bytes(b"\xff")
-    code = run_command(None, run_once=False, dry_run=False, validate=False)
+    code = run_command(None, run_once=False, dry_run=False)
     assert code == 2
     assert "ERROR tckestrel.run: controller.yaml" in capsys.readouterr().err
 

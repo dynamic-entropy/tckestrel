@@ -119,7 +119,7 @@ def test_submit_cli_dry_run_writes_sub(
     yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
     out = _job_dir(campaign)
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
-    code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
+    code = run_command(str(yaml_path), run_once=True, dry_run=True)
     captured = capsys.readouterr()
     matches = list((out.parents[2] / "batches").glob(f"{_LINK}__0__*.sub"))
     assert len(matches) == 1
@@ -171,7 +171,7 @@ def test_submit_cli_accounting_group_override(
     )
     out = _job_dir(campaign)
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
-    code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
+    code = run_command(str(yaml_path), run_once=True, dry_run=True)
     captured = capsys.readouterr()
     assert code == 0, captured.err
     matches = list((out.parents[2] / "batches").glob(f"{_LINK}__0__*.sub"))
@@ -212,7 +212,7 @@ def test_submit_cli_queues_with_mock(
     campaign = _copy_campaign(tmp_path, fixtures_dir)
     yaml_path = _one_link_yaml(tmp_path, fixtures_dir, campaign)
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
-    code = run_command(str(yaml_path), run_once=True, dry_run=False, validate=False)
+    code = run_command(str(yaml_path), run_once=True, dry_run=False)
     captured = capsys.readouterr()
     assert code == 0
     assert "submitted 100.0" in captured.out
@@ -278,7 +278,7 @@ def test_submit_cli_queues_plan(
         plan={"read_size_bytes": 8_000_000, "max_session_bytes": 32_000_000},
     )
     monkeypatch.setattr("tckestrel.run._ensure_file_lists", lambda config: None)
-    code = run_command(str(yaml_path), run_once=True, dry_run=False, validate=False)
+    code = run_command(str(yaml_path), run_once=True, dry_run=False)
     captured = capsys.readouterr()
     assert code == 0
     assert "queued 6" in captured.out

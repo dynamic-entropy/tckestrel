@@ -391,7 +391,6 @@ def _one_pass(
     cells: list[PlannedCell],
     backend: JobBackend,
     *,
-    validate: bool,
     clock: Callable[[], float],
     desired: DesiredState | None = None,
     config_rejected: bool = False,
@@ -462,7 +461,6 @@ def _one_pass(
             out_dir=out_dir,
             cache=store,
             payload=binary,
-            validate=validate,
             cell=cell,
             resolved=resolved,
             seed=workload_seed(index),
@@ -1093,7 +1091,6 @@ def run_command(
     *,
     run_once: bool,
     dry_run: bool,
-    validate: bool,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.time,
 ) -> int:
@@ -1134,7 +1131,6 @@ def run_command(
                 jobs = submit_plan(
                     active,
                     condor=condor,
-                    validate=validate,
                     submit=not dry_run,
                 )
             except (
@@ -1207,7 +1203,6 @@ def run_command(
                     config,
                     cells,
                     backend,
-                    validate=validate,
                     clock=clock,
                     desired=adopted,
                     config_rejected=bool(live.error),

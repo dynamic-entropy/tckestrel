@@ -115,7 +115,6 @@ def test_run_once_holds_the_list_lock_through_submit(
         str(_writable_one_link(tmp_path, fixtures_dir)),
         run_once=True,
         dry_run=False,
-        validate=False,
     )
     assert code == 0
     assert held["depth"] == 0
@@ -157,7 +156,6 @@ def test_the_loop_does_not_hold_the_list_lock_around_a_pass(
         str(yaml_path),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: None,
         clock=lambda: 0.0,
     )
@@ -198,7 +196,6 @@ def test_static_loop_locks_startup_prepare_and_releases_before_the_pass(
         str(_writable_one_link(tmp_path, fixtures_dir)),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: None,
         clock=lambda: 0.0,
     )
@@ -226,7 +223,7 @@ def test_static_pass_submits_the_plan_read_in_that_pass(
         "tckestrel.run.write_tick_metrics",
         lambda *args, **kwargs: (tmp_path / "a.prom", tmp_path / "b.prom"),
     )
-    _one_pass(config, stale, _Backend(), validate=False, clock=lambda: 0.0)
+    _one_pass(config, stale, _Backend(), clock=lambda: 0.0)
     assert seen["n_jobs"] == fresh[0].n_jobs
     assert seen["slices"] == fresh[0].file_slices
 
@@ -249,7 +246,6 @@ def test_run_once_submits_and_does_not_sleep(
         str(_writable_one_link(tmp_path, fixtures_dir)),
         run_once=True,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: slept.append(seconds),
     )
     assert code == 0
@@ -277,7 +273,6 @@ def test_dry_run_does_not_open_the_schedd(
         str(_writable_one_link(tmp_path, fixtures_dir)),
         run_once=True,
         dry_run=True,
-        validate=False,
         sleep=lambda seconds: None,
     )
     assert code == 0
@@ -304,7 +299,6 @@ def test_signal_during_a_pass_exits_zero(
         str(yaml_path),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: (_ for _ in ()).throw(AssertionError("slept after SIGTERM")),
     )
     assert code == 0
@@ -314,7 +308,7 @@ def test_signal_during_a_pass_exits_zero(
 def test_bad_config_exits_2(tmp_path: Path) -> None:
     path = tmp_path / "bad.yaml"
     path.write_text("campaign_id: x\n", encoding="utf-8")
-    code = run_command(str(path), run_once=True, dry_run=False, validate=False)
+    code = run_command(str(path), run_once=True, dry_run=False)
     assert code == 2
 
 
@@ -366,7 +360,7 @@ def test_one_pass_logs_each_cell_and_warns_on_metrics(
 
     monkeypatch.setattr("tckestrel.run.write_tick_metrics", fail_metrics)
     config = load_config(str(_writable_one_link(tmp_path, fixtures_dir)))
-    _one_pass(config, build_plan(config), _Backend(), validate=False, clock=lambda: 0.0)
+    _one_pass(config, build_plan(config), _Backend(), clock=lambda: 0.0)
     err = capsys.readouterr().err
     assert (
         "INFO tckestrel.run: T2_CH_CERN  T1_US_FNAL  inflight=0 jobs  "
@@ -391,7 +385,7 @@ def test_one_pass_logs_metrics_paths(
         lambda *args, **kwargs: (tmp_path / "tckestrel.prom", tmp_path / "tckestrel_loop_camp.prom"),
     )
     config = load_config(str(_writable_one_link(tmp_path, fixtures_dir)))
-    _one_pass(config, build_plan(config), _Backend(), validate=False, clock=lambda: 0.0)
+    _one_pass(config, build_plan(config), _Backend(), clock=lambda: 0.0)
     err = capsys.readouterr().err
     assert f"INFO tckestrel.run: metrics {tmp_path / 'tckestrel.prom'}" in err
     assert f"INFO tckestrel.run: metrics {tmp_path / 'tckestrel_loop_camp.prom'}" in err
@@ -413,7 +407,6 @@ def test_pass_sleeps_sixty_seconds(
         str(_loop_yaml(tmp_path, fixtures_dir)),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=sleep,
         clock=lambda: 0.0,
     )
@@ -438,7 +431,6 @@ def test_a_long_pass_still_sleeps_sixty_seconds(
         str(_loop_yaml(tmp_path, fixtures_dir)),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: slept.append(seconds),
         clock=lambda: 0.0,
     )
@@ -471,7 +463,6 @@ def test_run_once_starts_from_the_seed(
         str(yaml_path),
         run_once=True,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: None,
     )
     assert code == 0
@@ -501,7 +492,6 @@ def test_a_paused_snapshot_applies_when_links_csv_is_missing(
         str(yaml_path),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: None,
         clock=lambda: 0.0,
     )
@@ -529,7 +519,6 @@ def test_run_once_paused_does_not_prepare_or_submit(
         str(yaml_path),
         run_once=True,
         dry_run=True,
-        validate=False,
     )
     assert code == 0
     assert not (tmp_path / "prepare").exists()
@@ -557,7 +546,6 @@ def test_run_once_stopped_removes_the_campaign(
         str(yaml_path),
         run_once=True,
         dry_run=False,
-        validate=False,
     )
     assert code == 0
     assert backend.campaign_removes == [("camp", None, None)]
@@ -583,7 +571,6 @@ def test_run_once_stopped_dry_run_does_not_contact_the_schedd(
         str(yaml_path),
         run_once=True,
         dry_run=True,
-        validate=False,
     )
     assert code == 0
 
@@ -610,7 +597,6 @@ def test_run_once_without_lists_needs_the_database(
         ),
         run_once=True,
         dry_run=True,
-        validate=False,
     )
     assert code == 2
     assert not (lists / "links.csv").exists()
@@ -632,7 +618,6 @@ def test_first_desired_snapshot_failure_exits_2(
         str(yaml_path),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=lambda seconds: None,
         clock=lambda: 0.0,
     )
@@ -651,7 +636,6 @@ def test_paused_pass_does_not_submit_or_remove(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 0.0,
         desired=DesiredState(name="2026-12-03T120000Z", state="paused", reason="hold", cells=()),
     )
@@ -699,7 +683,6 @@ def test_stopped_then_paused_does_not_remove_again(
         str(yaml_path),
         run_once=False,
         dry_run=False,
-        validate=False,
         sleep=sleep,
         clock=lambda: 0.0,
     )
@@ -729,7 +712,6 @@ def test_stopped_pass_removes_the_campaign(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 0.0,
         desired=DesiredState(name="2026-12-03T120000Z", state="stopped", reason="drain", cells=()),
     )
@@ -762,9 +744,9 @@ def test_stopped_pass_logs_the_cell_and_a_later_pass_does_not_remove(
         reason="end",
         cells=(Cell("T2_CH_CERN", "T1_US_FNAL", 10.0),),
     )
-    _one_pass(config, [], backend, validate=False, clock=lambda: 0.0, desired=desired)
+    _one_pass(config, [], backend, clock=lambda: 0.0, desired=desired)
     backend.jobs = []
-    _one_pass(config, [], backend, validate=False, clock=lambda: 0.0, desired=desired)
+    _one_pass(config, [], backend, clock=lambda: 0.0, desired=desired)
     err = capsys.readouterr().err
     assert (
         "T2_CH_CERN  T1_US_FNAL  inflight=1 jobs  idle=0 jobs  running=1 jobs  "
@@ -798,7 +780,6 @@ def test_stopped_pass_removes_when_the_queue_query_fails(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 0.0,
         desired=DesiredState(name="2026-12-06T175332Z", state="stopped", reason="end", cells=()),
     )
@@ -837,7 +818,6 @@ def test_stopped_pass_reports_the_remove_when_the_query_and_remove_fail(
             config,
             [],
             backend,
-            validate=False,
             clock=lambda: 0.0,
             desired=DesiredState(name="2026-12-06T175332Z", state="stopped", reason="end", cells=()),
         )
@@ -879,7 +859,7 @@ def test_run_writes_file_lists_from_the_configuration(tmp_path: Path, monkeypatc
     monkeypatch.setattr("tckestrel.rucio_db.connect_rucio", lambda: Conn())
     monkeypatch.setattr("tckestrel.rucio_db.OracleCatalog", Catalog)
     monkeypatch.setattr("tckestrel.run.submit_plan", lambda *args, **kwargs: [])
-    code = run_command(str(yaml_path), run_once=True, dry_run=True, validate=False)
+    code = run_command(str(yaml_path), run_once=True, dry_run=True)
     job = lists / "T2_CH_CERN__T1_US_FNAL" / "job_0.csv"
     assert code == 0
     assert "/store/mc/a.root" in job.read_text(encoding="utf-8")
@@ -1057,7 +1037,6 @@ def test_running_pass_leaves_complete_lists_until_the_hour(
         config,
         [],
         _Backend(),
-        validate=False,
         clock=lambda: now,
         desired=_running_desired(),
     )
@@ -1117,7 +1096,6 @@ def test_running_pass_rewrites_lists_each_hour(
         config,
         [],
         _Backend(),
-        validate=False,
         clock=lambda: now,
         desired=_running_desired(),
     )
@@ -1136,7 +1114,6 @@ def test_running_pass_rewrites_lists_each_hour(
         config,
         [],
         _Backend(),
-        validate=False,
         clock=lambda: later,
         desired=_running_desired(),
     )
@@ -1198,7 +1175,6 @@ def test_refresh_keeps_lists_when_the_catalog_is_short(
         config,
         [],
         _Backend(),
-        validate=False,
         clock=lambda: now,
         desired=_running_desired(),
     )
@@ -1212,7 +1188,6 @@ def test_refresh_keeps_lists_when_the_catalog_is_short(
         config,
         [],
         _Backend(),
-        validate=False,
         clock=lambda: now,
         desired=_running_desired(),
     )
@@ -1288,7 +1263,6 @@ def test_a_missing_disk_skips_that_source_and_leaves_prepare(
         config,
         [],
         _Backend(),
-        validate=False,
         clock=lambda: 20_000.0,
         desired=DesiredState(
             name="2026-12-11T140000Z",
@@ -1366,7 +1340,6 @@ def test_a_pass_reads_the_queue_while_holding_the_list_lock(
         config,
         [],
         Watching(),
-        validate=False,
         clock=lambda: now,
         desired=_running_desired(),
     )
@@ -1437,7 +1410,6 @@ def test_refresh_does_not_assign_a_queued_jobs_lfn_to_another_index(
                 )
             ]
         ),
-        validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
     )
@@ -1580,7 +1552,6 @@ def test_missing_submitted_list_is_removed_then_prepared(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=desired,
     )
@@ -1607,7 +1578,6 @@ def test_missing_submitted_list_is_removed_then_prepared(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=desired,
     )
@@ -1693,7 +1663,6 @@ def test_unreadable_list_stays_when_the_remove_fails(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
     )
@@ -1705,7 +1674,6 @@ def test_unreadable_list_stays_when_the_remove_fails(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
     )
@@ -1788,7 +1756,6 @@ def test_a_short_remove_count_leaves_that_source_unprepared(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
     )
@@ -1800,7 +1767,6 @@ def test_a_short_remove_count_leaves_that_source_unprepared(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
     )
@@ -1884,7 +1850,6 @@ def test_pending_release_is_saved_before_the_next_queue_query(
             config,
             [],
             backend,
-            validate=False,
             clock=lambda: 1_000.0,
             desired=_running_desired(0.2),
         )
@@ -1897,7 +1862,6 @@ def test_pending_release_is_saved_before_the_next_queue_query(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=_running_desired(0.2),
     )
@@ -2006,7 +1970,6 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
             config,
             [],
             backend,
-            validate=False,
             clock=lambda: 1_000.0,
             desired=desired,
         )
@@ -2019,7 +1982,6 @@ def test_a_removed_job_blocks_its_index_until_it_leaves_the_queue(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=desired,
     )
@@ -2162,7 +2124,6 @@ def test_blocked_source_keeps_the_refresh_due(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_000.0,
         desired=desired,
     )
@@ -2185,7 +2146,6 @@ def test_blocked_source_keeps_the_refresh_due(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_060.0,
         desired=desired,
     )
@@ -2196,7 +2156,6 @@ def test_blocked_source_keeps_the_refresh_due(
         config,
         [],
         backend,
-        validate=False,
         clock=lambda: 1_120.0,
         desired=desired,
     )

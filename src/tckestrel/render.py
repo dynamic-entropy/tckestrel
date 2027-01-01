@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,7 +20,6 @@ WORKLOAD_NAME = "job.json"
 MAX_INFLIGHT = 16
 # Slowest rate one in-flight transfer may run and still finish inside its timeout.
 MIN_ACCEPT_BPS = 1_000_000
-Validator = Callable[[Path, Path], None]
 
 
 class RenderError(ValueError):
@@ -237,22 +234,6 @@ def write_index_filelists(
     return tuple(written)
 
 
-def validate_workload(job_json: Path, binary: Path) -> None:
-    try:
-        proc = subprocess.run(
-            [str(binary), "validate", str(job_json)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RenderError(f"xrdhover validate failed: {exc}") from exc
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise RenderError(f"xrdhover validate failed ({proc.returncode}): {err}")
-
-
 def render_cell(
     config: Config,
     source: str,
@@ -263,8 +244,6 @@ def render_cell(
     backend: RucioBackend | None = None,
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
-    validate: Validator | None = None,
-    xrdhover: Path | None = None,
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
     seed: int = 1,
@@ -297,10 +276,6 @@ def render_cell(
         only_index=only_index,
     )
     job_json.write_text(json.dumps(workload, indent=2) + "\n", encoding="utf-8")
-    if validate is not None:
-        if xrdhover is None:
-            raise RenderError("xrdhover binary is required to validate")
-        validate(job_json, xrdhover)
     return RenderedJob(
         source=stamped.source,
         dest=stamped.dest,

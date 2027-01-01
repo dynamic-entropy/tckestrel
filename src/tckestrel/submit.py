@@ -35,7 +35,6 @@ from tckestrel.render import (
     find_planned_cell,
     link_id,
     render_cell,
-    validate_workload,
     workload_seed,
 )
 from tckestrel.resolve import ResolveError, ResolvedSlice, cache_file, resolve_cell
@@ -161,7 +160,6 @@ def render_slot(
     cache: PrefixCache | None = None,
     site_map: Path | None = None,
     payload: Payload | None = None,
-    validate: bool = False,
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
     seed: int = 1,
@@ -181,8 +179,6 @@ def render_slot(
             backend=backend,
             cache=cache if cache is not None else PrefixCache(cache_file(config)),
             site_map=site_map,
-            validate=validate_workload if validate else None,
-            xrdhover=binary.path if validate else None,
             cell=planned,
             resolved=resolved,
             seed=seed,
@@ -258,7 +254,6 @@ def submit_cell(
     site_map: Path | None = None,
     condor: JobBackend | None = None,
     payload: Payload | None = None,
-    validate: bool = False,
     submit: bool = False,
     cell: PlannedCell | None = None,
     resolved: ResolvedSlice | None = None,
@@ -276,7 +271,6 @@ def submit_cell(
         cache=cache,
         site_map=site_map,
         payload=payload,
-        validate=validate,
         cell=cell,
         resolved=resolved,
         seed=seed,
@@ -293,7 +287,6 @@ def submit_plan(
     site_map: Path | None = None,
     condor: JobBackend | None = None,
     payload: Payload | None = None,
-    validate: bool = False,
     submit: bool = False,
 ) -> list[SubmittedJob]:
     """Submit ``X`` jobs per matrix cell. Each holds ``plan.target_rate_gbps``.
@@ -335,7 +328,6 @@ def submit_plan(
                     cache=store,
                     site_map=site_map,
                     payload=binary,
-                    validate=validate,
                     cell=row,
                     resolved=resolved,
                     seed=workload_seed(index),

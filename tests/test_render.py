@@ -14,7 +14,6 @@ from tckestrel.render import (
     format_target_rate,
     timeout_s_at_min_rate,
     render_cell,
-    validate_workload,
     workload_seed,
     write_index_filelists,
 )
@@ -195,45 +194,6 @@ def test_render_link_ids(fixtures_dir: Path, tmp_path: Path) -> None:
     )
     assert first.job_id == second.job_id == "T2_CH_CERN__T1_US_FNAL__test-6cell__0"
     assert first.run_id == second.run_id == "T2_CH_CERN__T1_US_FNAL"
-
-
-def test_render_validate_stub(fixtures_dir: Path, tmp_path: Path) -> None:
-    config = load_config(fixtures_dir / "controller.yaml")
-    backend = MappingBackend({CERN_LFN: CERN_PFN})
-    binary = tmp_path / "xrdhover"
-    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    binary.chmod(0o755)
-    result = render_cell(
-        config,
-        "T2_CH_CERN",
-        "T1_US_FNAL",
-        job_id="ok.0",
-        out_dir=tmp_path / "job",
-        backend=backend,
-        cache=PrefixCache(tmp_path / "cache.json"),
-        validate=validate_workload,
-        xrdhover=binary,
-    )
-    assert result.job_json.is_file()
-
-
-def test_render_validate_nonzero(fixtures_dir: Path, tmp_path: Path) -> None:
-    config = load_config(fixtures_dir / "controller.yaml")
-    backend = MappingBackend({CERN_LFN: CERN_PFN})
-    binary = tmp_path / "xrdhover"
-    binary.write_text("#!/bin/sh\necho bad rate >&2\nexit 2\n", encoding="utf-8")
-    binary.chmod(0o755)
-    with pytest.raises(RenderError, match="validate failed"):
-        render_cell(
-            config,
-            "T2_CH_CERN",
-            "T1_US_FNAL",
-            out_dir=tmp_path / "job",
-            backend=backend,
-            cache=PrefixCache(tmp_path / "cache.json"),
-            validate=validate_workload,
-            xrdhover=binary,
-        )
 
 
 def test_render_includes_chirp_when_prom_path_set(

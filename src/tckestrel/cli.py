@@ -540,11 +540,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="check the Rucio database connection and a condor query, then exit",
     )
-    run.add_argument(
-        "--validate",
-        action="store_true",
-        help="run xrdhover validate on job.json",
-    )
     sub.add_parser(
         "jobs",
         parents=[config, _log_level_parser()],
@@ -601,7 +596,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.config,
             run_once=False,
             dry_run=False,
-            validate=args.validate,
         )
     if args.command == "jobs":
         return _cmd_jobs(args.config)

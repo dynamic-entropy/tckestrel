@@ -69,7 +69,6 @@ One `tckestrel run` holds `run/tckestrel.lock` until it exits. A second `tckestr
 |---|---|---|
 | `--dry-run` | run | For the files as edited, print cells, `X`, and file-list counts, then exit. No database query and no submit |
 | `--test` | run | Check the Rucio database and a condor query, then exit |
-| `--validate` | run | `xrdhover validate job.json` at submit |
 
 ```sh
 # $TCKESTREL_HOME contains controller.yaml and matrix.csv

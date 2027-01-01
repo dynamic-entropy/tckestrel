@@ -61,7 +61,7 @@ def _run(passes: int, between: dict[int, object] | None = None) -> int:
         if done["n"] == passes:
             signal.raise_signal(signal.SIGTERM)
 
-    return run_command(None, run_once=False, dry_run=False, validate=False, sleep=sleep)
+    return run_command(None, run_once=False, dry_run=False, sleep=sleep)
 
 
 def _slots(schedd: FakeSchedd) -> list[str]:
