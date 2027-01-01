@@ -144,8 +144,8 @@ Import the JSON, then pick the Prometheus that scrapes the schedd `:9100`.
 
 | Dashboard | Series |
 | --- | --- |
-| [xrdhover-dc27.json](../../xrdhover/dashboards/xrdhover-dc27.json) | Link hold: achieved vs target, errors, latency means, FileSessions. Sums `job_id` away. `source` and `dest` are independent multi-selects. |
-| [xrdhover-dc27-per-job.json](../../xrdhover/dashboards/xrdhover-dc27-per-job.json) | One series per `job_id`. The same `source` and `dest` multi-selects, then `host` and `job_id`. |
+| [xrdhover-dc27.json](https://github.com/dynamic-entropy/xrdhover/blob/master/dashboards/xrdhover-dc27.json) | Link hold: achieved vs target, errors, latency means, FileSessions. Sums `job_id` away. `source` and `dest` are independent multi-selects. |
+| [xrdhover-dc27-per-job.json](https://github.com/dynamic-entropy/xrdhover/blob/master/dashboards/xrdhover-dc27-per-job.json) | One series per `job_id`. The same `source` and `dest` multi-selects, then `host` and `job_id`. |
 | [tckestrel-dc27.json](../dashboards/tckestrel-dc27.json) | `tckestrel_*` inventory and `tckestrel_loop_*` decisions. `source` and `dest` filter the job counts, the loop, and the worker and usage series. Hold-reason and the requested CPU, memory, and disk gauges stay on the campaign. |
 
 The three dashboards share a **Bin** dropdown (Auto, 1m, 5m, 15m, default Auto). Auto's floor is 1 minute. Fleet time series average each line over that step, sampling every 30 seconds inside the bin. A Prometheus that keeps both ends of a range puts three samples in a 1-minute bin at a 30-second step. Prometheus 3 leaves the left edge out, so that bin has two. The fleet achieved stack divides by the count of its own samples. Stats stay on the latest sample. The xrdhover 2-minute rate window and the 120-second freshness join stay inside that fleet average. The per-job board evaluates the join at the bin step. A chirp older than 120 seconds is left out, and that series is 0 for the rest of the visible range. Stats drop at 120 seconds.
@@ -160,8 +160,8 @@ timestamp in the visible range. A worker or job that a newer snapshot
 omits drops out. Samples from before the range stay out. An unchanged
 file repeats its mtime, so that timestamp still matches and the count
 shows after the five-minute lookback. Stats use calc **last** on that
-snapshot, and `or vector(0)` when it is empty. Cadence detail: [metrics_cadence.md](metrics_cadence.md).
-Panel definitions: [xrdhover dashboards](../../xrdhover/dashboards/README.md).
+snapshot, and `or vector(0)` when it is empty. How often samples arrive: [One snapshot](#one-snapshot).
+Panel definitions: [xrdhover dashboards](https://github.com/dynamic-entropy/xrdhover/blob/master/dashboards/README.md).
 
 ## Check
 
@@ -194,5 +194,5 @@ after the job is Running.
 | Files exist, `:9100` has no `xrdhover_` series | File mode. `0664` and `0666` are skipped. `node_textfile_scrape_error` and the node_exporter log. |
 | `tckestrel jobs` shows `-` for achieved while the job is Running | The `.prom` file is missing, unreadable, cut short, or has no `xrdhover_achieved_rate_bytes` line. `want_io_proxy` is what lets `condor_chirp put` write it. |
 | `tckestrel.prom` missing | `tckestrel run` is running on the schedd, and `submit.prom_path` is this directory. |
-| Job Completed in seconds, no `results/` | Setup (`libXrdCl`, the wrapper). Not a collector failure. The job stays in `condor_q` for 15 minutes; `tckestrel status` shows a stopped link. [xrdhover.md](xrdhover.md). |
+| Job Completed in seconds, no `results/` | Setup (`libXrdCl`, the wrapper). Not a collector failure. The job stays in `condor_q` for 15 minutes; `tckestrel status` shows a stopped link. [payload](../README.md#payload). |
 | Dashboard panels empty | The Prometheus datasource is CMS monitoring, and the dashboard `job` variable is `si`. |
