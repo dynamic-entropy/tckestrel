@@ -10,7 +10,7 @@ Data challenges need a known load on specific links for hours at a time. Batch j
 
 ## Target throughput matrix
 
-Rows are source sites, columns are destination sites, and cells are target rates in Gbps. Select a cell to see its job count, file volume and run times. The values are those of the [example matrix](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/matrix.csv); [Workload matrix](matrix.md) documents the conversion.
+Rows are source sites, columns are destination sites, and cells are target rates in Gbps. Select a cell to see its job count, file volume and run times. The values are those of the [example matrix](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/examples/matrix.csv); [Workload matrix](matrix.md) documents the conversion.
 
 <div class="live" id="matrix" data-live="matrix">Loading the matrix…</div>
 
@@ -26,6 +26,12 @@ Rows are source sites, columns are destination sites, and cells are target rates
 | Runs on | Submit host | Worker node at the destination |
 
 The loops are deliberately not cascaded. Measured throughput never raises the job count, so a link that underperforms is reported as underperforming instead of receiving more load. [Rate control](rate-control.md#no-throughput-feedback-into-job-count) gives the reasoning.
+
+## Documentation
+
+Design: [workload matrix](matrix.md), [architecture](architecture.md), [rate control](rate-control.md), [failures and recovery](failures.md), [design decisions](decisions.md).
+
+Operation: [running XrdHover](xrdhover.md), [running a campaign](campaign.md), [HTCondor integration](htcondor.md), [monitoring](monitoring.md), [troubleshooting](troubleshooting.md).
 
 ## Names
 

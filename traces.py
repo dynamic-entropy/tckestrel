@@ -301,7 +301,7 @@ def broken_link(r):
     frame = r.tick("Setup failures on five workers", "Five jobs exit with code 2 on five different workers, and none is running. The distribution indicates a fault in the payload or the site, so the link is stopped and its idle job removed.",
                    at=60)
     expect(frame, reason="setup", submit=[], remove=[5])
-    expect(r.tick("Link stopped", "No jobs are submitted to this link for 15 minutes. Other links are unaffected.", at=480),
+    expect(r.tick("Link stopped", "No jobs are submitted to this link for 15 minutes.", at=480),
            reason="setup", submit=[])
     frame = r.tick("Probe submission", "The 15-minute wait has expired. Three probe jobs are submitted instead of all six.", at=960)
     assert frame["reason"] == "setup-probe" and len(frame["submit"]) == 3, frame
@@ -323,7 +323,7 @@ def unreadable(r):
     frame = r.tick("Exit after ten minutes without a read", "Job 3 completed no read for ten minutes despite backing off between attempts, and exits with code 3. The controller suspends index 3.",
                    at=120)
     expect(frame, reason="no-reads", submit=[])
-    expect(r.tick("Index suspended", "An immediate replacement would target the same source, probably with the same file list.", at=540),
+    expect(r.tick("Index suspended", "The other five jobs still read from this source, so the fault is probably specific to the file list of index 3. An immediate replacement would use the same list.", at=540),
            reason="no-reads", submit=[])
     frame = r.tick("Resubmission after 15 minutes", "The suspension expires and index 3 is submitted again.", at=1080)
     expect(frame, reason="replenish", submit=[3])
@@ -383,7 +383,7 @@ SCENARIOS = [
     ("timeout", "Submit timeout", "An indeterminate submit is resolved by observing the queue, not by retrying the command.", lost_reply),
     ("worker", "Faulty worker", "Failures are counted over distinct workers, so one faulty node does not stop a healthy link.", bad_worker),
     ("link", "Link-wide setup failure", "A stopped link is retested with at most three probes before normal refill resumes.", broken_link),
-    ("source", "Unreadable source", "Retries are limited twice: by session backoff inside the job and by index suspension in the controller.", unreadable),
+    ("source", "Unreadable file list", "Retries are limited twice: by session backoff inside the job and by index suspension in the controller.", unreadable),
     ("edit", "Live matrix edit", "An edit is adopted only after validation and two identical reads.", live_edit),
 ]
 

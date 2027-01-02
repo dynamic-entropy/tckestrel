@@ -1233,7 +1233,7 @@
    {
     "t": 480,
     "title": "Link stopped",
-    "text": "No jobs are submitted to this link for 15 minutes. Other links are unaffected.",
+    "text": "No jobs are submitted to this link for 15 minutes.",
     "seen": [
      {
       "s": "failed",
@@ -1498,7 +1498,7 @@
  },
  {
   "id": "source",
-  "name": "Unreadable source",
+  "name": "Unreadable file list",
   "lesson": "Retries are limited twice: by session backoff inside the job and by index suspension in the controller.",
   "frames": [
    {
@@ -1658,7 +1658,7 @@
    {
     "t": 540,
     "title": "Index suspended",
-    "text": "An immediate replacement would target the same source, probably with the same file list.",
+    "text": "The other five jobs still read from this source, so the fault is probably specific to the file list of index 3. An immediate replacement would use the same list.",
     "seen": [
      {
       "s": "running",

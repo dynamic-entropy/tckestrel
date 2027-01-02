@@ -7,7 +7,7 @@ TCKestrel recovers from failures through its normal reconciliation pass; there i
 
 <div class="live" id="faults" data-live="faults">Loading the scenarios…</div>
 
-Decisions and log lines were recorded by running TCKestrel’s control loop against a simulated queue. [Recording method](testing.md#scenarios)
+The decisions were recorded by running TCKestrel’s control loop against a simulated queue. [Recording method](testing.md#scenarios)
 
 [[transcript]]
 
@@ -38,7 +38,13 @@ A setup failure is a job that exits with code 2 or 127, is held for a missing li
 | Failures across indexes and workers | Payload or site | Stop the link. |
 | A job exits with code 3 | Source or file list | Suspend that index for 15 minutes. |
 
-A link stops when at least three indexes have failed, the failed workers outnumber the healthy ones, and the failures cover three workers or ten jobs. Distinct workers are counted because one faulty node that accepts and fails jobs in quick succession can produce most of the failures on a link.
+A link stops when all of these conditions are met:
+
+- At least three indexes have failed, or every index on a link with fewer than three jobs.
+- The workers with failures outnumber the healthy workers. A worker counts as healthy if it runs a job of this link that started in the last 15 minutes.
+- The failures cover at least three workers, or at least ten jobs.
+
+Distinct workers are counted because one faulty node that accepts and fails jobs in quick succession can produce most of the failures on a link.
 
 ## Link stop and probing
 
@@ -48,8 +54,8 @@ This is a circuit breaker with a half-open state. Three probe jobs bound the cos
 
 ## Source references
 
-- Link stop threshold: [`_setup_is_broken`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L717)
-- Probing and resumption: [`setup_stop`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L685)
-- Index suspension: [`waiting_indexes`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L642)
-- Per-link error isolation: [`_LinkErrors`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L166)
-- Configuration adoption: [`poll`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/desired.py#L216)
+- Link stop threshold: [`_setup_is_broken`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L717)
+- Probing and resumption: [`setup_stop`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L685)
+- Index suspension: [`waiting_indexes`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L642)
+- Per-link error isolation: [`_LinkErrors`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/run.py#L166)
+- Configuration adoption: [`poll`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/desired.py#L216)

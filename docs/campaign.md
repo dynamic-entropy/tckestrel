@@ -4,7 +4,7 @@ A campaign is one directory containing `controller.yaml` and `matrix.csv`, recon
 
 ## Local run with a simulated schedd
 
-The test suite provides substitutes for the HTCondor commands and the replica catalog. The control loop is the production code, but no job executes and no data is transferred. Git, OpenSSL and [uv](https://docs.astral.sh/uv/) are required.
+The test suite provides substitutes for the HTCondor commands and the replica catalog. The control loop is the production code, but no job executes and no data is transferred. Linux, Git, OpenSSL and [uv](https://docs.astral.sh/uv/) are required.
 
 ```sh
 git clone https://github.com/dynamic-entropy/tckestrel.git
@@ -40,30 +40,42 @@ Start the controller. The simulated setup shortens the pass interval to five sec
 TCKESTREL_HOME=/tmp/campaign uv run python tests/fake_schedd.py run
 ```
 
-Inject failures from a second terminal:
+After two passes, `status` in a second terminal reports three and six running jobs:
 
 ```sh
 export TCKESTREL_HOME=/tmp/campaign
 uv run python tests/fake_schedd.py status
-# The next two queue queries fail.
-uv run python tests/fake_schedd.py fault condor_q fail 2
-# Every CERN to Fermilab job ends because it could read nothing.
-uv run python tests/fake_schedd.py finish T2_CH_CERN T1_US_FNAL 3
-uv run python tests/fake_schedd.py status
 ```
+
+**Queue query failure.** Make the next two `condor_q` calls fail:
+
+```sh
+uv run python tests/fake_schedd.py fault condor_q fail 2
+```
+
+The controller logs `pass failed (1 in a row)` and `(2 in a row)`, submits nothing, and resumes on the third pass. `status` also queries the queue, so running it immediately would consume one of the two failures.
+
+**Unreadable source.** End every CERN to Fermilab job with exit code 3:
+
+```sh
+uv run python tests/fake_schedd.py finish T2_CH_CERN T1_US_FNAL 3
+```
+
+The next pass logs `reason=no-reads` for that link. Its running count stays at 0 for 15 minutes, until the index suspensions expire, while the link to KIT is unaffected.
 
 To test a live edit, change a rate in `matrix.csv`. `uv run python tests/fake_schedd.py diff` lists the resulting job changes, and the controller adopts the edit on the second pass that reads the same bytes.
 
 ## Production prerequisites
 
 - Submit access to the CMS HTCondor pool
-- Read access to the Rucio database
-- A grid proxy that outlives the longest job. `X509_USER_PROXY` names the file.
+- HTCondor client authentication for that pool
+- Read access to the Rucio database. `TCKESTREL_RUCIO_DB_USER`, `TCKESTREL_RUCIO_DB_PASSWORD` and `TCKESTREL_RUCIO_DB_DSN` are read from the environment or from `$TCKESTREL_HOME/tckestrel.env`. Restrict that file to its owner.
+- A grid proxy named by `X509_USER_PROXY`. It must remain valid for at least `duration_s` + 2,100 seconds, or TCKestrel will not submit.
 - A node_exporter textfile directory for [metrics](monitoring.md)
 
 TCKestrel downloads the XrdHover version named in `payload.xrdhover_version`, and transfers it with each job. Nothing is installed on the workers.
 
-Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/matrix.csv) into the campaign directory. The example targets one specific CMS host, so the metrics path, pool, schedd name and accounting attributes must be replaced.
+Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/examples/matrix.csv) into the campaign directory. The example targets one specific CMS host, so the metrics path, pool, schedd name and accounting attributes must be replaced.
 
 `--dry-run` prints the plan, and `--test` checks database and queue access. Neither submits jobs.
 
@@ -81,7 +93,7 @@ uv run tckestrel run
 | Command | Function |
 | --- | --- |
 | `tckestrel diff` | Job changes implied by the edited files |
-| `tckestrel status` | Plan in force, last pass result and jobs per link |
+| `tckestrel status` | Plan in force, last pass result, jobs per link and stopped links |
 | `tckestrel jobs` | Campaign jobs in the queue |
 | `tckestrel rollback` | Restore the previous version of both files |
 
@@ -105,4 +117,4 @@ Terminating the controller leaves its jobs in the queue. To end a campaign and r
 | `submit.snapshot_interval_s` | Metrics interval of each job |
 | `scitag` | Flow identifier sent to the storage server for network flow marking |
 
-The [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/configuration.md) documents every setting.
+The [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/docs/configuration.md) documents every setting.

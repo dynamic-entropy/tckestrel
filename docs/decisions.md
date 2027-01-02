@@ -24,7 +24,7 @@ Budget is not transferable as a result: if ten jobs underperform, the other nine
 
 A link has indexes 0 to *n*−1, each with its own file list, run time and failure history. Topping up an anonymous pool would be simpler, but could not detect duplicates or associate repeated failures with a file list.
 
-An index stays occupied until HTCondor has finished removing its job, which can delay a replacement by one or more passes.
+A job removed by the controller still occupies its index for the rest of that pass, so its replacement is normally submitted on the next one. Rate changes are the exception: the replacement is submitted first and the old job is then removed in the same pass.
 
 ## Files as the control and metrics interface
 
@@ -43,5 +43,6 @@ Start times are consequently unbounded. A link remains below target for as long 
 - **No controller failover.** A file lock prevents two controllers on one campaign directory, but nothing starts a standby. Running jobs continue without the controller; finished jobs are not replaced.
 - **Single submit host.** Queue, metrics and plan all depend on it.
 - **Constant target rates.** The matrix can be edited at any time, but ramps and schedules are not supported.
+- **No published scale limits.** Pass duration and queue-query cost have not been published for large campaigns. The integration tests cover only a few jobs.
 - **CMS dependencies.** File selection queries the Rucio database directly, and site names follow the CMS pool.
 - **Read traffic only.** Writes and third-party copies are out of scope.

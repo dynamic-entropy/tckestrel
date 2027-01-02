@@ -18,12 +18,16 @@ Three configurations illustrate the limits of token-bucket pacing:
 | --- | --- | --- |
 | Refill rate | Target rate | Long-run throughput converges on the target. |
 | Initial balance | One read | The first read is immediate; there is no start-up burst. |
-| Capacity | 20 s of target rate | Bounds the deficit that can be recovered after a stall. |
+| Capacity | 20 s of target rate | Bounds the credit accumulated during a stall. |
 | Charge | Size of one read, before issue | Pacing does not depend on session length. |
 | Refund | Bytes requested but not received | Failed and short reads do not consume budget. |
 | Session limit | 16 in flight | Bounds concurrency when the source is slow. |
 
 XrdHover continues an open file before opening another, which limits metadata load on the source.
+
+## Recoverable deficit
+
+After a stall, a job can recover the accumulated credit plus the reads that were already paid for and are still outstanding. The second part depends on the rate. Sixteen outstanding 16 MiB reads represent 21 seconds of traffic at 100 Mbps, but only 2 seconds at 1 Gbps. A 30-second stall is therefore fully recovered at 100 Mbps and leaves a permanent deficit at 1 Gbps.
 
 ## Failure backoff
 
@@ -43,7 +47,7 @@ Idle jobs therefore count toward `n_target`. Job metrics can only inhibit submis
 
 ## Source references
 
-- Token bucket: [`TokenBucket::TryAcquire`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/token_bucket.cc#L26)
-- Bucket capacity: [`ComputeBucketCapacity`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/run_config.cc#L34)
-- Failure backoff: [`ReadBackoff::OnFail`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/read_backoff.cc#L17)
-- Refill inhibition on errors: [`link_failing`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L460)
+- Token bucket: [`TokenBucket::TryAcquire`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/token_bucket.cc#L26)
+- Bucket capacity: [`ComputeBucketCapacity`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/run_config.cc#L34)
+- Failure backoff: [`ReadBackoff::OnFail`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/read_backoff.cc#L17)
+- Refill inhibition on errors: [`link_failing`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L460)

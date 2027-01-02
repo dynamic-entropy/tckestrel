@@ -15,7 +15,7 @@ A 10 Gbps link at 0.1 Gbps per job needs 100 jobs, with indexes 0 to 99. The quo
 
 Job rate is a trade-off between failure granularity and overhead. With 100 jobs, losing one removes 1% of the link’s throughput; with five, 20%. Each job, however, occupies a batch slot and adds a queue entry, a file list and a metrics file, and all of those double when the job rate is halved.
 
-`plan.rate_sets` assigns job rates by link size, so that large links use high-rate jobs and low-rate jobs cover the remainder. See the [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/configuration.md#plan).
+`plan.rate_sets` assigns job rates by link size, so that large links use high-rate jobs and low-rate jobs cover the remainder. See the [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/docs/configuration.md#plan).
 
 ## Staggered run times
 
@@ -27,6 +27,6 @@ Jobs that share a source never share a file. A repeated read could be served fro
 
 ## Source references
 
-- Job count and rates: [`assigned_rates`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/plan.py#L235)
-- Staggered run times: [`job_duration_s`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/config.py#L49)
-- Reserved files: [`_held_lfns`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L675)
+- Job count and rates: [`assigned_rates`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/plan.py#L235)
+- Staggered run times: [`job_duration_s`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/config.py#L49)
+- Reserved files: [`_held_lfns`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/run.py#L675)

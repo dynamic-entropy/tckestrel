@@ -186,7 +186,7 @@
 
   // ---- Token bucket ----
   function bucket(root) {
-    const set = { target: 1e8, path: 10, stall: 30 };
+    const set = { target: 1e9, path: 10, stall: 30 };
     const W = 680, L = 46, R = 12;
     const X = (t) => L + (W - L - R) * t / Bucket.END;
     const summary = el("p", { class: "totals", "aria-live": "polite" });
@@ -233,8 +233,8 @@
       hairs.forEach((h) => { h.setAttribute("x1", X(at)); h.setAttribute("x2", X(at)); h.setAttribute("visibility", "visible"); });
       readout.replaceChildren(el("span", {}, "At ", el("b", {}, `${at} s`)),
         el("span", {}, el("b", {}, num(s.rate / 1e6, 0)), " Mbps delivered"),
-        el("span", {}, el("b", {}, num(s.credit)), " s of credit"),
-        el("span", {}, el("b", {}, num(s.waiting)), " of 16 sessions in flight"));
+        el("span", {}, el("b", {}, num(s.credit)), " s token balance"),
+        el("span", {}, el("b", {}, num(s.waiting)), " reads outstanding (limit 16)"));
     }
 
     function draw() {
@@ -277,6 +277,7 @@
       return button;
     });
     const stage = el("div", { class: "stage" });
+    const spoken = el("p", { class: "visually-hidden", "aria-live": "polite" });
     const back = el("button", { type: "button", class: "md-button" }, "← Back");
     const next = el("button", { type: "button", class: "md-button md-button--primary" }, "Next pass →");
     back.addEventListener("click", () => { step -= 1; show(); });
@@ -308,9 +309,10 @@
           f.achieved === null ? "" : ` · reported ${num(f.achieved, 2)} of ${num(f.target, 2)} Gbps`),
         el("details", {}, el("summary", {}, "Controller log"), el("pre", {}, el("code", {}, f.log.join("\n")))),
         ...(end ? [el("p", { class: "lesson" }, s.lesson)] : []));
+      spoken.textContent = `${s.name}, pass ${step + 1} of ${s.frames.length}. ${f.title}. ${f.text}`;
     }
     root.replaceChildren(el("div", { class: "tabs", role: "group", "aria-label": "Scenario" }, ...tabs),
-      el("div", { class: "player" }, stage, el("div", { class: "steps" }, back, next)));
+      el("div", { class: "player" }, spoken, stage, el("div", { class: "steps" }, back, next)));
     show();
   }
 

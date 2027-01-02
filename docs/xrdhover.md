@@ -4,14 +4,14 @@ XrdHover is an XRootD load generator. It takes a list of files and a target rate
 
 ## Installation
 
-These pages describe version 0.7.0. On an EL9 machine with `xrootd-client` 6 installed:
+These pages describe version 0.7.1. On an EL9 machine with `xrootd-client` 6 installed:
 
 ```sh
-curl -fsSL https://github.com/dynamic-entropy/xrdhover/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://github.com/dynamic-entropy/xrdhover/releases/latest/download/install.sh | sudo VERSION=0.7.1 bash
 xrdhover version
 ```
 
-The installer checks the download against its published checksum. For EL10, end the first line with `| sudo ARCH=linux-amd64-el10 bash`. Current releases cover x86-64 only. On ARM, build from source.
+Without `VERSION`, the script installs the latest release. It verifies the published checksum, but only warns if the checksum file or a checksum tool is unavailable. For EL10, add `ARCH=linux-amd64-el10` before `bash`. Current releases cover x86-64 only. On ARM, build from source.
 
 ??? note "Build from source"
 
@@ -61,6 +61,7 @@ A grid job is configured entirely by one JSON workload file, which also serves a
       }
     }
   ],
+  "client_tuning": { "session_timeout": "10m" },
   "metrics": { "interval": "30s" }
 }
 ```
@@ -72,6 +73,11 @@ A grid job is configured entirely by one JSON workload file, which also serves a
 | `read_size` | Size of one read request, and the token bucket charge. |
 | `max_session_bytes` | Bytes read per file open, from a random offset. |
 | `max_inflight` | Maximum concurrent sessions, each with one open file. |
+| `session_timeout` | Maximum duration of a session, from open to close, including waits for tokens. The default is 60 s. |
+
+Set `session_timeout` well above `max_session_bytes` ÷ `target_rate`. In this example a session takes about 41 seconds at the target rate, so the default would leave little margin on a slow path. TCKestrel sets this value itself.
+
+With `"mode": "x509"`, `probe` and `run` require a proxy, taken from `X509_USER_PROXY` or the default proxy location. For `run` it must remain valid for the workload duration plus 300 seconds.
 
 Unknown fields are rejected. `validate` parses the file without network access, and `probe` opens the first files of the list:
 

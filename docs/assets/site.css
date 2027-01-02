@@ -73,7 +73,7 @@ body[data-md-color-scheme="slate"] {
 
 /* Matrix */
 .matrix-body { display: grid; grid-template-columns: minmax(0, 1fr) 15.5rem; gap: 1.2rem; align-items: start }
-@media (max-width: 64em) { .matrix-body { grid-template-columns: minmax(0, 1fr) } }
+@media (max-width: 82em) { .matrix-body { grid-template-columns: minmax(0, 1fr) } }
 .scroll { overflow-x: auto }
 .md-typeset table.matrix { border-collapse: separate; border-spacing: 2px; font-size: .66rem; width: 100%; min-width: 34rem; margin: 0; font-variant-numeric: tabular-nums }
 .md-typeset .live .matrix-note { font-size: .72rem; color: var(--md-default-fg-color--light) }
@@ -150,7 +150,9 @@ body[data-md-color-scheme="slate"] {
 /* Diagrams */
 .md-typeset figure.diagram { width: 100%; max-width: none; margin: 1.3rem 0; text-align: left }
 .diagram > div { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface) }
-.diagram svg { display: block; width: 100%; min-width: 40rem; height: auto }
+.diagram svg { display: block; width: 100%; min-width: 34rem; height: auto }
+.md-typeset .scroll-hint { display: none; margin: .3rem 0 0; font-size: .7rem; color: var(--md-default-fg-color--light) }
+@media (max-width: 44em) { .md-typeset .scroll-hint { display: block } }
 .diagram text { fill: var(--md-default-fg-color); font-size: 13px }
 .diagram .name { font-weight: 700; fill: var(--ink); font-size: 14px }
 .diagram .small { font-size: 11.5px; fill: var(--md-default-fg-color--light) }
@@ -166,3 +168,12 @@ body[data-md-color-scheme="slate"] {
 @media print { .live button, .steps { display: none } }
 .md-typeset h1 .headerlink { display: none }
 @media (max-width: 30em) { .md-header__title { font-size: .82rem; margin-left: .2rem } }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+[data-md-color-scheme="default"] { --md-code-hl-constant-color: #5b3fb5 }
+[data-md-color-scheme="slate"] { --md-code-hl-constant-color: #b3a7f0 }
+[data-md-color-scheme="slate"] .md-typeset a code { color: #8fb4ff }
+[data-md-color-scheme="slate"] { --md-code-hl-number-color: #f08a7d }
+@media (max-width: 82em) {
+  .md-typeset .detail dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0 1.2rem }
+  .md-typeset .detail .ends { max-width: 20rem; margin-inline: 0 }
+}

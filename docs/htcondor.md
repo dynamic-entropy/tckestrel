@@ -46,10 +46,10 @@ The wrapper script `run_xrdhover.sh` resolves the CMSSW release and exports only
 
 ## Credentials
 
-HTCondor credentials authorise TCKestrel to submit and remove jobs; an X.509 grid proxy authorises XrdHover to read from storage. Missing HTCondor credentials fail the submit itself. An expired proxy is detected on the worker, where XrdHover exits with code 2.
+HTCondor credentials authorise TCKestrel to submit and remove jobs; an X.509 grid proxy authorises XrdHover to read from storage. Missing HTCondor credentials fail the submit itself. TCKestrel checks the remaining proxy lifetime before each submission and refuses to submit if the proxy would expire before the longest job could finish; the pass then fails. XrdHover repeats the check at start-up and exits with code 2.
 
 ## Source references
 
-- Submit description: [`_batch_header`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/jdl.py#L152)
-- Worker wrapper: [`run_xrdhover.sh`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run_xrdhover.sh#L1)
-- Command timeouts: [`_TIMEOUT_S`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/backends/condor.py#L26)
+- Submit description: [`_batch_header`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/jdl.py#L152)
+- Worker wrapper: [`run_xrdhover.sh`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/run_xrdhover.sh#L1)
+- Command timeouts: [`_TIMEOUT_S`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/backends/condor.py#L26)

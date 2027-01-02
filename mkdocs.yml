@@ -12,10 +12,12 @@ theme:
   logo: assets/mark.svg
   favicon: assets/mark.svg
   palette:
-    - scheme: default
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
       primary: white
       toggle: {icon: material/weather-night, name: Use dark mode}
-    - scheme: slate
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
       primary: black
       toggle: {icon: material/weather-sunny, name: Use light mode}
   features: [navigation.sections, navigation.top, navigation.footer, search.highlight, content.code.copy, toc.follow]

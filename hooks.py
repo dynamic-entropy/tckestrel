@@ -46,7 +46,7 @@ def timescales():
 
 
 def figure(svg, caption):
-    return f'<figure class="diagram"><div tabindex="0" role="group" aria-label="Diagram">{svg}</div><figcaption>{caption}</figcaption></figure>'
+    return f'<figure class="diagram"><div tabindex="0" role="group" aria-label="Diagram">{svg}</div><p class="scroll-hint">Scroll the diagram horizontally to see all of it.</p><figcaption>{caption}</figcaption></figure>'
 
 
 def transcript():

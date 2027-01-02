@@ -17,7 +17,7 @@ Snapshots run on a separate thread with a 10-second limit per upload, so a block
 | --- | --- |
 | Job throughput against target | `xrdhover_achieved_rate_bytes`, `xrdhover_target_rate_bytes` |
 | Current throughput | `rate(xrdhover_bytes_read_total[2m])` |
-| Source latency | `xrdhover_open_seconds`, `xrdhover_ttfb_seconds` |
+| Source latency | `rate(xrdhover_open_seconds_sum[2m]) / rate(xrdhover_open_seconds_count[2m])`; likewise `xrdhover_ttfb_seconds` |
 | Job population against plan | `tckestrel_loop_inflight`, `tckestrel_loop_n_target` |
 | Jobs awaiting a slot | `tckestrel_loop_idle` |
 | Decision of the last pass, per link | `tckestrel_loop_reason` |
@@ -30,21 +30,22 @@ Snapshots run on a separate thread with a 10-second limit per upload, so a block
 Metric files keep their last values when the controller stops, so a dashboard can look healthy after the process has died. Alert on the age of the last successful pass:
 
 ```text
-time() - tckestrel_loop_last_success_timestamp_seconds > 900
+time() - tckestrel_loop_last_success_timestamp_seconds > 1800
+  or absent(tckestrel_loop_last_success_timestamp_seconds{campaign_id="demo"})
 ```
 
-The expression covers both a terminated controller and one whose passes fail repeatedly.
+The first term covers a terminated controller and one whose passes fail repeatedly. The second covers a campaign that has never completed a pass, which exports no timestamp, and a submit host that Prometheus cannot reach. Replace `demo` with the campaign ID. A single `condor_submit` may take up to 15 minutes before it times out, so a threshold near 900 seconds can fire during a slow but successful pass.
 
 ## Staleness
 
-A terminated job’s metrics file remains until a later pass deletes it, and its last rate would otherwise still count toward the link. The dashboards exclude jobs whose last snapshot is more than 120 seconds old, which tolerates a few missed 30-second uploads.
+A terminated job’s metrics file remains until a later pass deletes it, and its last rate would otherwise still count toward the link. The dashboards exclude jobs whose last snapshot is more than 120 seconds old, which tolerates a few missed 30-second uploads. The timestamp comes from the worker’s clock, so a worker running more than two minutes behind disappears from the dashboards even while it is reading.
 
 ## Dashboards
 
 | Dashboard | Content |
 | --- | --- |
-| [Links](https://github.com/dynamic-entropy/xrdhover/blob/b113810/dashboards/xrdhover-dc27.json) | Achieved and target throughput, errors and latency per link |
-| [Jobs](https://github.com/dynamic-entropy/xrdhover/blob/b113810/dashboards/xrdhover-dc27-per-job.json) | Per-job series for locating outliers |
-| [Controller](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/dashboards/tckestrel-dc27.json) | Queue state, control decisions and resource use |
+| [Links](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/dashboards/xrdhover-dc27.json) | Achieved and target throughput, errors and latency per link |
+| [Jobs](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/dashboards/xrdhover-dc27-per-job.json) | Per-job series for locating outliers |
+| [Controller](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/dashboards/tckestrel-dc27.json) | Queue state, control decisions and resource use |
 
-Import the JSON into Grafana and set the `job` variable to the name of your Prometheus scrape job. The [monitoring notes](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/monitoring.md) cover permissions and file layout.
+Import the JSON into Grafana and set the `job` variable to the name of your Prometheus scrape job. The [monitoring notes](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/docs/monitoring.md) cover permissions and file layout.
