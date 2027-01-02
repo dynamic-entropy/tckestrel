@@ -1,10 +1,10 @@
-# Run a campaign
+# Running a campaign
 
-You can try the whole controller on a laptop first. Real campaigns need a CMS submit host and database access.
+A campaign is one directory containing `controller.yaml` and `matrix.csv`, reconciled by one `tckestrel run` process. Production campaigns require a CMS submit host and Rucio database access; the controller can also run locally against a simulated schedd.
 
-## Try it without a grid
+## Local run with a simulated schedd
 
-The test suite includes a stand-in scheduler and file catalog. The controller is the real one. No job runs and no data moves. You need Git, OpenSSL and [uv](https://docs.astral.sh/uv/).
+The test suite provides substitutes for the HTCondor commands and the replica catalog. The control loop is the production code, but no job executes and no data is transferred. Git, OpenSSL and [uv](https://docs.astral.sh/uv/) are required.
 
 ```sh
 git clone https://github.com/dynamic-entropy/tckestrel.git
@@ -13,7 +13,7 @@ uv sync --group dev
 mkdir -p /tmp/campaign/prom
 ```
 
-Write a small plan:
+Create a two-link campaign:
 
 ```sh
 cat > /tmp/campaign/matrix.csv <<'EOF'
@@ -34,13 +34,13 @@ submit:
 EOF
 ```
 
-Start the controller. In this mode it makes a pass every five seconds.
+Start the controller. The simulated setup shortens the pass interval to five seconds.
 
 ```sh
 TCKESTREL_HOME=/tmp/campaign uv run python tests/fake_schedd.py run
 ```
 
-Then cause some trouble from a second terminal:
+Inject failures from a second terminal:
 
 ```sh
 export TCKESTREL_HOME=/tmp/campaign
@@ -52,20 +52,20 @@ uv run python tests/fake_schedd.py finish T2_CH_CERN T1_US_FNAL 3
 uv run python tests/fake_schedd.py status
 ```
 
-Change a rate in `matrix.csv` while it runs. `uv run python tests/fake_schedd.py diff` shows what the edit will do, and the controller adopts it on the second pass that sees it.
+To test a live edit, change a rate in `matrix.csv`. `uv run python tests/fake_schedd.py diff` lists the resulting job changes, and the controller adopts the edit on the second pass that reads the same bytes.
 
-## What a real campaign needs
+## Production prerequisites
 
-- A host that can submit to the CMS HTCondor pool
+- Submit access to the CMS HTCondor pool
 - Read access to the Rucio database
 - A grid proxy that outlives the longest job. `X509_USER_PROXY` names the file.
-- A directory that node_exporter reads, for [metrics](monitoring.md)
+- A node_exporter textfile directory for [metrics](monitoring.md)
 
-TCKestrel downloads the XrdHover version named in `payload.xrdhover_version`, so you don’t need to install it on the workers.
+TCKestrel downloads the XrdHover version named in `payload.xrdhover_version`, and transfers it with each job. Nothing is installed on the workers.
 
-Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/matrix.csv) into your campaign directory and edit both. The example is filled in for one specific CMS host. Replace the metrics path, pool, scheduler name and accounting settings with your own.
+Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/matrix.csv) into the campaign directory. The example targets one specific CMS host, so the metrics path, pool, schedd name and accounting attributes must be replaced.
 
-Check before you start. The dry run prints the plan, and the test checks the database and the queue.
+`--dry-run` prints the plan, and `--test` checks database and queue access. Neither submits jobs.
 
 ```sh
 export TCKESTREL_HOME=/path/to/campaign
@@ -74,35 +74,35 @@ uv run tckestrel run --test
 uv run tckestrel run
 ```
 
-## Change a running campaign
+## Live configuration changes
 
-Edit `controller.yaml` or `matrix.csv` in place. There’s no restart and no confirmation step, so look at the effect first.
+`controller.yaml` and `matrix.csv` are edited in place while the controller runs. A valid edit is adopted without confirmation; run `tckestrel diff` immediately after saving to see its effect.
 
-| Command | What it does |
+| Command | Function |
 | --- | --- |
-| `tckestrel diff` | Shows what your edit would change |
-| `tckestrel status` | Shows the plan in force and the jobs on each link |
-| `tckestrel jobs` | Lists the jobs in the queue |
-| `tckestrel rollback` | Restores the previous version of both files |
+| `tckestrel diff` | Job changes implied by the edited files |
+| `tckestrel status` | Plan in force, last pass result and jobs per link |
+| `tckestrel jobs` | Campaign jobs in the queue |
+| `tckestrel rollback` | Restore the previous version of both files |
 
-`state` in `controller.yaml` controls the whole campaign:
+`state` in `controller.yaml` applies to the whole campaign:
 
 | State | Effect |
 | --- | --- |
-| `running` | Keep every link at its plan |
-| `paused` | Leave the queue alone. Running jobs carry on. |
-| `stopped` | Remove every job of this campaign |
+| `running` | Reconcile every link |
+| `paused` | Suspend submits and removals. Queued and running jobs are unaffected. |
+| `stopped` | Remove all jobs of the campaign |
 
-**Stopping the controller doesn’t stop the jobs.** Ctrl-C leaves them in the queue, which is what makes restarts safe. Set `state: stopped` to end a campaign.
+Terminating the controller leaves its jobs in the queue. To end a campaign and remove its jobs, set `state: stopped` while the controller is running.
 
-## Settings to decide first
+## Primary settings
 
-| Setting | What it decides |
+| Setting | Meaning |
 | --- | --- |
-| `plan.target_rate_gbps` | Rate of one job, and so the [number of jobs](matrix.md) |
-| `plan.duration_s` | Shortest job run. Longer jobs mean less churn and longer file lists. |
-| `plan.max_session_bytes` | How much is read per file open |
-| `submit.snapshot_interval_s` | How often each job reports |
-| `scitag` | Flow label that lets networks recognise the traffic |
+| `plan.target_rate_gbps` | Throughput of one job, which determines the [job count](matrix.md#job-count) |
+| `plan.duration_s` | Minimum job run time. Higher values reduce queue churn and lengthen the file lists. |
+| `plan.max_session_bytes` | Bytes read per file open |
+| `submit.snapshot_interval_s` | Metrics interval of each job |
+| `scitag` | Flow identifier sent to the storage server for network flow marking |
 
-Every setting is in the [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/configuration.md).
+The [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/configuration.md) documents every setting.

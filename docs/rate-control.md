@@ -1,53 +1,49 @@
 # Rate control
 
-Each XrdHover process holds its own rate with a token bucket. Credit flows in at the target rate. Every read spends credit before it starts, and waits if there isn’t enough.
+XrdHover limits throughput with a token bucket measured in bytes. Tokens accrue at the target rate, and a read must acquire tokens for its full size before it is issued.
 
 <div class="live" id="bucket" data-live="bucket">Loading the simulator…</div>
 
-This is a simplified simulation of one job. It uses XrdHover’s credit rules with 16 MiB reads. The path is idealised, with no latency, timeouts or failed reads.
+The simulator models one job with 16 MiB reads and XrdHover’s admission rules. Its network path has a fixed capacity and can stall; latency, timeouts and failed reads are not modelled.
 
-**Try these:**
+Three configurations illustrate the limits of token-bucket pacing:
 
-- **Stall for 10 seconds.** Reads that were already waiting arrive in a burst, and the job ends on plan.
-- **Stall for 60 seconds at 1 Gbps.** The bucket fills up. Credit beyond 20 seconds is thrown away, so part of the data is never made up.
-- **Set the path to 0.8× target.** Credit stays full and the rate stays low. A bucket can hold traffic back, but it can’t create capacity.
+- **10-second stall:** outstanding reads complete in a burst after the stall, and cumulative throughput returns to target.
+- **60-second stall at 1 Gbps:** the bucket saturates at 20 seconds of credit. Tokens beyond the cap are discarded, so the remaining deficit is permanent.
+- **Path capacity of 0.8× target:** the bucket stays near its cap while throughput is bounded by the path. Admission control can only reduce load.
 
-## The rules
+## Token bucket parameters
 
-| Rule | Value | Why |
+| Parameter | Value | Consequence |
 | --- | --- | --- |
-| Refill | The target rate | The long-run average matches the plan. |
-| Opening credit | One read | The job starts at once, without a burst. |
-| Cap | 20 seconds of target rate | Short stalls are made up. Long ones don’t turn into a flood. |
-| Price | One read, paid before it starts | The rate stays smooth even when a session covers many reads. |
-| Refund | Bytes that never arrived | A failed or short read doesn’t use up the budget. |
-| Open sessions | 16 at most | A slow source can’t collect an unlimited backlog. |
+| Refill rate | Target rate | Long-run throughput converges on the target. |
+| Initial balance | One read | The first read is immediate; there is no start-up burst. |
+| Capacity | 20 s of target rate | Bounds the deficit that can be recovered after a stall. |
+| Charge | Size of one read, before issue | Pacing does not depend on session length. |
+| Refund | Bytes requested but not received | Failed and short reads do not consume budget. |
+| Session limit | 16 in flight | Bounds concurrency when the source is slow. |
 
-An open file continues before a new one is opened. That keeps the number of file opens low and puts the load on data transfer.
+XrdHover continues an open file before opening another, which limits metadata load on the source.
 
-## When reads fail
+## Failure backoff
 
-Refunds create a trap. If every read fails immediately, credit never runs out, and nothing slows the retries down. Failures need a limit of their own:
+Refunds remove the rate limit from failing reads: if every read fails immediately, the balance never falls and sessions would retry without delay. A separate backoff covers that case.
 
-1. After ten sessions in a row that read nothing, the job tries **one session at a time**.
-2. The wait before each try starts at 1 second and doubles up to 60 seconds.
-3. Each wait is shortened by a random amount, up to half, so jobs that failed together don’t return together.
-4. Any read that returns data ends the backoff at once. A few bad files in a good list cost very little.
-5. After ten minutes without data, the job exits with code 3. The [controller takes over](failures.md) from there.
+After ten consecutive failed sessions, XrdHover allows one session at a time. The delay before each attempt doubles from 1 second to 60 seconds and is multiplied by a random factor between 0.5 and 1, which decorrelates jobs that failed together. Any successful read resets the backoff. After ten minutes without a successful read, the process exits with code 3, and [TCKestrel delays the replacement](failures.md#failure-attribution).
 
-## Why the controller leaves the rate alone
+## No throughput feedback into job count
 
-The fleet could have been built as one loop that adds jobs until throughput matches the plan. Three things make that risky:
+TCKestrel does not add jobs when a link runs below target. Three properties of the system make throughput an unsuitable input for the job count:
 
-- **Starting is slow.** A job can sit idle for many minutes. A controller that reacts to missing throughput would keep submitting, and all those jobs would eventually start.
-- **The cause is usually elsewhere.** When a source is overloaded, more readers make it worse.
-- **The gap is the result.** A data challenge exists to show which links fall short. A controller that hides the shortfall removes the finding.
+- **Actuation delay:** a submitted job may stay idle for minutes or hours. A controller reacting to missing throughput would continue submitting during that time and overshoot when the backlog started.
+- **External bottlenecks:** if the source or the network is saturated, more readers increase contention without increasing throughput.
+- **Measurement validity:** a data challenge has to identify links that cannot sustain their target. Compensating with more jobs would mask them.
 
-So idle jobs count toward the plan, and measured throughput never changes how many jobs a link should have. TCKestrel does use measurements as a brake. If errors rise and most reporting jobs on a link are failing, it holds back refills.
+Idle jobs therefore count toward `n_target`. Job metrics can only inhibit submission: refills are withheld with `reason=errors` while a link’s error count is rising and more than half of its reporting jobs have more failed than completed sessions.
 
-??? info "In the code"
+## Source references
 
-    - Token bucket: [`TokenBucket::TryAcquire`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/token_bucket.cc#L26)
-    - Opening credit and cap: [`ComputeBucketCapacity`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/run_config.cc#L34)
-    - Backoff: [`ReadBackoff::OnFail`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/read_backoff.cc#L17)
-    - The error brake: [`link_failing`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L460)
+- Token bucket: [`TokenBucket::TryAcquire`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/token_bucket.cc#L26)
+- Bucket capacity: [`ComputeBucketCapacity`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/run_config.cc#L34)
+- Failure backoff: [`ReadBackoff::OnFail`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/read_backoff.cc#L17)
+- Refill inhibition on errors: [`link_failing`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L460)

@@ -1,10 +1,10 @@
 # HTCondor integration
 
-TCKestrel uses the standard `condor_submit`, `condor_q` and `condor_rm` tools. HTCondor matches jobs to machines, moves files and carries the metrics home.
+TCKestrel drives HTCondor through `condor_submit`, `condor_q` and `condor_rm`. HTCondor performs matchmaking, transfers the payload, and relays metrics from the workers through `condor_chirp`.
 
-## Landing at the right site
+## Destination matching
 
-Each job names its destination and accepts nothing else:
+Each job advertises its destination and requires a slot at that site:
 
 ```text
 +DESIRED_Sites    = "T1_US_FNAL"
@@ -12,17 +12,17 @@ requirements      = (TARGET.GLIDEIN_CMSSite == MY.DESIRED_Sites)
 job_machine_attrs = GLIDEIN_CMSSite
 ```
 
-The last line copies the site of the matched machine onto the job. You can then check where a job really ran, not only where it was sent.
+`job_machine_attrs` records the site of the matched slot in the job ClassAd, so the execution site can be verified independently of the requested one.
 
-## Submitting in batches
+## Batched submission
 
-Free slots are submitted in groups of up to 200, with one `queue … from` statement per group. Filling a 100-job link takes one command. Groups also keep each transaction short, so a large campaign doesn’t lock the shared queue.
+Free indexes of a link are submitted in chunks of up to 200 jobs, one `condor_submit` and one `queue … from` statement per chunk. A 100-job link fills with a single command, and the chunk limit bounds the size of each schedd transaction.
 
-Every submit gets a new working directory. A replacement never overwrites the logs or file list of the job before it.
+Every submission of an index gets a new directory, so a replacement does not overwrite its predecessor’s logs or file list.
 
-## Keeping failed jobs visible
+## Retention of failed jobs
 
-A finished job normally leaves the queue at once and takes its exit code with it. TCKestrel asks HTCondor to keep some of them for 15 minutes:
+Completed jobs normally leave the queue immediately, along with their exit codes. `leave_in_queue` retains failed and very short jobs for 15 minutes:
 
 ```text
 leave_in_queue = JobStatus == 4
@@ -30,11 +30,11 @@ leave_in_queue = JobStatus == 4
   && time() - CompletionDate < 900
 ```
 
-The next few passes can see what went wrong, and a controller that restarts in that time still finds the evidence.
+Failure attribution therefore reads from the queue as well, and a controller restarted within that window recovers the same evidence.
 
-## Starting the program on someone else’s machine
+## Worker runtime environment
 
-Grid workers don’t have the XRootD 6 library, and you can’t install it there. Three things have to match:
+Grid workers do not generally provide the XRootD 6 client library. Three components have to be binary-compatible:
 
 | Part | Requirement |
 | --- | --- |
@@ -42,14 +42,14 @@ Grid workers don’t have the XRootD 6 library, and you can’t install it there
 | XrdHover binary | Built on EL9 and sent with the job |
 | XRootD 6 library | Taken from a CMS software release on CVMFS |
 
-A small wrapper script finds the release that fits the worker. It takes **only the library path** from that release. Loading the full environment would also replace Python, which breaks the HTCondor tool that sends metrics.
+The wrapper script `run_xrdhover.sh` resolves the CMSSW release and exports only its `LD_LIBRARY_PATH`. Loading the full CMSSW environment would also replace Python, which breaks `condor_chirp`.
 
-## Two sets of credentials
+## Credentials
 
-HTCondor credentials let TCKestrel manage jobs. The grid proxy lets XrdHover read from storage. They’re separate, and they fail differently. Without the first, nothing is submitted. With an expired proxy, jobs start and then exit with code 2.
+HTCondor credentials authorise TCKestrel to submit and remove jobs; an X.509 grid proxy authorises XrdHover to read from storage. Missing HTCondor credentials fail the submit itself. An expired proxy is detected on the worker, where XrdHover exits with code 2.
 
-??? info "In the code"
+## Source references
 
-    - Submit description: [`_batch_header`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/jdl.py#L152)
-    - Wrapper: [`run_xrdhover.sh`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run_xrdhover.sh#L1)
-    - Command timeouts: [`_TIMEOUT_S`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/backends/condor.py#L26)
+- Submit description: [`_batch_header`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/jdl.py#L152)
+- Worker wrapper: [`run_xrdhover.sh`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run_xrdhover.sh#L1)
+- Command timeouts: [`_TIMEOUT_S`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/backends/condor.py#L26)

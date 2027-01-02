@@ -1,35 +1,46 @@
 # Troubleshooting
 
-Start with `tckestrel status`. It shows whether the last pass worked, whether your files are in force, and the state of every link. The `reason` in the log explains the latest decision.
+`tckestrel status` reports the result of the last pass, whether the edited configuration is in force, and the state of each link. The `reason` field in the controller log states why a link was or was not refilled.
 
-## What the reason means
+## Decision reasons
 
-| Reason | What’s happening | What to do |
+| Reason | Meaning | Response |
 | --- | --- | --- |
-| `hold` | Every slot is taken | Nothing. If the rate is low, look at the source and the network. |
-| `replenish` | Empty slots were refilled | Nothing |
-| `rate` | Jobs with an old rate are being replaced | Nothing. This follows an edit. |
+| `hold` | Every index has a job | None. If throughput is low, examine the source and the network. |
+| `replenish` | Free indexes were submitted | None |
+| `rate` | Jobs at a superseded rate are being replaced | None; follows a configuration edit |
+| `idle-cap`, `job-cap` | The refill would exceed the planned total for the link, destination or campaign | None; clears as surplus jobs leave the queue |
 | `no-reads` | A job read nothing for 10 minutes | Check the source endpoint and the proxy |
-| `setup-wait` | One slot keeps failing at the start | Read that job’s error log |
-| `setup` | The link is stopped | Read the logs of several failed jobs, then fix the cause. Probes restart the link. |
-| `setup-probe` | A few jobs are testing the link | Wait for the result |
-| `errors` | Most reporting jobs are failing | Check the error classes on the link dashboard |
-| `submit-failed` | The link’s submit didn’t work | Read the error above it in the log |
+| `setup-wait` | One index repeatedly fails setup | Read that job’s error log |
+| `setup` | The link is stopped | Compare logs of several failed jobs and correct the common cause; probing resumes the link |
+| `setup-probe` | Up to three probe jobs are testing the link | Wait for the result |
+| `errors` | Errors are rising and most reporting jobs are failing | Check error classes on the link dashboard |
+| `submit-failed` | `condor_submit` failed for this link | Read the preceding error in the log |
 
-## Common symptoms
+## Jobs remain idle
 
-**Jobs stay idle.** The destination has no free slot, or its name doesn’t match a site the pool knows. Check the column header in `matrix.csv`.
+The destination has no matching free slot, or the column header in `matrix.csv` is not a site name known to the pool.
 
-**Jobs end within seconds.** The program couldn’t start. Look in the job’s `logs/` directory for a missing library. `GLIBC` errors mean the binary was built for a newer system than the worker runs.
+## Jobs exit within seconds
 
-**Jobs run, but there are no metrics.** Look for `chirp:` in the job’s error log. If the files do arrive, check their permissions. node_exporter skips files that the group or everyone can write to.
+The payload did not start. Check the job’s `logs/` directory for a missing shared library. A `GLIBC` version error means the binary was built on a newer distribution than the worker runs.
 
-**An edit has no effect.** `tckestrel status` says whether it’s waiting or was rejected, and why. A valid edit needs two passes.
+## Running jobs without metrics
 
-**`tckestrel run` exits with code 2.** Another controller is running in this campaign directory, or the first configuration isn’t valid. The message says which.
+Search the job’s error log for `chirp:`. If the metric files do reach the submit host, check their permissions: node_exporter ignores files that are writable by group or others.
 
-**The rate looks too low just after a start.** The link fills as jobs find machines. Compare running jobs with planned jobs before blaming the network.
+## Configuration edit not applied
 
-## Still stuck?
+`tckestrel status` distinguishes an edit awaiting its second read from a rejected one, and gives the validation error. A valid edit takes two passes.
 
-Open an issue for [TCKestrel](https://github.com/dynamic-entropy/tckestrel/issues) or [XrdHover](https://github.com/dynamic-entropy/xrdhover/issues). Include the log line with the `reason` and the versions of both. Remove host names, user names and proxy details first.
+## Exit code 2 from `tckestrel run`
+
+Either another controller holds the lock on the campaign directory, or the initial configuration is invalid. The error message identifies which.
+
+## Low throughput after start-up
+
+Throughput ramps as HTCondor matches jobs. Compare `tckestrel_loop_running` with `tckestrel_loop_n_target` before investigating the network.
+
+## Reporting a problem
+
+Open an issue for [TCKestrel](https://github.com/dynamic-entropy/tckestrel/issues) or [XrdHover](https://github.com/dynamic-entropy/xrdhover/issues) with both versions and the log line containing `reason`. Remove host names, user names and proxy details first.

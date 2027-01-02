@@ -1,8 +1,8 @@
-# Run XrdHover
+# Running XrdHover
 
-XrdHover reads files over `root://` at a steady rate and reports what it achieved. You can use it alone to test one path. It needs Linux and the XRootD 6 client library.
+XrdHover is an XRootD load generator. It takes a list of files and a target rate, reads the files over `root://` under a token-bucket limit, and reports throughput, latency and errors. It runs on Linux with the XRootD 6 client library, standalone or as the payload of a TCKestrel job.
 
-## Install
+## Installation
 
 These pages describe version 0.7.0. On an EL9 machine with `xrootd-client` 6 installed:
 
@@ -25,9 +25,9 @@ The installer checks the download against its published checksum. For EL10, end 
     ctest --test-dir build --output-on-failure
     ```
 
-## Try it on one machine
+## Loopback test
 
-This uses a source checkout and a local `xrootd` server. The script creates a 256 MiB test file.
+From a source checkout, with the `xrootd` server installed. The script generates a 256 MiB test file and serves it on loopback.
 
 ```sh
 dev/local-server.sh --background
@@ -35,11 +35,11 @@ build/xrdhover run workloads/example.json --skip-auth-check
 dev/local-server.sh --stop
 ```
 
-After 30 seconds you get a summary. `achieved` should be close to the 400 Mbps target.
+The run lasts 30 seconds and ends with a summary, where `achieved` should be close to the 400 Mbps target.
 
-## Describe a workload
+## Workload file
 
-Grid jobs take everything from one JSON file, so the file is a complete record of what the job was asked to do.
+A grid job is configured entirely by one JSON workload file, which also serves as the record of its parameters.
 
 ```json
 {
@@ -67,13 +67,13 @@ Grid jobs take everything from one JSON file, so the file is a complete record o
 
 | Field | Meaning |
 | --- | --- |
-| `target_rate` | Rate to hold, in bits per second. `"0"` removes the limit. |
-| `filelist` | One path per line. Files are opened in order, then from the top again. |
-| `read_size` | Size of one read. This is also what the token bucket charges. |
-| `max_session_bytes` | How much to read from one open file, starting at a random offset. |
-| `max_inflight` | How many files may be open at once. |
+| `target_rate` | Target throughput in bits per second. `"0"` disables the limiter. |
+| `filelist` | One path per line, opened in order and repeated from the start when exhausted. |
+| `read_size` | Size of one read request, and the token bucket charge. |
+| `max_session_bytes` | Bytes read per file open, from a random offset. |
+| `max_inflight` | Maximum concurrent sessions, each with one open file. |
 
-Unknown fields are errors. Check a file without any network traffic, then check that the files open:
+Unknown fields are rejected. `validate` parses the file without network access, and `probe` opens the first files of the list:
 
 ```sh
 xrdhover validate job.json
@@ -83,7 +83,7 @@ xrdhover run job.json
 
 ## Exit codes
 
-TCKestrel relies on these to tell a bad setup from a bad source.
+TCKestrel uses the exit code to distinguish setup failures from an unreadable source.
 
 | Code | Meaning |
 | --- | --- |
@@ -92,4 +92,4 @@ TCKestrel relies on these to tell a bad setup from a bad source.
 | 2 | Bad configuration, credentials or file list |
 | 3 | Nothing could be read for 10 minutes |
 
-[Run many of these as a campaign →](campaign.md)
+[Running a campaign](campaign.md) covers the same workload at fleet scale.

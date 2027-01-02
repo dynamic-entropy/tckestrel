@@ -9,22 +9,22 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 
 CAPTIONS = {
-    "architecture": "Blue marks TCKestrel and orange marks XrdHover. The thick line carries the file data. The submit host never touches it.",
-    "breaker": "Each link has its own state. The rest of the campaign keeps running while one link is stopped.",
+    "architecture": "Blue marks TCKestrel and orange marks XrdHover. The thick arrow is the data path, which bypasses the submit host.",
+    "breaker": "State is tracked per link; a stopped link does not affect the others.",
 }
 
 # Label, seconds, owner. Checked against the sources linked on the page.
 TIMES = [
     ("One 16 MiB read at 100 Mbps", 1.342, "b", "1.3 s"),
-    ("Longest stall the bucket can make up", 20, "b", "20 s"),
-    ("Metrics snapshot", 30, "b", "30 s"),
-    ("Pause between controller passes", 60, "a", "60 s"),
-    ("Longest wait between failed sessions", 60, "b", "60 s"),
-    ("Dashboards ignore older metrics", 120, "a", "2 min"),
-    ("Job gives up when it reads nothing", 600, "b", "10 min"),
-    ("Failed slot or stopped link waits", 900, "a", "15 min"),
-    ("File lists are refreshed", 3600, "a", "1 h"),
-    ("Shortest job in the example plan", 8000, "b", "2 h 13 min"),
+    ("Token bucket capacity", 20, "b", "20 s"),
+    ("Metrics interval", 30, "b", "30 s"),
+    ("Interval between passes", 60, "a", "60 s"),
+    ("Maximum session backoff", 60, "b", "60 s"),
+    ("Dashboard staleness limit", 120, "a", "2 min"),
+    ("Job exit without a read", 600, "b", "10 min"),
+    ("Index suspension, link stop", 900, "a", "15 min"),
+    ("File list regeneration", 3600, "a", "1 h"),
+    ("Minimum run time, example plan", 8000, "b", "2 h 13 min"),
 ]
 
 
@@ -42,7 +42,7 @@ def timescales():
                    f'<circle class="{owner}" cx="{x(s):.1f}" cy="{y}" r="6"/>'
                    f'<text x="{x(s) + 13:.1f}" y="{y + 4}">{text}</text>')
     return figure("".join(out) + "</svg>",
-                  "Log scale. Orange happens inside a job and blue across the fleet. Fast reactions stay local. Slower ones can look at the whole link.")
+                  "Log scale. Orange: within one XrdHover job. Blue: fleet and monitoring.")
 
 
 def figure(svg, caption):
@@ -56,13 +56,13 @@ def transcript():
         for f in s["frames"]:
             did = []
             if f["submit"]:
-                did.append("submitted slots " + ", ".join(map(str, f["submit"])))
+                did.append("submitted indexes " + ", ".join(map(str, f["submit"])))
             if f["remove"]:
-                did.append("removed slots " + ", ".join(map(str, f["remove"])))
+                did.append("removed indexes " + ", ".join(map(str, f["remove"])))
             out.append(f"<li><strong>{escape(f['title'])}.</strong> {escape(f['text'])} "
                        f"<em>Decision: {escape(f['reason'])}; {' and '.join(did) or 'no change'}.</em></li>")
         out.append(f"</ol><p>{escape(s['lesson'])}</p>")
-    return "<details><summary>Read every scenario as text</summary>" + "".join(out) + "</details>"
+    return "<details><summary>Text version of all scenarios</summary>" + "".join(out) + "</details>"
 
 
 def on_page_markdown(markdown, **_):

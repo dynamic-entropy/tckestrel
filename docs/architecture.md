@@ -1,52 +1,52 @@
 # Architecture
 
-TCKestrel decides what should run. XrdHover does the reading. HTCondor and Rucio stay in charge of what they already do well.
+TCKestrel runs as a single process on an HTCondor submit host. It reads the throughput matrix, resolves files through the Rucio database, and submits XrdHover jobs that read across the wide-area network from source storage to a destination worker.
 
 [[diagram architecture]]
 
-## Follow one cell
+## Lifecycle of a link
 
-Take a cell that says Fermilab should read from CERN at 10 Gbps, using 0.1 Gbps jobs.
+For a cell of 10 Gbps from CERN to Fermilab at 0.1 Gbps per job:
 
-1. **Plan.** TCKestrel works out that the link needs 100 jobs, in slots numbered 0 to 99.
-2. **Find files.** It asks the Rucio database for files with an available replica on CERN disk, and writes one list per slot.
-3. **Pin the source.** Each file name becomes a full path on CERN’s own storage endpoint. Global redirectors are refused, because they could quietly serve the file from somewhere else.
-4. **Pin the destination.** Jobs go to HTCondor with a requirement that only Fermilab slots can match.
-5. **Read.** XrdHover starts on a worker at Fermilab and reads from CERN at 0.1 Gbps. The data is discarded on arrival.
-6. **Report.** Every 30 seconds the job sends a small metrics file back to the submit host through HTCondor.
-7. **Compare.** On its next pass TCKestrel counts the jobs again. Slot 42 finished? It submits slot 42.
+1. **Planning.** The cell expands to 100 job indexes.
+2. **File selection.** TCKestrel queries the Rucio database for files with an available disk replica at CERN and writes one list per index.
+3. **Source pinning.** Each logical file name is resolved to a physical path on CERN’s storage endpoint. Global redirectors are rejected, because they can redirect a read to another site.
+4. **Destination pinning.** The submit description requires `GLIDEIN_CMSSite` to equal the destination, so only Fermilab slots match.
+5. **Execution.** XrdHover reads from CERN at 0.1 Gbps and discards the data.
+6. **Telemetry.** Every 30 seconds the job writes a Prometheus text file to the submit host through `condor_chirp`.
+7. **Reconciliation.** The next pass compares the queue with the plan and submits any index that has no job.
 
-With both ends pinned, a job that runs produces traffic on the link you asked for. That makes the result of a challenge possible to interpret.
+Pinning both endpoints is what allows throughput to be attributed to a link.
 
-## Who owns what
+## State ownership
 
-| State | Owner | If it’s lost |
+| State | Authority | Effect of losing it |
 | --- | --- | --- |
-| Which jobs exist | HTCondor queue | The jobs are gone too. The next pass submits them again. |
-| The plan in force | Read-only version on the submit host | TCKestrel adopts the operator’s files again. |
-| Retry timers and stopped links | TCKestrel’s state file | Waits start over. Jobs aren’t duplicated. |
-| Which files exist, and where | Rucio | Jobs keep the lists they have. New lists wait. |
-| Rate and credit | Each XrdHover process | That job’s slot is refilled. |
-| Metrics | One file per job | The job writes a new one within about 30 seconds. |
+| Existing jobs | HTCondor queue | The jobs are lost as well; the next pass resubmits them. |
+| Plan in force | Read-only version on the submit host | The operator’s files are validated and adopted again. |
+| Retry timers, stopped links | `loop_state.json` | Timers restart. No job is duplicated. |
+| Replica locations | Rucio | Existing file lists stay in use; regeneration is deferred. |
+| Token balance | XrdHover process | Lost with the job. |
+| Per-job metrics | One file per job | Rewritten at the next 30-second snapshot. |
 
-The queue is the only record of what’s running. TCKestrel’s own file holds policy, such as how long to wait, and never a list of jobs. Two records of the same fact would eventually disagree.
+HTCondor is the only record of which jobs exist. `loop_state.json` stores retry policy and never a job inventory, which would need its own consistency protocol against the queue.
 
-## Names do the coordination
+## Level-triggered reconciliation
 
-Each job is called `source__destination__campaign__slot`. The same name appears in the queue, the metrics file and the dashboards, so the pieces can be joined without a shared database.
+TCKestrel reads the complete queue on every pass and computes the difference from the plan. It does not subscribe to job events, so there is no event to miss, and a restart needs no replay.
 
-The slot number is what makes a pass safe to repeat. “Slot 42 is empty” stays true or false however many times you ask. “Submit one more job” doesn’t.
+Passes are idempotent because jobs have identities. A job ID is `source__destination__campaign__index`, and “index 42 has no job” is a condition that can be re-evaluated safely. A plain count would not say which file list or run time the replacement needs. The same ID joins queue entries, metric files and dashboard series.
 
-## Many clocks, no synchronisation
+## Time scales
 
 [[timescales]]
 
-Nothing here needs two machines to agree on a moment. Each part acts on the latest state it can see and tolerates that state being a little old. A slow metrics file or a late pass delays a reaction. It doesn’t break one.
+The components share no clock or consensus protocol. Each acts on its latest observation, and a late pass or metrics file delays a decision without invalidating it.
 
-??? info "In the code"
+## Source references
 
-    - One pass: [`_one_pass`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L492)
-    - The decision, with no I/O: [`plan_tick`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L319)
-    - What survives a restart: [`LoopState`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L91)
-    - Job names: [`scoped_job_id`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/scheduler.py#L44)
-    - The worker’s main loop: [`RunEngine`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/run_command.cc#L78)
+- Reconciliation pass: [`_one_pass`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L492)
+- Decision function (no I/O): [`plan_tick`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L319)
+- Persistent loop state: [`LoopState`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L91)
+- Job ID format: [`scoped_job_id`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/scheduler.py#L44)
+- XrdHover run loop: [`RunEngine`](https://github.com/dynamic-entropy/xrdhover/blob/b113810/src/run_command.cc#L78)

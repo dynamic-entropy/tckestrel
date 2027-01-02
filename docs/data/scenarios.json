@@ -1,13 +1,13 @@
 [
  {
   "id": "slow",
-  "name": "A source slows down",
-  "lesson": "Report the gap. Don’t chase it.",
+  "name": "Source slowdown",
+  "lesson": "Measured throughput is reported but does not change the job count.",
   "frames": [
    {
     "t": 60,
-    "title": "On target",
-    "text": "Six jobs hold 0.1 Gbps each. Every slot is taken, so the pass does nothing.",
+    "title": "Steady state at target",
+    "text": "Six jobs each sustain 0.1 Gbps. Every index is occupied, so the pass submits nothing.",
     "seen": [
      {
       "s": "running",
@@ -84,8 +84,8 @@
    },
    {
     "t": 120,
-    "title": "The source slows down",
-    "text": "Each job now reads 0.06 Gbps. The link delivers 0.36 of its planned 0.6 Gbps.",
+    "title": "Source throughput drops",
+    "text": "Per-job throughput falls to 0.06 Gbps, and the link delivers 0.36 of its 0.6 Gbps target.",
     "seen": [
      {
       "s": "running",
@@ -162,8 +162,8 @@
    },
    {
     "t": 180,
-    "title": "Still six jobs",
-    "text": "The controller reports the gap and keeps the planned job count. Extra jobs would put more load on a source that is already struggling, and would overshoot once it recovers.",
+    "title": "Job count unchanged",
+    "text": "The controller reports the shortfall and submits nothing. Additional jobs would increase load on a saturated source and overshoot the target after recovery.",
     "seen": [
      {
       "s": "running",
@@ -240,8 +240,8 @@
    },
    {
     "t": 240,
-    "title": "The source recovers",
-    "text": "The same six jobs return to plan. There is no surplus to remove.",
+    "title": "Source recovery",
+    "text": "The same six jobs return to 0.1 Gbps each. No surplus jobs need to be removed.",
     "seen": [
      {
       "s": "running",
@@ -320,13 +320,13 @@
  },
  {
   "id": "restart",
-  "name": "The controller restarts",
-  "lesson": "The queue is the record of what’s running.",
+  "name": "Controller restart",
+  "lesson": "Job inventory is always read from the HTCondor queue, so losing the state file cannot duplicate jobs.",
   "frames": [
    {
     "t": 60,
-    "title": "Steady",
-    "text": "All six slots have a running job.",
+    "title": "Steady state",
+    "text": "All six indexes have a running job.",
     "seen": [
      {
       "s": "running",
@@ -403,8 +403,8 @@
    },
    {
     "t": 600,
-    "title": "The controller comes back",
-    "text": "It was down for nine minutes and its state file is gone. Job 2 finished in the meantime. The other five never noticed, because they don’t depend on the controller to run.",
+    "title": "Restart without saved state",
+    "text": "The controller was down for nine minutes and its state file was lost. Job 2 finished during the outage; the other five continued, since running jobs do not depend on the controller. The queue query shows index 2 free, and only that index is submitted.",
     "seen": [
      {
       "s": "running",
@@ -480,8 +480,8 @@
    },
    {
     "t": 660,
-    "title": "Repaired",
-    "text": "The queue showed which five slots were taken, so only slot 2 was refilled. Nothing ran twice.",
+    "title": "Full job count restored",
+    "text": "Six jobs occupy six indexes. No job was duplicated.",
     "seen": [
      {
       "s": "running",
@@ -560,13 +560,13 @@
  },
  {
   "id": "timeout",
-  "name": "A submit never answers",
-  "lesson": "An unknown outcome is settled by looking again.",
+  "name": "Submit timeout",
+  "lesson": "An indeterminate submit is resolved by observing the queue, not by retrying the command.",
   "frames": [
    {
     "t": 0,
-    "title": "The submit hangs",
-    "text": "The controller submits six jobs. HTCondor accepts them, but the command never returns, so it’s stopped after 15 minutes. The controller can’t tell whether the jobs landed.",
+    "title": "Submit timeout",
+    "text": "HTCondor commits six jobs, but condor_submit does not return and is killed after 15 minutes. The controller cannot tell whether the transaction was committed, so it records no submission.",
     "seen": [
      {
       "s": "empty"
@@ -632,8 +632,8 @@
    },
    {
     "t": 960,
-    "title": "Ask again",
-    "text": "The controller didn’t guess or retry the command. The next pass reads the queue, finds all six jobs and submits nothing.",
+    "title": "Resolution by queue query",
+    "text": "The next pass queries the queue, finds all six jobs, and submits nothing.",
     "seen": [
      {
       "s": "idle",
@@ -698,8 +698,8 @@
    },
    {
     "t": 1020,
-    "title": "Running",
-    "text": "There are six slots and six jobs, with no duplicates.",
+    "title": "Steady state",
+    "text": "Six jobs run on six indexes, with no duplicates.",
     "seen": [
      {
       "s": "running",
@@ -778,12 +778,12 @@
  },
  {
   "id": "worker",
-  "name": "One worker is broken",
-  "lesson": "A bad machine shouldn’t stop a healthy link.",
+  "name": "Faulty worker",
+  "lesson": "Failures are counted over distinct workers, so one faulty node does not stop a healthy link.",
   "frames": [
    {
     "t": 60,
-    "title": "Steady",
+    "title": "Steady state",
     "text": "Six jobs run on six workers.",
     "seen": [
      {
@@ -861,8 +861,8 @@
    },
    {
     "t": 120,
-    "title": "Two slots open up",
-    "text": "Two jobs reached the end of their run. The pass refills both slots.",
+    "title": "Two jobs complete",
+    "text": "Two jobs reach the end of their run time. The pass submits both indexes again.",
     "seen": [
      {
       "s": "running",
@@ -936,8 +936,8 @@
    },
    {
     "t": 180,
-    "title": "Both land on a broken worker",
-    "text": "Worker wn77 can’t load a library. Both jobs exit within seconds. That is two failures on one worker while four other workers are healthy, so the link stays open and the slots are retried.",
+    "title": "Setup failures on one worker",
+    "text": "Both replacements match wn77, which cannot load a shared library, and exit with code 127. The failures cover one worker while four others are healthy, below the threshold for stopping the link. Both indexes are submitted again.",
     "seen": [
      {
       "s": "running",
@@ -1013,8 +1013,8 @@
    },
    {
     "t": 240,
-    "title": "Placed elsewhere",
-    "text": "The replacements matched healthy workers. One bad machine didn’t stop the link.",
+    "title": "Recovery on other workers",
+    "text": "HTCondor matches the new jobs to healthy workers, and the link returns to target.",
     "seen": [
      {
       "s": "running",
@@ -1093,13 +1093,13 @@
  },
  {
   "id": "link",
-  "name": "Every job fails at setup",
-  "lesson": "Stop, wait, then test with a few probes.",
+  "name": "Link-wide setup failure",
+  "lesson": "A stopped link is retested with at most three probes before normal refill resumes.",
   "frames": [
    {
     "t": 0,
-    "title": "Fill the link",
-    "text": "The plan asks for six jobs, and the queue is empty.",
+    "title": "Initial submission",
+    "text": "The plan requires six jobs and the queue is empty.",
     "seen": [
      {
       "s": "empty"
@@ -1165,8 +1165,8 @@
    },
    {
     "t": 60,
-    "title": "Setup fails everywhere",
-    "text": "Five jobs fail on five different workers and none is running. This points to the payload or the site, so the link stops. The job that was still idle is removed.",
+    "title": "Setup failures on five workers",
+    "text": "Five jobs exit with code 2 on five different workers, and none is running. The distribution indicates a fault in the payload or the site, so the link is stopped and its idle job removed.",
     "seen": [
      {
       "s": "failed",
@@ -1232,8 +1232,8 @@
    },
    {
     "t": 480,
-    "title": "Stopped",
-    "text": "Other links carry on. This one gets no new jobs for 15 minutes.",
+    "title": "Link stopped",
+    "text": "No jobs are submitted to this link for 15 minutes. Other links are unaffected.",
     "seen": [
      {
       "s": "failed",
@@ -1296,8 +1296,8 @@
    },
    {
     "t": 960,
-    "title": "Send three probes",
-    "text": "The wait is over. Three jobs test the link instead of all six.",
+    "title": "Probe submission",
+    "text": "The 15-minute wait has expired. Three probe jobs are submitted instead of all six.",
     "seen": [
      {
       "s": "empty"
@@ -1357,8 +1357,8 @@
    },
    {
     "t": 1020,
-    "title": "Not proven yet",
-    "text": "The probes are running. They have to survive 90 seconds before they count as healthy.",
+    "title": "Probes running",
+    "text": "A probe must run for 90 seconds before the link is considered healthy.",
     "seen": [
      {
       "s": "running",
@@ -1423,8 +1423,8 @@
    },
    {
     "t": 1080,
-    "title": "Open again",
-    "text": "A probe got past its setup, so the link reopens and the missing slots are filled.",
+    "title": "Normal refill resumes",
+    "text": "At least one probe has run for 90 seconds. The stop is cleared and the remaining indexes are submitted.",
     "seen": [
      {
       "s": "running",
@@ -1498,12 +1498,12 @@
  },
  {
   "id": "source",
-  "name": "A source can’t be read",
-  "lesson": "Back off twice: in the job, then in the fleet.",
+  "name": "Unreadable source",
+  "lesson": "Retries are limited twice: by session backoff inside the job and by index suspension in the controller.",
   "frames": [
    {
     "t": 60,
-    "title": "Steady",
+    "title": "Steady state",
     "text": "All six jobs are reading.",
     "seen": [
      {
@@ -1581,8 +1581,8 @@
    },
    {
     "t": 120,
-    "title": "One job gives up",
-    "text": "Job 3 read nothing for ten minutes. It had already been backing off between attempts. It exits with code 3, and the controller leaves that slot empty for now.",
+    "title": "Exit after ten minutes without a read",
+    "text": "Job 3 completed no read for ten minutes despite backing off between attempts, and exits with code 3. The controller suspends index 3.",
     "seen": [
      {
       "s": "running",
@@ -1657,8 +1657,8 @@
    },
    {
     "t": 540,
-    "title": "Waiting",
-    "text": "Replacing it at once would send the same file list to the same failing source.",
+    "title": "Index suspended",
+    "text": "An immediate replacement would target the same source, probably with the same file list.",
     "seen": [
      {
       "s": "running",
@@ -1733,8 +1733,8 @@
    },
    {
     "t": 1080,
-    "title": "Try the slot again",
-    "text": "After 15 minutes the slot is open again and gets one fresh job.",
+    "title": "Resubmission after 15 minutes",
+    "text": "The suspension expires and index 3 is submitted again.",
     "seen": [
      {
       "s": "running",
@@ -1810,8 +1810,8 @@
    },
    {
     "t": 1140,
-    "title": "Recovered",
-    "text": "The source is readable again and the link is back on plan.",
+    "title": "Recovery",
+    "text": "The new job reads successfully and the link returns to target.",
     "seen": [
      {
       "s": "running",
@@ -1890,13 +1890,13 @@
  },
  {
   "id": "edit",
-  "name": "Someone edits the plan",
-  "lesson": "Never act on a file that’s half written.",
+  "name": "Live matrix edit",
+  "lesson": "An edit is adopted only after validation and two identical reads.",
   "frames": [
    {
     "t": 60,
-    "title": "A bad edit",
-    "text": "Someone sets the link to 0.65 Gbps. That isn’t a whole number of 0.1 Gbps jobs, so the edit is rejected. The campaign continues from its saved version.",
+    "title": "Invalid edit",
+    "text": "An operator sets the link to 0.65 Gbps, which is not a multiple of the 0.1 Gbps job rate. Validation rejects the edit and the adopted version stays in force.",
     "seen": [
      {
       "s": "running",
@@ -1975,8 +1975,8 @@
    },
    {
     "t": 120,
-    "title": "A good edit, first read",
-    "text": "The link is now set to 0.8 Gbps. The file is valid, but it could still be half written, so the controller waits for a second look.",
+    "title": "Valid edit, first read",
+    "text": "The link is set to 0.8 Gbps. The file parses, but the write may be incomplete, so adoption waits for a second identical read.",
     "seen": [
      {
       "s": "running",
@@ -2055,8 +2055,8 @@
    },
    {
     "t": 180,
-    "title": "Second read, same bytes",
-    "text": "Nothing changed in between. The edit is saved as a read-only version, and the pass adds the two jobs it needs. The first six keep running.",
+    "title": "Valid edit, second read",
+    "text": "The bytes are unchanged. The edit is stored as a read-only version and indexes 6 and 7 are submitted. The existing six jobs are untouched.",
     "seen": [
      {
       "s": "running",
@@ -2152,8 +2152,8 @@
    },
    {
     "t": 240,
-    "title": "In force",
-    "text": "Eight jobs now hold 0.8 Gbps.",
+    "title": "New target reached",
+    "text": "Eight jobs sustain 0.8 Gbps.",
     "seen": [
      {
       "s": "running",

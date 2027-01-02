@@ -3,54 +3,53 @@ hide: [toc]
 ---
 # Failures and recovery
 
-Choose a fault and step through it. Each screen is one pass of the control loop, on a link planned at 0.6 Gbps with six jobs.
+TCKestrel recovers from failures through its normal reconciliation pass; there is no separate recovery procedure. The scenarios below replay its decisions for one 0.6 Gbps link with six jobs.
 
 <div class="live" id="faults" data-live="faults">Loading the scenarios…</div>
 
-The decisions and log lines come from TCKestrel’s own code, run against a simulated queue. [How they’re recorded](testing.md#scenarios)
+Decisions and log lines were recorded by running TCKestrel’s control loop against a simulated queue. [Recording method](testing.md#scenarios)
 
 [[transcript]]
 
-## One pass, every time
+## Reconciliation pass
 
-The same steps handle a cold start, a crash and a quiet minute:
+1. Load the adopted plan and poll the operator’s files for an edit.
+2. Query HTCondor for the campaign’s jobs.
+3. Remove jobs that are outside the plan, or held for 15 minutes without a user hold.
+4. Submit indexes that have no job, unless a retry timer or link stop applies.
+5. Write metrics and sleep for 60 seconds.
 
-1. Read the plan.
-2. Ask HTCondor which jobs exist.
-3. Remove jobs that don’t belong.
-4. Submit the slots that are empty.
-5. Write metrics, then sleep for 60 seconds.
+A cold start, a restart and a steady-state pass all execute these steps.
 
-There’s no separate recovery mode. A restarted controller does what it does every minute, which means the recovery path is also the best tested one.
+## Indeterminate commands
 
-## Unknown is a real outcome
+A `condor_submit` that times out may have committed its transaction. TCKestrel treats the result as indeterminate: it does not record a submission or retry the command, and it ends the pass. The next queue query shows whether the jobs exist.
 
-A command that times out may or may not have worked. TCKestrel treats that as a third outcome, next to success and failure. It records nothing, ends the pass, and lets the next look at the queue settle the question.
+Definite errors are isolated by link. TCKestrel logs the error, processes the remaining links, and reports the pass as failed in its metrics.
 
-An error on one link is different. TCKestrel notes it and carries on with the other links. The pass still counts as failed in the metrics, so someone can be alerted.
+## Failure attribution
 
-## Is it the worker, the files or the link?
+A setup failure is a job that exits with code 2 or 127, is held for a missing library, or ends within 90 seconds without reading. The cause can be the worker, the file list, or something common to the link, so TCKestrel looks at how failures are distributed.
 
-A job that dies during setup has three likely causes, and each calls for a different response.
-
-| Evidence | Likely cause | Response |
+| Observation | Attribution | Action |
 | --- | --- | --- |
-| Failures on one worker, others healthy | That machine | Keep going. Another worker will pick the slot up. |
-| The same slot fails three times | Its files | Rest that slot for 15 minutes. |
-| Several slots fail on several workers, outnumbering healthy ones | The payload or the site | Stop the link. |
+| Failures confined to one worker, others healthy | Worker | Resubmit; HTCondor may match another worker. |
+| One index fails setup three times | File list | Suspend that index for 15 minutes. |
+| Failures across indexes and workers | Payload or site | Stop the link. |
+| A job exits with code 3 | Source or file list | Suspend that index for 15 minutes. |
 
-Counting distinct workers and slots matters more than counting failures. A broken machine accepts a new job every few seconds and can produce hundreds of failures alone.
+A link stops when at least three indexes have failed, the failed workers outnumber the healthy ones, and the failures cover three workers or ten jobs. Distinct workers are counted because one faulty node that accepts and fails jobs in quick succession can produce most of the failures on a link.
 
-## Stopping a link, and trying again
+## Link stop and probing
 
 [[diagram breaker]]
 
-This is a circuit breaker. Testing with three jobs keeps a link that’s still broken from burning through hundreds of slots every 15 minutes.
+This is a circuit breaker with a half-open state. Three probe jobs bound the cost of retesting a link whose cause has not been fixed.
 
-??? info "In the code"
+## Source references
 
-    - Which links stop: [`_setup_is_broken`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L717)
-    - Probing and reopening: [`setup_stop`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L685)
-    - Which slots wait: [`waiting_indexes`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L642)
-    - Errors kept to one link: [`_LinkErrors`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L166)
-    - Adopting an edit: [`poll`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/desired.py#L216)
+- Link stop threshold: [`_setup_is_broken`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L717)
+- Probing and resumption: [`setup_stop`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L685)
+- Index suspension: [`waiting_indexes`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/controller.py#L642)
+- Per-link error isolation: [`_LinkErrors`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L166)
+- Configuration adoption: [`poll`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/desired.py#L216)

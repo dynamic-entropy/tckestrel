@@ -1,5 +1,5 @@
 site_name: TCKestrel + XrdHover
-site_description: Hold a planned matrix of XRootD traffic between grid sites
+site_description: "XRootD throughput control for WLCG data challenges: a fleet controller for HTCondor and a rate-limited XRootD client"
 site_url: https://dynamic-entropy.github.io/tckestrel/
 use_directory_urls: false
 repo_url: https://github.com/dynamic-entropy/tckestrel
@@ -34,16 +34,16 @@ markdown_extensions:
   - toc: {permalink: true, toc_depth: 2}
 nav:
   - Overview: index.md
-  - How it works:
+  - Design:
     - Workload matrix: matrix.md
     - Architecture: architecture.md
     - Rate control: rate-control.md
     - Failures and recovery: failures.md
     - Design decisions: decisions.md
-  - Use it:
-    - Run XrdHover: xrdhover.md
-    - Run a campaign: campaign.md
-    - HTCondor: htcondor.md
+  - Operation:
+    - Running XrdHover: xrdhover.md
+    - Running a campaign: campaign.md
+    - HTCondor integration: htcondor.md
     - Monitoring: monitoring.md
     - Troubleshooting: troubleshooting.md
   - Testing: testing.md

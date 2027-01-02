@@ -1,50 +1,50 @@
 # Monitoring
 
-Jobs run behind other sites’ firewalls, so Prometheus can’t reach them. Each job sends its metrics home instead.
+XrdHover jobs push Prometheus text files to the submit host, because worker nodes behind site firewalls cannot be scraped. node_exporter exposes those files alongside TCKestrel’s own queue and control-loop metrics.
 
-1. Every 30 seconds XrdHover writes its counters to a small text file.
-2. HTCondor’s `condor_chirp` copies the file to the submit host, over the connection the job already has.
-3. node_exporter serves every file in that directory, and Prometheus scrapes it.
-4. TCKestrel reads the same files directly. It doesn’t depend on Prometheus.
+## Metrics path
 
-A failed upload can’t hold up the reads. Snapshots have their own thread, and each upload is stopped after 10 seconds.
+1. XrdHover writes a snapshot of its counters every 30 seconds.
+2. `condor_chirp` copies the snapshot to the submit host over the job’s existing HTCondor connection.
+3. node_exporter’s textfile collector exposes the directory, and Prometheus scrapes it.
+4. TCKestrel reads the same files directly and has no dependency on Prometheus.
 
-## Questions to ask
+Snapshots run on a separate thread with a 10-second limit per upload, so a blocked `condor_chirp` does not stall reads.
 
-| Question | Metric |
+## Key metrics
+
+| Quantity | Metric |
 | --- | --- |
-| Is a job reading at its planned rate? | `xrdhover_achieved_rate_bytes` against `xrdhover_target_rate_bytes` |
-| How much data has moved? | `rate(xrdhover_bytes_read_total[2m])` |
-| Is the source slow to answer? | `xrdhover_open_seconds`, `xrdhover_ttfb_seconds` |
-| Are all planned jobs there? | `tckestrel_loop_inflight` against `tckestrel_loop_n_target` |
-| Are they waiting for a machine? | `tckestrel_loop_idle` |
-| Why is a link not being refilled? | `tckestrel_loop_reason` |
-| Was my edit rejected? | `tckestrel_loop_config_rejected` |
+| Job throughput against target | `xrdhover_achieved_rate_bytes`, `xrdhover_target_rate_bytes` |
+| Current throughput | `rate(xrdhover_bytes_read_total[2m])` |
+| Source latency | `xrdhover_open_seconds`, `xrdhover_ttfb_seconds` |
+| Job population against plan | `tckestrel_loop_inflight`, `tckestrel_loop_n_target` |
+| Jobs awaiting a slot | `tckestrel_loop_idle` |
+| Decision of the last pass, per link | `tckestrel_loop_reason` |
+| Rejected configuration | `tckestrel_loop_config_rejected` |
 
-`xrdhover_achieved_rate_bytes` is an average since the job started, so it’s slow to show a recent change. Use the byte counter to see what’s happening now.
+`xrdhover_achieved_rate_bytes` is the mean since job start and responds slowly to change; use the byte counter for current throughput. If all planned jobs are running but throughput is low, examine the source and the network. A high idle count points to slot availability at the destination.
 
-Comparing those rows tells you where to look. All jobs running but slow points to the network or the source. Many idle jobs point to the destination’s batch system.
+## Controller liveness alert
 
-## The alert that matters
-
-Most metrics keep their last value when the controller stops, and a frozen dashboard looks healthy. Alert on the time since the last good pass:
+Metric files keep their last values when the controller stops, so a dashboard can look healthy after the process has died. Alert on the age of the last successful pass:
 
 ```text
 time() - tckestrel_loop_last_success_timestamp_seconds > 900
 ```
 
-This catches a controller that has stopped as well as one whose passes keep failing.
+The expression covers both a terminated controller and one whose passes fail repeatedly.
 
-## Old data has to expire
+## Staleness
 
-The metrics file of a dead job stays on disk until the next pass. Without a time limit, its last rate would still be added to the link. The dashboards ignore a job whose last upload is more than 120 seconds old. That allows for a missed upload or two and a late scrape.
+A terminated job’s metrics file remains until a later pass deletes it, and its last rate would otherwise still count toward the link. The dashboards exclude jobs whose last snapshot is more than 120 seconds old, which tolerates a few missed 30-second uploads.
 
 ## Dashboards
 
-| Dashboard | Shows |
+| Dashboard | Content |
 | --- | --- |
-| [Links](https://github.com/dynamic-entropy/xrdhover/blob/b113810/dashboards/xrdhover-dc27.json) | Achieved and target rate, errors and latency for each link |
-| [Jobs](https://github.com/dynamic-entropy/xrdhover/blob/b113810/dashboards/xrdhover-dc27-per-job.json) | One line per job, to find the odd one out |
-| [Controller](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/dashboards/tckestrel-dc27.json) | Queue state, decisions and resource use |
+| [Links](https://github.com/dynamic-entropy/xrdhover/blob/b113810/dashboards/xrdhover-dc27.json) | Achieved and target throughput, errors and latency per link |
+| [Jobs](https://github.com/dynamic-entropy/xrdhover/blob/b113810/dashboards/xrdhover-dc27-per-job.json) | Per-job series for locating outliers |
+| [Controller](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/dashboards/tckestrel-dc27.json) | Queue state, control decisions and resource use |
 
 Import the JSON into Grafana and set the `job` variable to the name of your Prometheus scrape job. The [monitoring notes](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/monitoring.md) cover permissions and file layout.

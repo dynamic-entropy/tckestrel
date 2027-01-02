@@ -1,6 +1,6 @@
 # TCKestrel and XrdHover website
 
-Source of [the public site](https://dynamic-entropy.github.io/tckestrel/). This branch shares no history with `master`, which holds the application. Every push to `website` builds, checks and deploys the site through GitHub Actions.
+Source of [the public site](https://dynamic-entropy.github.io/tckestrel/). This branch shares no history with `master`, which contains the application. Every push to `website` builds, checks and deploys the site through GitHub Actions.
 
 ## Preview
 
@@ -19,7 +19,7 @@ mkdocs serve
 
 ## What is where
 
-- `docs/*.md` holds the pages and `mkdocs.yml` the navigation. `hooks.py` fills in the diagrams from `diagrams/`, the time scale chart and the text version of the scenarios.
+- `docs/*.md` contains the pages and `mkdocs.yml` the navigation. `hooks.py` fills in the diagrams from `diagrams/`, the time scale chart and the text version of the scenarios.
 - `traces.py` runs TCKestrel's own control loop against a simulated queue and writes `docs/data/`. Don't edit those files by hand.
 - `docs/assets/plan.js` repeats the planner's arithmetic. `docs/assets/bucket.js` models the token bucket. `check.js` tests both.
 

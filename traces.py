@@ -235,15 +235,15 @@ def expect(frame, **fields):
 
 def slow_link(r):
     r.steady()
-    expect(r.tick("On target", "Six jobs hold 0.1 Gbps each. Every slot is taken, so the pass does nothing.",
+    expect(r.tick("Steady state at target", "Six jobs each sustain 0.1 Gbps. Every index is occupied, so the pass submits nothing.",
                   at=60), reason="hold", submit=[], achieved=0.6)
     r.schedd.report(range(6), 0.06)
-    expect(r.tick("The source slows down", "Each job now reads 0.06 Gbps. The link delivers 0.36 of its planned 0.6 Gbps.",
+    expect(r.tick("Source throughput drops", "Per-job throughput falls to 0.06 Gbps, and the link delivers 0.36 of its 0.6 Gbps target.",
                   at=120), reason="hold", submit=[], achieved=0.36)
-    expect(r.tick("Still six jobs", "The controller reports the gap and keeps the planned job count. Extra jobs would put more load on a source that is already struggling, and would overshoot once it recovers.",
+    expect(r.tick("Job count unchanged", "The controller reports the shortfall and submits nothing. Additional jobs would increase load on a saturated source and overshoot the target after recovery.",
                   at=180), reason="hold", submit=[], remove=[])
     r.schedd.report(range(6), 0.1)
-    expect(r.tick("The source recovers", "The same six jobs return to plan. There is no surplus to remove.",
+    expect(r.tick("Source recovery", "The same six jobs return to 0.1 Gbps each. No surplus jobs need to be removed.",
                   at=240), reason="hold", submit=[], achieved=0.6)
 
 
@@ -251,85 +251,85 @@ def restart(r):
     from tckestrel.controller import LoopState
 
     r.steady()
-    expect(r.tick("Steady", "All six slots have a running job.", at=60), reason="hold", submit=[])
+    expect(r.tick("Steady state", "All six indexes have a running job.", at=60), reason="hold", submit=[])
     r.schedd.finish(2)
     r.state = LoopState(started_at=T0 + 600)
-    frame = r.tick("The controller comes back", "It was down for nine minutes and its state file is gone. Job 2 finished in the meantime. The other five never noticed, because they don’t depend on the controller to run.",
+    frame = r.tick("Restart without saved state", "The controller was down for nine minutes and its state file was lost. Job 2 finished during the outage; the other five continued, since running jobs do not depend on the controller. The queue query shows index 2 free, and only that index is submitted.",
                    at=600)
     expect(frame, reason="replenish", submit=[2], remove=[])
     r.schedd.start([2])
-    expect(r.tick("Repaired", "The queue showed which five slots were taken, so only slot 2 was refilled. Nothing ran twice.",
+    expect(r.tick("Full job count restored", "Six jobs occupy six indexes. No job was duplicated.",
                   at=660), reason="hold", submit=[])
 
 
 def lost_reply(r):
     r.schedd.lose_reply = True
-    frame = r.tick("The submit hangs", "The controller submits six jobs. HTCondor accepts them, but the command never returns, so it’s stopped after 15 minutes. The controller can’t tell whether the jobs landed.",
+    frame = r.tick("Submit timeout", "HTCondor commits six jobs, but condor_submit does not return and is killed after 15 minutes. The controller cannot tell whether the transaction was committed, so it records no submission.",
                    at=0)
     assert frame["failed"] and frame["submit"] == [0, 1, 2, 3, 4, 5]
     assert not r.state.next_index  # nothing was recorded as submitted
-    expect(r.tick("Ask again", "The controller didn’t guess or retry the command. The next pass reads the queue, finds all six jobs and submits nothing.",
+    expect(r.tick("Resolution by queue query", "The next pass queries the queue, finds all six jobs, and submits nothing.",
                   at=960), reason="hold", submit=[])
     r.schedd.start(range(6))
     r.schedd.report(range(6), 0.1)
-    expect(r.tick("Running", "There are six slots and six jobs, with no duplicates.", at=1020), reason="hold", submit=[], achieved=0.6)
+    expect(r.tick("Steady state", "Six jobs run on six indexes, with no duplicates.", at=1020), reason="hold", submit=[], achieved=0.6)
 
 
 def bad_worker(r):
     r.steady(ago=300)
-    expect(r.tick("Steady", "Six jobs run on six workers.", at=60), reason="hold")
+    expect(r.tick("Steady state", "Six jobs run on six workers.", at=60), reason="hold")
     for index in (1, 4):
         r.schedd.finish(index)
-    frame = r.tick("Two slots open up", "Two jobs reached the end of their run. The pass refills both slots.", at=120)
+    frame = r.tick("Two jobs complete", "Two jobs reach the end of their run time. The pass submits both indexes again.", at=120)
     expect(frame, reason="replenish", submit=[1, 4])
     for index in (1, 4):
         r.schedd.fail(index, 127, 8, host="wn77")
-    frame = r.tick("Both land on a broken worker", "Worker wn77 can’t load a library. Both jobs exit within seconds. That is two failures on one worker while four other workers are healthy, so the link stays open and the slots are retried.",
+    frame = r.tick("Setup failures on one worker", "Both replacements match wn77, which cannot load a shared library, and exit with code 127. The failures cover one worker while four others are healthy, below the threshold for stopping the link. Both indexes are submitted again.",
                    at=180)
     expect(frame, reason="replenish", submit=[1, 4])
     r.schedd.start([1, 4], hosts=["wn12", "wn15"])
     r.schedd.report([1, 4], 0.1)
-    expect(r.tick("Placed elsewhere", "The replacements matched healthy workers. One bad machine didn’t stop the link.", at=240),
+    expect(r.tick("Recovery on other workers", "HTCondor matches the new jobs to healthy workers, and the link returns to target.", at=240),
            reason="hold", submit=[], achieved=0.6)
 
 
 def broken_link(r):
-    frame = r.tick("Fill the link", "The plan asks for six jobs, and the queue is empty.", at=0)
+    frame = r.tick("Initial submission", "The plan requires six jobs and the queue is empty.", at=0)
     expect(frame, reason="replenish", submit=[0, 1, 2, 3, 4, 5])
     for index in range(5):
         r.schedd.fail(index, 2, 6)
-    frame = r.tick("Setup fails everywhere", "Five jobs fail on five different workers and none is running. This points to the payload or the site, so the link stops. The job that was still idle is removed.",
+    frame = r.tick("Setup failures on five workers", "Five jobs exit with code 2 on five different workers, and none is running. The distribution indicates a fault in the payload or the site, so the link is stopped and its idle job removed.",
                    at=60)
     expect(frame, reason="setup", submit=[], remove=[5])
-    expect(r.tick("Stopped", "Other links carry on. This one gets no new jobs for 15 minutes.", at=480),
+    expect(r.tick("Link stopped", "No jobs are submitted to this link for 15 minutes. Other links are unaffected.", at=480),
            reason="setup", submit=[])
-    frame = r.tick("Send three probes", "The wait is over. Three jobs test the link instead of all six.", at=960)
+    frame = r.tick("Probe submission", "The 15-minute wait has expired. Three probe jobs are submitted instead of all six.", at=960)
     assert frame["reason"] == "setup-probe" and len(frame["submit"]) == 3, frame
     probes = frame["submit"]
     r.schedd.now = T0 + 960
     r.schedd.start(probes)
-    frame = r.tick("Not proven yet", "The probes are running. They have to survive 90 seconds before they count as healthy.", at=1020)
+    frame = r.tick("Probes running", "A probe must run for 90 seconds before the link is considered healthy.", at=1020)
     expect(frame, reason="setup-probe", submit=[])
     r.schedd.report(probes, 0.1)
-    frame = r.tick("Open again", "A probe got past its setup, so the link reopens and the missing slots are filled.", at=1080)
+    frame = r.tick("Normal refill resumes", "At least one probe has run for 90 seconds. The stop is cleared and the remaining indexes are submitted.", at=1080)
     expect(frame, reason="replenish")
     assert sorted(probes + frame["submit"]) == list(range(6)), frame
 
 
 def unreadable(r):
     r.steady(ago=900)
-    expect(r.tick("Steady", "All six jobs are reading.", at=60), reason="hold")
+    expect(r.tick("Steady state", "All six jobs are reading.", at=60), reason="hold")
     r.schedd.fail(3, 3, 700)
-    frame = r.tick("One job gives up", "Job 3 read nothing for ten minutes. It had already been backing off between attempts. It exits with code 3, and the controller leaves that slot empty for now.",
+    frame = r.tick("Exit after ten minutes without a read", "Job 3 completed no read for ten minutes despite backing off between attempts, and exits with code 3. The controller suspends index 3.",
                    at=120)
     expect(frame, reason="no-reads", submit=[])
-    expect(r.tick("Waiting", "Replacing it at once would send the same file list to the same failing source.", at=540),
+    expect(r.tick("Index suspended", "An immediate replacement would target the same source, probably with the same file list.", at=540),
            reason="no-reads", submit=[])
-    frame = r.tick("Try the slot again", "After 15 minutes the slot is open again and gets one fresh job.", at=1080)
+    frame = r.tick("Resubmission after 15 minutes", "The suspension expires and index 3 is submitted again.", at=1080)
     expect(frame, reason="replenish", submit=[3])
     r.schedd.start([3])
     r.schedd.report([3], 0.1)
-    expect(r.tick("Recovered", "The source is readable again and the link is back on plan.", at=1140), reason="hold", achieved=0.6)
+    expect(r.tick("Recovery", "The new job reads successfully and the link returns to target.", at=1140), reason="hold", achieved=0.6)
 
 
 def live_edit(r):
@@ -364,27 +364,27 @@ def live_edit(r):
         return frame
 
     edit(0.65)
-    frame = poll("A bad edit", "Someone sets the link to 0.65 Gbps. That isn’t a whole number of 0.1 Gbps jobs, so the edit is rejected. The campaign continues from its saved version.", 60)
+    frame = poll("Invalid edit", "An operator sets the link to 0.65 Gbps, which is not a multiple of the 0.1 Gbps job rate. Validation rejects the edit and the adopted version stays in force.", 60)
     expect(frame, reason="hold", submit=[], version="2027-01-01T120000Z")
     assert live.error
     edit(0.8)
-    frame = poll("A good edit, first read", "The link is now set to 0.8 Gbps. The file is valid, but it could still be half written, so the controller waits for a second look.", 120)
+    frame = poll("Valid edit, first read", "The link is set to 0.8 Gbps. The file parses, but the write may be incomplete, so adoption waits for a second identical read.", 120)
     expect(frame, reason="hold", submit=[], version="2027-01-01T120000Z")
-    frame = poll("Second read, same bytes", "Nothing changed in between. The edit is saved as a read-only version, and the pass adds the two jobs it needs. The first six keep running.", 180)
+    frame = poll("Valid edit, second read", "The bytes are unchanged. The edit is stored as a read-only version and indexes 6 and 7 are submitted. The existing six jobs are untouched.", 180)
     expect(frame, reason="replenish", submit=[6, 7], remove=[], version="2027-01-01T120400Z")
     r.schedd.start([6, 7])
     r.schedd.report([6, 7], 0.1)
-    expect(poll("In force", "Eight jobs now hold 0.8 Gbps.", 240), reason="hold", submit=[], achieved=0.8)
+    expect(poll("New target reached", "Eight jobs sustain 0.8 Gbps.", 240), reason="hold", submit=[], achieved=0.8)
 
 
 SCENARIOS = [
-    ("slow", "A source slows down", "Report the gap. Don’t chase it.", slow_link),
-    ("restart", "The controller restarts", "The queue is the record of what’s running.", restart),
-    ("timeout", "A submit never answers", "An unknown outcome is settled by looking again.", lost_reply),
-    ("worker", "One worker is broken", "A bad machine shouldn’t stop a healthy link.", bad_worker),
-    ("link", "Every job fails at setup", "Stop, wait, then test with a few probes.", broken_link),
-    ("source", "A source can’t be read", "Back off twice: in the job, then in the fleet.", unreadable),
-    ("edit", "Someone edits the plan", "Never act on a file that’s half written.", live_edit),
+    ("slow", "Source slowdown", "Measured throughput is reported but does not change the job count.", slow_link),
+    ("restart", "Controller restart", "Job inventory is always read from the HTCondor queue, so losing the state file cannot duplicate jobs.", restart),
+    ("timeout", "Submit timeout", "An indeterminate submit is resolved by observing the queue, not by retrying the command.", lost_reply),
+    ("worker", "Faulty worker", "Failures are counted over distinct workers, so one faulty node does not stop a healthy link.", bad_worker),
+    ("link", "Link-wide setup failure", "A stopped link is retested with at most three probes before normal refill resumes.", broken_link),
+    ("source", "Unreadable source", "Retries are limited twice: by session backoff inside the job and by index suspension in the controller.", unreadable),
+    ("edit", "Live matrix edit", "An edit is adopted only after validation and two identical reads.", live_edit),
 ]
 
 

@@ -3,32 +3,30 @@ hide: [toc]
 ---
 # Workload matrix
 
-A campaign is a CSV file. Each row is a site that stores data, each column is a site that runs jobs, and each cell is a rate in Gbps. Change the rate of one job to see how the whole fleet changes shape.
+The workload matrix is a CSV file of target throughputs. TCKestrel divides each cell by the per-job rate to get a job count, then assigns every job a fixed index, run time and file list.
 
 <div class="live" id="matrix" data-live="matrix">Loading the matrix…</div>
 
-## From a rate to jobs
+## Job count
 
-`jobs = link rate ÷ rate of one job`
+`n_target = link rate / job rate`
 
-A 10 Gbps link made of 0.1 Gbps jobs needs 100 jobs. The division has to be exact. TCKestrel rejects a plan that leaves a remainder, because rounding would silently run a different experiment from the one you wrote down.
+A 10 Gbps link at 0.1 Gbps per job needs 100 jobs, with indexes 0 to 99. The quotient must be an integer. TCKestrel rejects a matrix with a remainder at validation, since rounding would change the offered load without telling the operator.
 
-**Small jobs limit the damage.** Losing one of 100 jobs costs 1% of the link. Losing one of five costs 20%.
+Job rate is a trade-off between failure granularity and overhead. With 100 jobs, losing one removes 1% of the link’s throughput; with five, 20%. Each job, however, occupies a batch slot and adds a queue entry, a file list and a metrics file, and all of those double when the job rate is halved.
 
-**Large jobs limit the overhead.** Every job takes a slot, a file list, a queue entry and a metrics file. Halving the job rate doubles all of them.
+`plan.rate_sets` assigns job rates by link size, so that large links use high-rate jobs and low-rate jobs cover the remainder. See the [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/configuration.md#plan).
 
-Large campaigns can mix both. With `plan.rate_sets`, bigger links use bigger jobs and a few small jobs fill the remainder. The [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/docs/configuration.md#plan) has the rules.
+## Staggered run times
 
-## Why the jobs end at different times
+Job *k* of *n* runs for `duration_s + 1800·k/(n−1)` seconds. Without the offset, jobs that started together would also end together, and the link would drop to zero until their replacements were matched. File lists are sized to the run time, so later indexes get more data.
 
-Equal jobs that start together would finish together, and the link would drop to zero while replacements wait in the queue. TCKestrel spreads the end times of one link over 30 minutes. Later jobs run longer and get more files, so each one stays busy until its end.
+## Disjoint file lists
 
-## Why each job has its own files
+Jobs that share a source never share a file. A repeated read could be served from a cache and would then not exercise the network path. File lists are regenerated hourly, and files listed by a job that is still queued stay reserved until that job leaves the queue.
 
-If two jobs read the same file, a cache could answer the second one and the traffic would never cross the network. TCKestrel gives every queued job a separate list. When it refreshes the lists each hour, files held by a queued job stay reserved for that job.
+## Source references
 
-??? info "In the code"
-
-    - Rates to jobs: [`assigned_rates`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/plan.py#L235)
-    - End times: [`job_duration_s`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/config.py#L49)
-    - Files held by queued jobs: [`_held_lfns`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L675)
+- Job count and rates: [`assigned_rates`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/plan.py#L235)
+- Staggered run times: [`job_duration_s`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/config.py#L49)
+- Reserved files: [`_held_lfns`](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/src/tckestrel/run.py#L675)

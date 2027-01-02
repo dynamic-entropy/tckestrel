@@ -53,8 +53,8 @@
     const buttons = [];
     const scroll = el("div", { class: "scroll" });
     const table = el("table", { class: "matrix" });
-    table.setAttribute("aria-label", "Planned rate in Gbps. Rows send, columns receive.");
-    table.append(el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "From ↓ To →"),
+    table.setAttribute("aria-label", "Target throughput in Gbps. Rows are sources, columns are destinations.");
+    table.append(el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Source ↓ Dest →"),
       ...dests.map((d) => el("th", { scope: "col", title: d }, el("span", {}, short(d)))))));
     const body = el("tbody");
     rows.forEach((row, y) => {
@@ -106,14 +106,14 @@
         if (count) jobs += count; else rejected += 1;
         buttons[y][x].classList.toggle("rejected", !count);
         buttons[y][x].setAttribute("aria-label", `${rows[y].source} to ${dests[x]}, ${gbps(cell)}, `
-          + (count ? plural(count, "job") : "does not divide into whole jobs"));
+          + (count ? plural(count, "job") : "not a multiple of the job rate"));
       }));
       totals.replaceChildren(
         el("span", {}, el("b", {}, num(links)), " links"),
-        el("span", {}, el("b", {}, num(rate)), " Gbps planned"),
+        el("span", {}, el("b", {}, num(rate)), " Gbps total target"),
         rejected
-          ? el("span", { class: "bad" }, el("b", {}, num(rejected)), " links don’t divide into whole jobs, so TCKestrel rejects this plan")
-          : el("span", {}, el("b", {}, num(jobs)), " jobs at once"));
+          ? el("span", { class: "bad" }, el("b", {}, num(rejected)), " links are not a multiple of the job rate; TCKestrel rejects this matrix")
+          : el("span", {}, el("b", {}, num(jobs)), " concurrent jobs"));
       show();
     }
 
@@ -133,15 +133,15 @@
       ];
       if (!count) {
         detail.replaceChildren(...head, el("p", { class: "bad" },
-          `${gbps(rate)} isn’t a whole number of ${gbps(jobRate)} jobs. TCKestrel refuses it before anything reaches the queue.`));
+          `${gbps(rate)} is not a multiple of the ${gbps(jobRate)} job rate. TCKestrel rejects the matrix at validation.`));
         return;
       }
       const last = Plan.wall(count - 1, count);
       const facts = [
         ["Jobs", num(count), `${num(rate, 2)} ÷ ${num(jobRate, 2)}`],
-        ["Losing one job costs", `${num(100 / count, 1)}%`, "of the link, until the slot is refilled"],
-        ["Each job reads", `${num(Plan.bytes(jobRate, Plan.wall(0, count)) / 1e9, 1)} GB` + (count > 1 ? ` to ${num(Plan.bytes(jobRate, last) / 1e9, 1)} GB` : ""), "from its own file list"],
-        ["Link total", `${num(rate * 1e9 / 8 * 86400 / 1e12, 1)} TB`, "per day at the planned rate"],
+        ["Loss per failed job", `${num(100 / count, 1)}%`, "of link throughput until replacement"],
+        ["Volume per job", `${num(Plan.bytes(jobRate, Plan.wall(0, count)) / 1e9, 1)} GB` + (count > 1 ? ` to ${num(Plan.bytes(jobRate, last) / 1e9, 1)} GB` : ""), "over its run time"],
+        ["Link volume", `${num(rate * 1e9 / 8 * 86400 / 1e12, 1)} TB`, "per day at target"],
       ];
       detail.replaceChildren(...head,
         el("dl", {}, ...facts.map(([name, value, note]) =>
@@ -160,8 +160,8 @@
         strip.append(svg("line", { x1: at, x2: at, y1: 5, y2: 21, class: "tick" }));
       }
       figure.append(strip, el("figcaption", {}, count === 1
-        ? `One job, ending after ${clock(first)}.`
-        : `End times are spread from ${clock(first)} to ${clock(last)}, so the slots don’t all empty at once.`));
+        ? `One job with a run time of ${clock(first)}.`
+        : `Run times are staggered from ${clock(first)} to ${clock(last)}.`));
       return figure;
     }
 
@@ -172,10 +172,10 @@
         return key;
       }));
     root.replaceChildren(
-      choice("Rate of one job", [[0.05, "0.05"], [0.1, "0.1"], [0.2, "0.2"], [0.5, "0.5"], [1, "1 Gbps"]], jobRate, (v) => { jobRate = v; refresh(); }),
+      choice("Job rate", [[0.05, "0.05"], [0.1, "0.1"], [0.2, "0.2"], [0.5, "0.5"], [1, "1 Gbps"]], jobRate, (v) => { jobRate = v; refresh(); }),
       totals,
       el("div", { class: "matrix-body" },
-        el("div", {}, el("p", { class: "matrix-note" }, "Planned rate in Gbps. Rows send, columns receive."), scroll, legend),
+        el("div", {}, el("p", { class: "matrix-note" }, "Target throughput in Gbps. Rows are sources, columns are destinations."), scroll, legend),
         detail));
     const from = rows.findIndex((r) => r.source === "T2_CH_CERN"), to = dests.indexOf("T1_US_FNAL");
     pick(from, to);
@@ -234,7 +234,7 @@
       readout.replaceChildren(el("span", {}, "At ", el("b", {}, `${at} s`)),
         el("span", {}, el("b", {}, num(s.rate / 1e6, 0)), " Mbps delivered"),
         el("span", {}, el("b", {}, num(s.credit)), " s of credit"),
-        el("span", {}, el("b", {}, num(s.waiting)), " of 16 reads waiting"));
+        el("span", {}, el("b", {}, num(s.waiting)), " of 16 sessions in flight"));
     }
 
     function draw() {
@@ -243,20 +243,20 @@
       const target = set.target / 1e6, peak = Math.max(...run.seconds.map((s) => s.rate)) / 1e6;
       const top = target * Math.max(1.5, Math.ceil(peak / target * 1.05 * 2) / 2);
       charts.replaceChildren(
-        plot({ title: "Delivered rate", unit: "Mbps, mean of the last 10 seconds", height: 210, top, value: (s) => s.rate / 1e6, line: target, lineText: "target", cls: "rate" }),
-        plot({ title: "Credit in the bucket", unit: "seconds of target rate", height: 150, top: 24, value: (s) => s.credit, line: Bucket.CAP_S, lineText: "cap, 20 s", cls: "credit" }));
+        plot({ title: "Delivered throughput", unit: "Mbps, mean of the last 10 seconds", height: 210, top, value: (s) => s.rate / 1e6, line: target, lineText: "target", cls: "rate" }),
+        plot({ title: "Token balance", unit: "seconds of target rate", height: 150, top: 24, value: (s) => s.credit, line: Bucket.CAP_S, lineText: "cap, 20 s", cls: "credit" }));
       const share = Math.min(100, run.total / run.planned * 100);
       summary.replaceChildren(
-        el("span", {}, el("b", {}, `${num(share, 0)}%`), " of planned data delivered"),
-        el("span", {}, el("b", {}, `${num(peak / target, 1)}×`), " target at peak"));
+        el("span", {}, el("b", {}, `${num(share, 0)}%`), " of target volume delivered"),
+        el("span", {}, el("b", {}, `${num(peak / target, 1)}×`), " target at peak (10 s mean)"));
       read(at ?? 60);
     }
 
     const change = (key) => (value) => { set[key] = value; draw(); };
     root.replaceChildren(el("div", { class: "controls" },
       choice("Target", [[1e8, "100 Mbps"], [4e8, "400 Mbps"], [1e9, "1 Gbps"]], set.target, change("target")),
-      choice("Path can carry", [[0.8, "0.8× target"], [2, "2×"], [10, "10×"]], set.path, change("path")),
-      choice("Path stalls for", [[0, "0 s"], [10, "10 s"], [30, "30 s"], [60, "60 s"]], set.stall, change("stall"))),
+      choice("Path capacity", [[0.8, "0.8× target"], [2, "2×"], [10, "10×"]], set.path, change("path")),
+      choice("Path stall", [[0, "0 s"], [10, "10 s"], [30, "30 s"], [60, "60 s"]], set.stall, change("stall"))),
       summary, charts, readout);
     draw();
   }
@@ -264,8 +264,8 @@
   // ---- Failure scenarios ----
   const LABEL = { running: "running", idle: "idle", failed: "failed", held: "held", empty: "empty" };
   const DECISION = {
-    hold: "Nothing to change", replenish: "Refill free slots", setup: "The link is stopped",
-    "setup-probe": "Test with probes", "no-reads": "Wait before retrying", "pass failed": "Outcome unknown",
+    hold: "No action", replenish: "Submit free indexes", setup: "Link stopped",
+    "setup-probe": "Probe the link", "no-reads": "Index suspended", "pass failed": "Pass failed, outcome indeterminate",
   };
 
   async function faults(root) {
@@ -292,9 +292,9 @@
       back.disabled = step === 0;
       next.textContent = end ? "Next scenario →" : "Next pass →";
       const slots = f.seen.map((slot, i) => {
-        const change = f.submit.includes(i) ? "+ new job" : f.remove.includes(i) ? "− removed" : "";
+        const change = f.submit.includes(i) ? "+ submitted" : f.remove.includes(i) ? "− removed" : "";
         const where = slot.s === "failed" ? `exit ${slot.exit}` : slot.host || "";
-        return el("li", { class: `slot ${slot.s}` }, el("b", {}, `Slot ${i}`), el("span", {}, LABEL[slot.s]),
+        return el("li", { class: `slot ${slot.s}` }, el("b", {}, `Index ${i}`), el("span", {}, LABEL[slot.s]),
           el("small", {}, where || "\u00a0"), el("em", {}, change || "\u00a0"));
       });
       const minutes = f.t / 60;
@@ -302,7 +302,7 @@
         el("p", { class: "when" }, `Pass ${step + 1} of ${s.frames.length} · ${minutes ? `minute ${minutes}` : "start"}`),
         el("h3", {}, f.title),
         el("p", { class: "story" }, f.text),
-        el("p", { class: "legend" }, "What the pass saw, and what it changed"),
+        el("p", { class: "legend" }, "Queue state at the start of the pass, and actions taken"),
         el("ul", { class: "slots" }, ...slots),
         el("p", { class: "decision" }, el("b", {}, DECISION[f.reason] ?? f.reason), " ", el("code", {}, f.reason),
           f.achieved === null ? "" : ` · reported ${num(f.achieved, 2)} of ${num(f.target, 2)} Gbps`),

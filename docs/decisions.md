@@ -1,69 +1,47 @@
 # Design decisions
 
-Each choice below solved one problem and accepted another. The costs are listed because they’re where the design will be tested first.
+The main design choices in TCKestrel and XrdHover, compared with their alternatives, with the cost of each. Operational limits are listed at the end.
 
-## Compare, don’t remember
+## Full-state reconciliation
 
-**Choice.** Every pass reads the full queue and works out the difference from the plan.
+Each pass reads the entire queue and derives its actions from the difference with the plan. An event-driven controller would react faster and query less, but a missed event leaves its job count wrong until something else corrects it.
 
-**Alternative.** React to events such as “job finished”, and keep a running count.
+The cost is latency and query load: a failure is noticed up to one pass late, and every pass transfers the ClassAds of every campaign job.
 
-**Why.** A missed event leaves a count wrong until someone notices. A full comparison corrects itself on the next pass.
+## Job count as the setpoint
 
-**Cost.** Reactions take up to a minute longer than they could, and every pass queries every job.
+TCKestrel controls how many jobs exist and only reports the throughput they achieve. Scaling the fleet on throughput would compensate for slow links automatically, but batch queue delay would make that loop overshoot, and it would mask the links a challenge is meant to expose. [Rate control](rate-control.md#no-throughput-feedback-into-job-count) covers this in detail.
 
-## Plan the job count, report the throughput
+A link that can sustain only 80% of its target therefore stays at 80% until an operator intervenes.
 
-**Choice.** Measured throughput never raises or lowers the number of jobs.
+## Rate limiting in the client
 
-**Alternative.** Keep adding jobs until the measured rate matches the plan.
+Every XrdHover process enforces its own rate. A central token service could redistribute unused budget between jobs, at the price of a wide-area dependency in the read path and a new single point of failure. Local buckets continue to work while the controller is down.
 
-**Why.** Batch queues start jobs late, so that loop would overshoot. It would also hide the slow links a challenge is meant to find. [More on this](rate-control.md#why-the-controller-leaves-the-rate-alone)
+Budget is not transferable as a result: if ten jobs underperform, the other ninety do not compensate.
 
-**Cost.** A link that can only reach 80% stays at 80%. Someone has to read the dashboard and decide what to do.
+## Indexed jobs
 
-## Put the rate limit in the job
+A link has indexes 0 to *n*−1, each with its own file list, run time and failure history. Topping up an anonymous pool would be simpler, but could not detect duplicates or associate repeated failures with a file list.
 
-**Choice.** Each job enforces its own rate, with no coordinator.
+An index stays occupied until HTCondor has finished removing its job, which can delay a replacement by one or more passes.
 
-**Alternative.** Hand out tokens from a central service.
+## Files as the control and metrics interface
 
-**Why.** A central limiter would sit on the path of every read, across continents. Local buckets keep working when the controller is down.
+Operators edit `controller.yaml` and `matrix.csv`; jobs publish Prometheus text files. This avoids running an API server, a database and a push gateway on the submit host, and ordinary tools such as `diff` apply to the plan.
 
-**Cost.** One job can’t use credit another job left unspent. If ten jobs fall short, the other ninety don’t compensate.
+File reads are not transactional. TCKestrel adopts an edit only after two consecutive passes read identical bytes, then stores it as a read-only version. The check guards against partially written files and adds one pass of delay.
 
-## Give slots numbers
+## Placement by HTCondor
 
-**Choice.** A link has slots 0 to N−1, and each job belongs to one.
+TCKestrel constrains each job to a site and leaves worker selection, fair share, credentials and file transfer to HTCondor. A dedicated worker pool would give control over start times, but would have to provide those functions itself and would no longer exercise production batch slots.
 
-**Alternative.** Count the jobs and top them up.
+Start times are consequently unbounded. A link remains below target for as long as its destination has no free slots.
 
-**Why.** A numbered slot can carry its own files, run time and retry history. It also makes duplicates visible.
+## Operational limits
 
-**Cost.** A slot stays occupied while HTCondor finishes removing its job, so some replacements wait for an extra pass.
-
-## Use files as the interface
-
-**Choice.** The plan is two files, and metrics are text files that node_exporter already knows how to read.
-
-**Alternative.** An API server, a database and a metrics gateway.
-
-**Why.** Operators can use an editor and `diff`. There’s no extra service to run on the submit host. Jobs need no inbound or direct connection to the monitoring system.
-
-**Cost.** Files can be read while half written, so TCKestrel waits until it sees the same bytes twice. An edit takes effect one pass later.
-
-## Keep scheduling in HTCondor
-
-**Choice.** TCKestrel submits and removes jobs. HTCondor chooses the machine.
-
-**Why.** Site access, fair share, credentials and file transfer are solved there already.
-
-**Cost.** TCKestrel can’t promise when a job starts. A planned link may stay partly idle for as long as the site is busy.
-
-## Where the design stops
-
-- **One controller per campaign.** A lock on the submit host prevents a second one. There’s no automatic failover. While the controller is down, running jobs continue and finished ones aren’t replaced.
-- **One submit host.** Jobs, metrics and the plan all pass through it. If it’s lost, the campaign is lost.
-- **Constant rates.** A plan can be edited at any time, but it has no schedule or ramp.
-- **Access to CMS services.** File lists come straight from the Rucio database, and site names follow the CMS pool. Another experiment would need to adapt both.
-- **Reads only.** The jobs discard what they read. Writes and third-party copies are out of scope.
+- **No controller failover.** A file lock prevents two controllers on one campaign directory, but nothing starts a standby. Running jobs continue without the controller; finished jobs are not replaced.
+- **Single submit host.** Queue, metrics and plan all depend on it.
+- **Constant target rates.** The matrix can be edited at any time, but ramps and schedules are not supported.
+- **CMS dependencies.** File selection queries the Rucio database directly, and site names follow the CMS pool.
+- **Read traffic only.** Writes and third-party copies are out of scope.
