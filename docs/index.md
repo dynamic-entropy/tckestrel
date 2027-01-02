@@ -35,4 +35,10 @@ Operation: [running XrdHover](xrdhover.md), [running a campaign](campaign.md), [
 
 ## Names
 
-TC stands for ThroughputController and Xrd for XRootD. The commands are lowercase: `tckestrel` and `xrdhover`.
+**TCKestrel** is ThroughputController plus kestrel, the small falcon in the logo. **XrdHover** is Xrd, the usual abbreviation of XRootD, plus the kestrel’s hunting technique.
+
+A kestrel searches for prey by hovering: it flies into the wind at the wind’s own speed and stays over one point on the ground, adjusting its wings and tail to each gust. In a wind-tunnel study of Nankeen kestrels, [the head moved by less than 5 mm](https://www.rmit.edu.au/news/all-news/2024/august/kestrel-flight) during this flight ([video](https://www.youtube.com/watch?v=JMkilRpEhjU), [paper](https://doi.org/10.1242/jeb.247305)). The American kestrel, whose colours this site uses, [hunts the same way](https://www.nps.gov/articles/species-spotlight-american-kestrel.htm).
+
+XrdHover does the equivalent for a transfer rate. Its fixed point is the target throughput, the gusts are variations in storage and network latency, and the correction is the timing of each read.
+
+The commands are lowercase: `tckestrel` and `xrdhover`.
