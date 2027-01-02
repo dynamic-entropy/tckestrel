@@ -53,7 +53,9 @@ def test_configuration_sample_loads(home) -> None:
 @pytest.mark.parametrize("page", PAGES, ids=str)
 def test_relative_links_resolve(page) -> None:
     text = re.sub(r"```.*?```", "", page.read_text(encoding="utf-8"), flags=re.S)
-    for link in re.findall(r"\]\(([^)\s]+)\)", text):
+    links = re.findall(r"\]\(([^)\s]+)\)", text)
+    links += re.findall(r'(?:src|srcset)="([^"]+)"', text)
+    for link in links:
         if link.startswith(("http://", "https://")):
             continue
         name, _, anchor = link.partition("#")

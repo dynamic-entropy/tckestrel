@@ -222,6 +222,7 @@ __marimo__/
 /docs/*
 !/docs/condor.md
 !/docs/configuration.md
+!/docs/images/
 !/docs/monitoring.md
 !/docs/operations.md
 

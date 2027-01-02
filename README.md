@@ -6,17 +6,10 @@ TCKestrel generates XRootD traffic at specified rates between WLCG sites, for da
 
 The [project website](https://dynamic-entropy.github.io/tckestrel/) explains the design, with an interactive matrix and a failure simulator.
 
-```mermaid
-flowchart LR
-  plan["controller.yaml<br/>matrix.csv"] --> tck[TCKestrel]
-  rucio[(Rucio database)] -->|files and replicas| tck
-  tck <-->|submit, query, remove| condor[HTCondor]
-  condor -->|start at destination| job[XrdHover job]
-  storage[(Source storage)] ==>|root:// reads| job
-  job -->|metrics every 30 s| prom[Metric files]
-  prom --> tck
-  prom --> grafana[Prometheus and Grafana]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+  <img src="docs/images/architecture-light.svg" alt="TCKestrel takes the plan and the Rucio file catalog, and submits jobs to HTCondor. Each job runs XrdHover at the destination site, reads from storage at the source site, and sends metrics back to the submit host.">
+</picture>
 
 Every 60 seconds TCKestrel compares the HTCondor queue with the plan and submits or removes jobs to match. A 10 Gbps link at 0.1 Gbps per job is 100 jobs. A link that runs below its target is reported, not given more jobs.
 
