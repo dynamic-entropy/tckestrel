@@ -60,6 +60,7 @@ matrix: matrix.csv
 scitag: 196
 
 plan:
+  duration_s: 8000
   target_rate_gbps: 0.1
   read_size_bytes: 8000000
   max_session_bytes: 512000000
@@ -252,7 +253,7 @@ The HTCondor adapter writes `run/batches/<source>__<dest>__<directory>__<id>.sub
 Two independent credentials. Do not mix them.
 
 - **Condor client** (schedd / collector): `_condor_SEC_TOKEN_DIRECTORY` and `_condor_SEC_CLIENT_AUTHENTICATION_METHODS` in the env file. Not a YAML key. On the schedd host, leave them unset so the host Condor config authenticates the submit. Setting them forces IDTOKENS.
-- **xrdhover / storage**: `X509_USER_PROXY`, or `voms-proxy-info --path` when that variable is unset. That path is written as JDL `x509userproxy` so the worker can read it. The time-left check is `voms-proxy-info --file $X509_USER_PROXY`. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
+- **xrdhover / storage**: `X509_USER_PROXY`, or `voms-proxy-info --path` when that variable is unset. That path is written as JDL `x509userproxy` so the worker can read it. The time-left check reads the certificate with `openssl`, and its VOMS attributes with `voms-proxy-info -actimeleft` when that is installed. `job.json` is always `auth.mode: x509`. Storage tokens are not implemented.
 - **Rucio database**: `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home. The file is gitignored. [deploy/tckestrel.env.example](../deploy/tckestrel.env.example) lists the names. A variable already in the environment wins.
 
 Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when Condor uses IDTOKENS. `auth.proxy` does not turn that transfer on or off.
