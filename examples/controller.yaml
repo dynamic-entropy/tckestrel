@@ -51,7 +51,7 @@ plan:
   max_session_bytes: 512000000
 
 payload:
-  xrdhover_version: "0.7.0"
+  xrdhover_version: "0.7.1"
   # Fetched to $TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover
   # before submit. The schedd reads that path.
   # cmssw: CMSSW_20_1_0_pre2
