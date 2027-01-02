@@ -33,7 +33,7 @@ Replace at least these values in `controller.yaml`:
 - `campaign_id`
 - `submit.prom_path`, the node_exporter textfile directory ([monitoring.md](monitoring.md))
 - `submit.condor_pool` and `submit.condor_schedd`
-- `auth.accounting_group` and `auth.accounting_group_user`
+- `auth.accounting_group` and `auth.accounting_group_user`, if the pool uses accounting groups
 
 [configuration.md](configuration.md) documents every key. TCKestrel writes file lists, job directories, saved versions and the XrdHover binary below the campaign directory.
 

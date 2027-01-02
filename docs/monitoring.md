@@ -179,7 +179,7 @@ every `*.prom` file parsed. An empty `xrdhover_` / `tckestrel_` result
 means no accepted file is in the directory yet.
 
 ```sh
-grep prom_path examples/controller.yaml
+grep prom_path "$TCKESTREL_HOME/controller.yaml"
 ls -la <textfile directory>/xrdhover_*.prom
 ```
 

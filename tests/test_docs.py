@@ -50,6 +50,15 @@ def test_configuration_sample_loads(home) -> None:
     assert main(["run", "--dry-run"]) == 0
 
 
+def test_example_campaign_loads_and_names_no_account(home) -> None:
+    for name in ("controller.yaml", "matrix.csv"):
+        text = Path("examples", name).read_text(encoding="utf-8")
+        for personal in ("rchauhan", "/home/grid", "vocms"):
+            assert personal not in text
+        (home / name).write_text(text, encoding="utf-8")
+    assert main(["run", "--dry-run"]) == 0
+
+
 @pytest.mark.parametrize("page", PAGES, ids=str)
 def test_relative_links_resolve(page) -> None:
     text = re.sub(r"```.*?```", "", page.read_text(encoding="utf-8"), flags=re.S)

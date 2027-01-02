@@ -93,15 +93,15 @@ payload:
 
 submit:
   # node_exporter textfile directory on the schedd.
-  prom_path: /home/grid/rchauhan/prom/
+  prom_path: /path/to/textfile-directory/
   # How often the payload writes a metrics snapshot, in seconds.
   snapshot_interval_s: 30
   # Scheduler. condor is the only value.
   # backend: condor
   # Collector. Passed as condor_submit -pool.
-  condor_pool: vocms4100.cern.ch
+  condor_pool: collector.example.org
   # Schedd name. Submit, query, and remove use -name.
-  condor_schedd: crab3@vocms059.cern.ch
+  condor_schedd: schedd.example.org
   # true adds condor_submit -spool. Set it when the submit host holds the
   # job directory and the schedd cannot read that disk. Requires condor_schedd.
   # spool: false
@@ -121,9 +121,9 @@ submit:
 auth:
   # Condor accounting group. A name with no dot is submitted with
   # accounting_group_user, so condor_submit sets AccountingGroup to
-  # highprio.rchauhan and the job is in the highprio group.
-  accounting_group: highprio
-  accounting_group_user: rchauhan
+  # <group>.<login>. Omit both keys to submit without a group.
+  # accounting_group: <group>
+  # accounting_group_user: <login>
   proxy:
     # Remaining storage-proxy lifetime at execute, in seconds.
     # At least duration_s + 1800 + 300.

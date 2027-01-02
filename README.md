@@ -66,7 +66,7 @@ Workers need CVMFS, which supplies the XRootD 6 client library. TCKestrel downlo
 
 ## Campaign directory
 
-`TCKESTREL_HOME` names a directory with two input files. In `matrix.csv`, rows are source sites, columns are destination sites and cells are Gbps. `controller.yaml` holds everything else. Start from [examples/](examples/) and replace its host names, paths and accounting user.
+`TCKESTREL_HOME` names a directory with two input files. In `matrix.csv`, rows are source sites, columns are destination sites and cells are Gbps. `controller.yaml` holds everything else. Start from [examples/](examples/) and replace its host names and paths.
 
 | Command | Function |
 |---|---|
