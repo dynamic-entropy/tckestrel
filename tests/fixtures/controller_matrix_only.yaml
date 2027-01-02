@@ -6,4 +6,4 @@ plan:
   read_size_bytes: 8000000
 
 submit:
-  prom_path: /home/grid/rchauhan/prom/
+  prom_path: /data/prom/

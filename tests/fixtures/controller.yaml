@@ -7,4 +7,4 @@ plan:
   max_session_bytes: 32000000
 
 submit:
-  prom_path: /home/grid/rchauhan/prom/
+  prom_path: /data/prom/

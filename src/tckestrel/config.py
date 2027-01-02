@@ -261,7 +261,7 @@ def _optional_host(value: object) -> str | None:
 
 
 def _require_spool(submit: dict) -> bool:
-    """Copy the job directory to the schedd. Off when the process is on vocms059."""
+    """Copy the job directory to the schedd. Off when the process is on the schedd host."""
     value = _opt(submit, "spool", False)
     if not isinstance(value, bool):
         raise ConfigError("submit.spool must be true or false")

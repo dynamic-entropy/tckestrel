@@ -15,8 +15,7 @@ def test_unit_file_has_placeholders_and_no_host() -> None:
     text = UNIT.read_text(encoding="utf-8")
     for token in TOKENS:
         assert token in text
-    for banned in ("vocms059", "rchauhan", "/home/grid", "prom"):
-        assert banned not in text
+    assert "prom" not in text
     assert "Type=simple" in text
     assert "Restart=on-failure" in text
     assert "RestartSec=5" in text
@@ -41,8 +40,6 @@ def test_unit_reads_an_env_file_and_the_example_has_no_secret() -> None:
         "TCKESTREL_RUCIO_DB_DSN=",
     ):
         assert key in example
-    assert "vocms059" not in example
-    assert "/home/grid" not in example
 
 
 def test_python_is_pinned_below_3_15() -> None:

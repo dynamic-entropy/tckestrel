@@ -150,7 +150,7 @@ def test_render_fixture_cell_shape(fixtures_dir: Path, tmp_path: Path) -> None:
     assert tuning["request_timeout"] == 64
     assert result.workload["metrics"]["job_id"] == "render.0"
     assert result.workload["metrics"]["interval"] == "30s"
-    assert result.workload["metrics"]["prom_path"] == "/home/grid/rchauhan/prom/"
+    assert result.workload["metrics"]["prom_path"] == "/data/prom/"
     assert result.job_json.is_file()
     assert result.files_txt.read_text(encoding="utf-8") == (
         "/eos/cms/store/mc/PREMIX/cern-fnal.root\n"
@@ -234,4 +234,4 @@ def test_render_always_includes_chirp(fixtures_dir: Path, tmp_path: Path) -> Non
         backend=backend,
         cache=PrefixCache(tmp_path / "cache.json"),
     )
-    assert result.workload["metrics"]["prom_path"] == "/home/grid/rchauhan/prom/"
+    assert result.workload["metrics"]["prom_path"] == "/data/prom/"

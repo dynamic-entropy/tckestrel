@@ -524,8 +524,8 @@ def test_removed_commands_are_rejected() -> None:
         ["rm", "-c", "controller.yaml"],
         ["run", "-c", "controller.yaml", "--run-once"],
         ["run", "-c", "controller.yaml", "--background"],
-        ["run", "-c", "controller.yaml", "--pool", "vocms4100.cern.ch"],
-        ["jobs", "-c", "controller.yaml", "--schedd", "crab3@vocms059.cern.ch"],
+        ["run", "-c", "controller.yaml", "--pool", "collector.example.org"],
+        ["jobs", "-c", "controller.yaml", "--schedd", "schedd@submit.example.org"],
         ["render", "-c", "controller.yaml"],
         ["payload", "-c", "controller.yaml"],
     ):

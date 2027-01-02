@@ -5,10 +5,9 @@ on that host reads them and serves them on `:9100` with the host metrics.
 An external Prometheus server scrapes that port. Grafana reads that
 Prometheus.
 
-Puppet creates the directory and turns the textfile collector on. The class
-is `hg_vocmsglidein::crabschedd::node_exporter_textfile`, only on the schedd,
-and only for Data Challenge 2027. There is no separate metrics host.
-CMS monitoring scrapes vocms059 port 9100 and labels that target `job=si`.
+Puppet creates the directory and turns the textfile collector on. It does
+so only on the schedd, and only for Data Challenge 2027. There is no separate metrics host.
+CMS monitoring scrapes the schedd on port 9100 and labels that target `job=si`.
 
 ## Path
 
@@ -135,7 +134,7 @@ choose how often xrdhover measures.
 Labels inside an xrdhover file are `src_dst`, `job_id`, `host`, `target`,
 `endpoint`, `source`, and `dest`. There is no `job` label in the file.
 Prometheus adds `job` and `instance` from the scrape configuration. CMS
-monitoring labels the vocms059 scrape `job=si`. The checked-in dashboards
+monitoring labels the schedd scrape `job=si`. The checked-in dashboards
 default the `job` variable to `si`.
 
 ## Grafana

@@ -48,7 +48,7 @@ The process holds `run/tckestrel.lock` until it exits. A second `tckestrel run` 
 
 Prometheus textfiles stay at `submit.prom_path`. Before `condor_submit`, the process fetches the xrdhover binary when `$TCKESTREL_HOME/vendor/xrdhover/<version>/<arch>/xrdhover` is missing, and reads that file. `transfer_input_files` names it. The env file is `TCKESTREL_ENV`, or `tckestrel.env` in the campaign home when that variable is unset. Job stdout and stderr stay in the job directory, because that directory is the Condor initial directory. `file_list` in `links.csv` is `<source>__<dest>` relative to `prepare/`.
 
-Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and [examples/matrix.csv](../examples/matrix.csv) into the home under those names. Do not copy the home to cmscon or vocms059.
+Keys the loader does not read are rejected. The error names the key. `plan` and `submit` are required sections. `payload`, `auth`, and `prepare` are optional. Copy [examples/controller.yaml](../examples/controller.yaml) and [examples/matrix.csv](../examples/matrix.csv) into the home under those names.
 
 ## Logging
 
@@ -72,7 +72,7 @@ payload:
 submit:
   prom_path: <textfile directory>/
   snapshot_interval_s: 30
-  condor_pool: vocms4100.cern.ch
+  condor_pool: collector.example.org
   keep_claim_idle_s: 600
   requirements:
     arch: X86_64
@@ -93,11 +93,11 @@ auth:
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `campaign_id` | yes | | Name stamped on every Condor job (`TckestrelCampaign`) and used by `jobs` / `rm`. |
-| `matrix` | yes | | `matrix.csv` in the home. Source×dest rates in Gbps. Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool vocms0206.cern.ch -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. `vocms0206` is factory ads, not `submit.condor_pool`. `0` / blank = no link. |
+| `matrix` | yes | | `matrix.csv` in the home. Source×dest rates in Gbps. Rows are source CMS sites; columns are dest CMS sites (`+DESIRED_Sites`). Dest headers must be currently advertised `GLIDEIN_CMSSite` values: `condor_status -pool <global collector> -any -const 'mytype=="glidefactory"' -af GLIDEIN_CMSSite \| sort \| uniq`. The CMS global collector holds the factory ads. It is not `submit.condor_pool`. `0` / blank = no link. |
 | `site_map` | no | | Path, resolved against the home, from a CMS site to the Rucio RSE when a job list has no `rse` column. |
 | `scitag` | no | | Flow id on each XRootD open, `(expId << 6) \| activityId`, an integer from 65 through 65535. CMS Data Challenge is 196. Written to `job.json` as `scitag` and sent as `scitag.flow`. Omit the key to send none. |
 
-Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector (`vocms0206.cern.ch`), not `submit.condor_pool` (`vocms4100`). Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel run` reads those sources from the Rucio database and writes one LFN list per job. It stamps those LFNs with pinned `root://` PFNs and hands each job its own list.
+Dest columns are advertised glidein sites (`GLIDEIN_CMSSite` on `glidefactory` ads). Query the CMS global collector, not `submit.condor_pool`. Source rows are Rucio disk sites (`site_map`). T3s and `T2_CH_CERN_{HLT,P2,P5}` advertise but are not WAN dests. `tckestrel run` reads those sources from the Rucio database and writes one LFN list per job. It stamps those LFNs with pinned `root://` PFNs and hands each job its own list.
 
 ## `prepare`
 
@@ -206,7 +206,7 @@ Changing `duration_s` changes every paced list. A rate change or a duration chan
 
 ## `submit`
 
-Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool and schedd for its condor query. `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not set `condor_schedd: vocms4100.cern.ch`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
+Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool and schedd for its condor query. `condor_pool` is a collector (`condor_submit -pool`). It is not a schedd. Do not put the collector in `condor_schedd`. Matchmaking lives under `submit.requirements` so `condor_submit` does not copy the submit-host Arch (aarch64 on Fedora ARM).
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
@@ -215,7 +215,7 @@ Used by `tckestrel run` and `tckestrel jobs`. `run --test` uses the same pool an
 | `snapshot_interval_s` | no | `30` | How often xrdhover snapshots (`metrics.interval`) and puts the `.prom` file. The loop writes its own `.prom` files at the end of each pass, then sleeps 60 seconds. |
 | `condor_pool` | no | unset (local schedd) | Collector host for `-pool`. |
 | `condor_schedd` | no | unset | Schedd name. Submit, query, and remove use `-name`. |
-| `spool` | no | `false` | `condor_submit -spool`. Set it when the job directory is on another machine. The schedd cannot read that disk. On vocms059 the directory is `/home/grid/rchauhan` and this stays false. Requires `condor_schedd`. |
+| `spool` | no | `false` | `condor_submit -spool`. Set it when the job directory is on another machine. The schedd cannot read that disk. On the schedd host this stays false. Requires `condor_schedd`. |
 | `keep_claim_idle_s` | no | `600` | Seconds the schedd holds the slot after exit for a matching follow-on. `0` disables. CMS pilots may still die after one job. |
 | `requirements` | no | defaults below | Mapping of matchmaking pins. |
 
@@ -260,7 +260,7 @@ Submit fails when `X509_USER_PROXY` is not a file after that lookup, even when C
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `accounting_group` | no | unset | Condor accounting group. A name with no dot is submitted as `accounting_group = <name>` together with `accounting_group_user`. `condor_submit` then sets `AccountingGroup` to `<name>.<user>`, so `highprio` with user `rchauhan` runs in the `highprio` group. Pinning `+AccountingGroup` to the bare name leaves the submitter `highprio@cms` in accounting group `<none>`. A name that already contains a dot is submitted unchanged, and `accounting_group_user` must be omitted. |
+| `accounting_group` | no | unset | Condor accounting group. A name with no dot is submitted as `accounting_group = <name>` together with `accounting_group_user`. `condor_submit` then sets `AccountingGroup` to `<name>.<user>`, so `highprio` with user `alice` runs in the `highprio` group. Pinning `+AccountingGroup` to the bare name leaves the submitter `highprio@cms` in accounting group `<none>`. A name that already contains a dot is submitted unchanged, and `accounting_group_user` must be omitted. |
 | `accounting_group_user` | yes, when `accounting_group` has no dot | unset | Condor `accounting_group_user`. Written next to a group name that has no dot. `condor_submit` composes `AccountingGroup` as `<accounting_group>.<accounting_group_user>`. |
 | `proxy` | no | omitted | Mapping for xrdhover storage-proxy TTL. The proxy **file** is always `X509_USER_PROXY`. |
 | `proxy.min_ttl_s` | yes, if `proxy:` is set | | Time the storage proxy must still be good for when a job is submitted. Without `proxy:` it is `duration_s + 1800 + 300` s. Must be ≥ `duration_s + 1800 + 300` s. The extra 1800 s is the longest duration jitter. |

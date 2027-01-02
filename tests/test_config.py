@@ -30,7 +30,7 @@ def test_load_fixture_config(fixtures_dir: Path) -> None:
     assert config.auth.accounting_group is None
     assert config.auth.proxy is None
     assert config.submit.snapshot_interval_s == 30
-    assert config.submit.prom_path == "/home/grid/rchauhan/prom/"
+    assert config.submit.prom_path == "/data/prom/"
     assert config.submit.backend == "condor"
 
 
@@ -150,12 +150,12 @@ def test_load_accounting_group_user(tmp_path: Path, fixtures_dir: Path) -> None:
         matrix=fixtures_dir / "matrix.csv",
         auth={
             "accounting_group": "highprio",
-            "accounting_group_user": "rchauhan",
+            "accounting_group_user": "operator",
         },
     )
     config = load_config(yaml_path)
     assert config.auth.accounting_group == "highprio"
-    assert config.auth.accounting_group_user == "rchauhan"
+    assert config.auth.accounting_group_user == "operator"
 
 
 def test_load_submit_arch(tmp_path: Path, fixtures_dir: Path) -> None:
@@ -246,7 +246,7 @@ def test_spool_defaults_off(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        submit={"condor_schedd": "crab3@vocms059.cern.ch"},
+        submit={"condor_schedd": "schedd@submit.example.org"},
     )
     assert load_config(path).submit.spool is False
 
@@ -255,7 +255,7 @@ def test_spool_copies_a_remote_initialdir(tmp_path: Path, fixtures_dir: Path) ->
     path = dump_controller(
         tmp_path / "controller.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        submit={"condor_schedd": "crab3@vocms059.cern.ch", "spool": True},
+        submit={"condor_schedd": "schedd@submit.example.org", "spool": True},
     )
     assert load_config(path).submit.spool is True
 
@@ -274,7 +274,7 @@ def test_spool_must_be_a_bool(tmp_path: Path, fixtures_dir: Path) -> None:
     path = dump_controller(
         tmp_path / "bad.yaml",
         matrix=fixtures_dir / "matrix.csv",
-        submit={"condor_schedd": "crab3@vocms059.cern.ch", "spool": "yes"},
+        submit={"condor_schedd": "schedd@submit.example.org", "spool": "yes"},
     )
     with pytest.raises(ConfigError, match="submit.spool must be true or false"):
         load_config(path)

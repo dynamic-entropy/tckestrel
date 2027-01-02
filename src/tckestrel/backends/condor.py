@@ -85,11 +85,10 @@ def condor_argv(
 ) -> list[str]:
     """Build a site Condor command.
 
-    ``schedd`` selects ``crab3@vocms059`` with ``-name``. ``-remote`` is
+    ``schedd`` selects ``name@host`` with ``-name``. ``-remote`` is
     ``-name`` plus ``-spool``, so submit never uses it. ``spool`` copies the
-    job directory when the schedd cannot read a laptop initialdir. On
-    vocms059 the directory is already ``/home/grid/rchauhan`` and ``spool``
-    stays false.
+    job directory when the schedd cannot read a laptop initialdir. On the
+    schedd host ``spool`` stays false.
     """
     cmd = [tool]
     if pool:

@@ -556,11 +556,11 @@ def test_bare_accounting_group_sets_group_user(tmp_path: Path) -> None:
         job_id="1",
         rate_gbps=0.1,
         accounting_group="highprio",
-        accounting_group_user="rchauhan",
+        accounting_group_user="operator",
     )
     items = _header(spec, tmp_path / "rows")
     assert items["accounting_group"] == "highprio"
-    assert items["accounting_group_user"] == "rchauhan"
+    assert items["accounting_group_user"] == "operator"
     assert "+AccountingGroup" not in items
 
 
@@ -585,20 +585,20 @@ def test_batch_header_uses_spec_arch(tmp_path: Path) -> None:
 
 def test_condor_argv_remote_pool() -> None:
     assert condor_argv(
-        "condor_submit", "job.sub", pool="vocms4100.cern.ch"
-    ) == ["condor_submit", "-pool", "vocms4100.cern.ch", "job.sub"]
+        "condor_submit", "job.sub", pool="collector.example.org"
+    ) == ["condor_submit", "-pool", "collector.example.org", "job.sub"]
     assert condor_argv(
-        "condor_q", "-af", "JobStatus", pool="vocms4100.cern.ch"
-    ) == ["condor_q", "-pool", "vocms4100.cern.ch", "-af", "JobStatus"]
+        "condor_q", "-af", "JobStatus", pool="collector.example.org"
+    ) == ["condor_q", "-pool", "collector.example.org", "-af", "JobStatus"]
     assert condor_argv(
         "condor_submit",
         "job.sub",
-        pool="vocms4100.cern.ch",
+        pool="collector.example.org",
         schedd="schedd.cern.ch",
     ) == [
         "condor_submit",
         "-pool",
-        "vocms4100.cern.ch",
+        "collector.example.org",
         "-name",
         "schedd.cern.ch",
         "job.sub",
@@ -606,13 +606,13 @@ def test_condor_argv_remote_pool() -> None:
     assert condor_argv(
         "condor_submit",
         "job.sub",
-        pool="vocms4100.cern.ch",
+        pool="collector.example.org",
         schedd="schedd.cern.ch",
         spool=True,
     ) == [
         "condor_submit",
         "-pool",
-        "vocms4100.cern.ch",
+        "collector.example.org",
         "-name",
         "schedd.cern.ch",
         "-spool",
@@ -708,14 +708,14 @@ def test_job_from_q_fields_resource_and_hold_reason() -> None:
             "undefined",
             "slot1@wn-a.example",
             "slot1@wn-old.example",
-            "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1",
+            "/data/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1",
             "undefined",
         ]
     )
     assert job is not None
     assert job.status == "Running"
     assert job.remote_host == "slot1@wn-a.example"
-    assert job.iwd == "/home/grid/rchauhan/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1"
+    assert job.iwd == "/data/T0-T1/run/jobs/T2_CH_CERN__T2_ES_CIEMAT/0/1"
     assert job.glidein_site == "T2_ES_CIEMAT"
     assert job.memory_usage_mb == 412
     assert job.resident_set_kb == 400000
@@ -1502,7 +1502,7 @@ def test_submit_logs_pool_and_name(
         return CompletedProcess(cmd, 0, "1 job(s) submitted to cluster 10.\n", "")
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     spec = JobSpec(
         executable=job / "run_xrdhover.sh",
         job_dir=job,
@@ -1518,7 +1518,7 @@ def test_submit_logs_pool_and_name(
     with caplog.at_level(logging.INFO, logger="tckestrel.backends.condor"):
         assert condor.submit_many([spec])[0].id == "10.0"
     assert (
-        "condor_submit -pool vocms4100.cern.ch -name crab3@vocms059.cern.ch "
+        "condor_submit -pool collector.example.org -name schedd@submit.example.org "
         + shlex.quote(str(sub))
     ) in caplog.text
 
@@ -1545,13 +1545,13 @@ def test_live_remove_of_an_empty_queue_returns_zero(
         )
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     with caplog.at_level(logging.INFO, logger="tckestrel.backends.condor"):
         assert condor.remove("cern-fnal") == 0
     assert [cmd[0] for cmd in calls] == ["condor_rm", "condor_q"]
     assert 'TckestrelCampaign == "cern-fnal"' in calls[1]
     assert (
-        "condor_rm -pool vocms4100.cern.ch -name crab3@vocms059.cern.ch "
+        "condor_rm -pool collector.example.org -name schedd@submit.example.org "
         "-constraint"
     ) in caplog.text
     assert 'TckestrelCampaign == "cern-fnal"' in caplog.text
@@ -1575,7 +1575,7 @@ def test_live_remove_still_raises_when_the_diagnostic_leaves_a_job(
         )
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     with pytest.raises(CondorError, match="Couldn't find/remove all jobs"):
         condor.remove("cern-fnal")
 
@@ -1598,7 +1598,7 @@ def test_live_remove_still_raises_when_the_confirmation_query_fails(
         )
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     with pytest.raises(CondorError, match="condor_q failed"):
         condor.remove("cern-fnal")
 
@@ -1620,7 +1620,7 @@ def test_live_remove_with_a_marked_line_stays_an_error(monkeypatch: pytest.Monke
         )
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     with pytest.raises(CondorError, match="Couldn't find/remove all jobs"):
         condor.remove("cern-fnal")
     assert calls == ["condor_rm"]
@@ -1670,7 +1670,7 @@ def test_submit_many_assigns_procs_in_row_order(
         )
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     results = condor.submit_many(_pair(tmp_path))
     assert [item.id for item in results] == ["10.0", "10.1"]
     assert calls[0][0] == "condor_submit"
@@ -1729,6 +1729,6 @@ def test_live_remove_still_raises_on_a_real_failure(monkeypatch: pytest.MonkeyPa
         return CompletedProcess(cmd, 1, "", "Can't find address of schedd")
 
     monkeypatch.setattr("tckestrel.backends.condor._run_condor", fake)
-    condor = LiveCondor(pool="vocms4100.cern.ch", schedd="crab3@vocms059.cern.ch")
+    condor = LiveCondor(pool="collector.example.org", schedd="schedd@submit.example.org")
     with pytest.raises(CondorError, match="Can't find address of schedd"):
         condor.remove("cern-fnal")

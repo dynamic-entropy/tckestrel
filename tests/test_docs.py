@@ -1,6 +1,7 @@
-"""The published pages: samples load, links resolve, no personal paths."""
+"""The published pages: samples load, links resolve, no accounts or hosts."""
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -50,11 +51,9 @@ def test_configuration_sample_loads(home) -> None:
     assert main(["run", "--dry-run"]) == 0
 
 
-def test_example_campaign_loads_and_names_no_account(home) -> None:
+def test_example_campaign_loads(home) -> None:
     for name in ("controller.yaml", "matrix.csv"):
         text = Path("examples", name).read_text(encoding="utf-8")
-        for personal in ("rchauhan", "/home/grid", "vocms"):
-            assert personal not in text
         (home / name).write_text(text, encoding="utf-8")
     assert main(["run", "--dry-run"]) == 0
 
@@ -79,11 +78,14 @@ def test_relative_links_resolve(page) -> None:
             assert anchor in slugs, link
 
 
-def test_install_pages_name_no_account() -> None:
-    for page in (README, OPERATIONS):
-        text = page.read_text(encoding="utf-8")
-        for personal in ("rchauhan", "/home/grid", "vocms"):
-            assert personal not in text
+def test_tracked_files_name_no_account_or_host() -> None:
+    # Joined here, so that this file passes its own check.
+    words = ("rcha" + "uhan", "/home" + "/grid", "vo" + "cms", "cms" + "con")
+    command = ["git", "grep", "-nIiF"]
+    for word in words:
+        command += ["-e", word]
+    found = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert found.returncode == 1, found.stdout + found.stderr
 
 
 def test_operations_covers_running_and_stopping() -> None:
