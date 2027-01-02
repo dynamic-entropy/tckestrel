@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 
 CAPTIONS = {
-    "architecture": "Blue marks TCKestrel and orange marks XrdHover. The thick arrow is the data path, which bypasses the submit host.",
+    "architecture": "Slate marks TCKestrel and rufous marks XrdHover. The thick arrow is the data path, which bypasses the submit host.",
     "breaker": "State is tracked per link; a stopped link does not affect the others.",
 }
 
@@ -42,7 +42,7 @@ def timescales():
                    f'<circle class="{owner}" cx="{x(s):.1f}" cy="{y}" r="6"/>'
                    f'<text x="{x(s) + 13:.1f}" y="{y + 4}">{text}</text>')
     return figure("".join(out) + "</svg>",
-                  "Log scale. Orange: within one XrdHover job. Blue: fleet and monitoring.")
+                  "Log scale. Rufous: within one XrdHover job. Slate: fleet and monitoring.")
 
 
 def figure(svg, caption):
