@@ -1,6 +1,6 @@
-// A simplified model of one xrdhover job: a token bucket in front of reads that
+// A simplified model of one XrdHover job: a token bucket in front of reads that
 // share one network path. The refill, opening credit, cap and session limit are
-// xrdhover's. The path is idealised, with no latency, timeouts or failed reads.
+// XrdHover's. The path is idealised, with no latency, timeouts or failed reads.
 globalThis.Bucket = {
   READ: 16 * 1024 * 1024,
   CAP_S: 20,

@@ -1,4 +1,4 @@
-// The arithmetic of tckestrel's planner (src/tckestrel/plan.py, config.py).
+// The arithmetic of TCKestrel's planner (src/tckestrel/plan.py, config.py).
 // check.js compares it with answers recorded from the Python code.
 globalThis.Plan = {
   BASE_S: 8000,

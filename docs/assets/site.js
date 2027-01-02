@@ -112,7 +112,7 @@
         el("span", {}, el("b", {}, num(links)), " links"),
         el("span", {}, el("b", {}, num(rate)), " Gbps planned"),
         rejected
-          ? el("span", { class: "bad" }, el("b", {}, num(rejected)), " links don’t divide into whole jobs, so tckestrel rejects this plan")
+          ? el("span", { class: "bad" }, el("b", {}, num(rejected)), " links don’t divide into whole jobs, so TCKestrel rejects this plan")
           : el("span", {}, el("b", {}, num(jobs)), " jobs at once"));
       show();
     }
@@ -133,7 +133,7 @@
       ];
       if (!count) {
         detail.replaceChildren(...head, el("p", { class: "bad" },
-          `${gbps(rate)} isn’t a whole number of ${gbps(jobRate)} jobs. tckestrel refuses it before anything reaches the queue.`));
+          `${gbps(rate)} isn’t a whole number of ${gbps(jobRate)} jobs. TCKestrel refuses it before anything reaches the queue.`));
         return;
       }
       const last = Plan.wall(count - 1, count);

@@ -1,4 +1,4 @@
-site_name: tckestrel + xrdhover
+site_name: TCKestrel + XrdHover
 site_description: Hold a planned matrix of XRootD traffic between grid sites
 site_url: https://dynamic-entropy.github.io/tckestrel/
 use_directory_urls: false
@@ -41,7 +41,7 @@ nav:
     - Failures and recovery: failures.md
     - Design decisions: decisions.md
   - Use it:
-    - Run xrdhover: xrdhover.md
+    - Run XrdHover: xrdhover.md
     - Run a campaign: campaign.md
     - HTCondor: htcondor.md
     - Monitoring: monitoring.md

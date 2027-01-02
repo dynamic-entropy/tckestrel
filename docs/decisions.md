@@ -50,15 +50,15 @@ Each choice below solved one problem and accepted another. The costs are listed 
 
 **Why.** Operators can use an editor and `diff`. There’s no extra service to run on the submit host. Jobs need no inbound or direct connection to the monitoring system.
 
-**Cost.** Files can be read while half written, so tckestrel waits until it sees the same bytes twice. An edit takes effect one pass later.
+**Cost.** Files can be read while half written, so TCKestrel waits until it sees the same bytes twice. An edit takes effect one pass later.
 
 ## Keep scheduling in HTCondor
 
-**Choice.** tckestrel submits and removes jobs. HTCondor chooses the machine.
+**Choice.** TCKestrel submits and removes jobs. HTCondor chooses the machine.
 
 **Why.** Site access, fair share, credentials and file transfer are solved there already.
 
-**Cost.** tckestrel can’t promise when a job starts. A planned link may stay partly idle for as long as the site is busy.
+**Cost.** TCKestrel can’t promise when a job starts. A planned link may stay partly idle for as long as the site is busy.
 
 ## Where the design stops
 

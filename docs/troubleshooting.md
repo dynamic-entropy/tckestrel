@@ -32,4 +32,4 @@ Start with `tckestrel status`. It shows whether the last pass worked, whether yo
 
 ## Still stuck?
 
-Open an issue for [tckestrel](https://github.com/dynamic-entropy/tckestrel/issues) or [xrdhover](https://github.com/dynamic-entropy/xrdhover/issues). Include the log line with the `reason` and the versions of both. Remove host names, user names and proxy details first.
+Open an issue for [TCKestrel](https://github.com/dynamic-entropy/tckestrel/issues) or [XrdHover](https://github.com/dynamic-entropy/xrdhover/issues). Include the log line with the `reason` and the versions of both. Remove host names, user names and proxy details first.

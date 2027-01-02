@@ -1,10 +1,10 @@
 # Rate control
 
-Each xrdhover process holds its own rate with a token bucket. Credit flows in at the target rate. Every read spends credit before it starts, and waits if there isn’t enough.
+Each XrdHover process holds its own rate with a token bucket. Credit flows in at the target rate. Every read spends credit before it starts, and waits if there isn’t enough.
 
 <div class="live" id="bucket" data-live="bucket">Loading the simulator…</div>
 
-This is a simplified simulation of one job. It uses xrdhover’s credit rules with 16 MiB reads. The path is idealised, with no latency, timeouts or failed reads.
+This is a simplified simulation of one job. It uses XrdHover’s credit rules with 16 MiB reads. The path is idealised, with no latency, timeouts or failed reads.
 
 **Try these:**
 
@@ -43,7 +43,7 @@ The fleet could have been built as one loop that adds jobs until throughput matc
 - **The cause is usually elsewhere.** When a source is overloaded, more readers make it worse.
 - **The gap is the result.** A data challenge exists to show which links fall short. A controller that hides the shortfall removes the finding.
 
-So idle jobs count toward the plan, and measured throughput never changes how many jobs a link should have. tckestrel does use measurements as a brake. If errors rise and most reporting jobs on a link are failing, it holds back refills.
+So idle jobs count toward the plan, and measured throughput never changes how many jobs a link should have. TCKestrel does use measurements as a brake. If errors rise and most reporting jobs on a link are failing, it holds back refills.
 
 ??? info "In the code"
 

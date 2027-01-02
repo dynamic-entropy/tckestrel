@@ -1,11 +1,11 @@
-"""Record what the real tckestrel control loop does in each failure scenario.
+"""Record what the real TCKestrel control loop does in each failure scenario.
 
     python traces.py --tckestrel ../tckestrel            # rewrite docs/data
     python traces.py --tckestrel ../tckestrel --check    # fail when it differs
 
 ``run_tick`` and ``LiveConfig`` are imported from the checkout. Only the
 scheduler is simulated: ``Schedd`` below keeps a list of jobs and decides which
-ones start, finish, or fail. The log lines and decisions are tckestrel's own.
+ones start, finish, or fail. The log lines and decisions are TCKestrel's own.
 """
 
 from __future__ import annotations

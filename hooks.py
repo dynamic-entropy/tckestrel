@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 
 CAPTIONS = {
-    "architecture": "Blue marks tckestrel and orange marks xrdhover. The thick line carries the file data. The submit host never touches it.",
+    "architecture": "Blue marks TCKestrel and orange marks XrdHover. The thick line carries the file data. The submit host never touches it.",
     "breaker": "Each link has its own state. The rest of the campaign keeps running while one link is stopped.",
 }
 

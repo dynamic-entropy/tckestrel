@@ -1,6 +1,6 @@
-# Run xrdhover
+# Run XrdHover
 
-xrdhover reads files over `root://` at a steady rate and reports what it achieved. You can use it alone to test one path. It needs Linux and the XRootD 6 client library.
+XrdHover reads files over `root://` at a steady rate and reports what it achieved. You can use it alone to test one path. It needs Linux and the XRootD 6 client library.
 
 ## Install
 
@@ -83,7 +83,7 @@ xrdhover run job.json
 
 ## Exit codes
 
-tckestrel relies on these to tell a bad setup from a bad source.
+TCKestrel relies on these to tell a bad setup from a bad source.
 
 | Code | Meaning |
 | --- | --- |

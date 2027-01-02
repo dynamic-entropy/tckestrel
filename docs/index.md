@@ -6,7 +6,7 @@ hide: [navigation, toc]
 
 # Hold planned traffic between sites you don’t control.
 
-tckestrel and xrdhover generate steady XRootD reads for CMS and WLCG data challenges. You write down how fast each site should read from every other site. They keep that plan running for hours, through crashes, slow storage and broken workers.
+TCKestrel and XrdHover generate steady XRootD reads for CMS and WLCG data challenges. You write down how fast each site should read from every other site. They keep that plan running for hours, through crashes, slow storage and broken workers.
 
 [Explore the architecture](architecture.md){ .md-button .md-button--primary }
 [Break something](failures.md){ .md-button }
@@ -27,21 +27,23 @@ This is the [example matrix](https://github.com/dynamic-entropy/tckestrel/blob/7
 <div class="pair" markdown>
 <div markdown>
 
-### tckestrel holds the number of jobs
+### TCKestrel holds the number of jobs
 
 It runs beside the HTCondor queue. Every minute it compares the plan with the jobs that exist, then adds or removes the difference.
 
 </div>
 <div markdown>
 
-### xrdhover holds the rate of one job
+### XrdHover holds the rate of one job
 
 It runs at the destination site and reads from the source site. A token bucket decides when each read may start.
 
 </div>
 </div>
 
-When a link runs slow, tckestrel **doesn’t add jobs**. The gap shows up in the metrics, and the job count stays at the plan. More jobs would push harder on a struggling source and overshoot once it recovers. This split explains most of the design.
+When a link runs slow, TCKestrel **doesn’t add jobs**. The gap shows up in the metrics, and the job count stays at the plan. More jobs would push harder on a struggling source and overshoot once it recovers. This split explains most of the design.
+
+**About the names:** TC stands for ThroughputController, and Xrd for XRootD.
 
 ## Where to go next
 

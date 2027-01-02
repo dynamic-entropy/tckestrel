@@ -1,6 +1,6 @@
 # Architecture
 
-tckestrel decides what should run. xrdhover does the reading. HTCondor and Rucio stay in charge of what they already do well.
+TCKestrel decides what should run. XrdHover does the reading. HTCondor and Rucio stay in charge of what they already do well.
 
 [[diagram architecture]]
 
@@ -8,13 +8,13 @@ tckestrel decides what should run. xrdhover does the reading. HTCondor and Rucio
 
 Take a cell that says Fermilab should read from CERN at 10 Gbps, using 0.1 Gbps jobs.
 
-1. **Plan.** tckestrel works out that the link needs 100 jobs, in slots numbered 0 to 99.
+1. **Plan.** TCKestrel works out that the link needs 100 jobs, in slots numbered 0 to 99.
 2. **Find files.** It asks the Rucio database for files with an available replica on CERN disk, and writes one list per slot.
 3. **Pin the source.** Each file name becomes a full path on CERN’s own storage endpoint. Global redirectors are refused, because they could quietly serve the file from somewhere else.
 4. **Pin the destination.** Jobs go to HTCondor with a requirement that only Fermilab slots can match.
-5. **Read.** xrdhover starts on a worker at Fermilab and reads from CERN at 0.1 Gbps. The data is discarded on arrival.
+5. **Read.** XrdHover starts on a worker at Fermilab and reads from CERN at 0.1 Gbps. The data is discarded on arrival.
 6. **Report.** Every 30 seconds the job sends a small metrics file back to the submit host through HTCondor.
-7. **Compare.** On its next pass tckestrel counts the jobs again. Slot 42 finished? It submits slot 42.
+7. **Compare.** On its next pass TCKestrel counts the jobs again. Slot 42 finished? It submits slot 42.
 
 With both ends pinned, a job that runs produces traffic on the link you asked for. That makes the result of a challenge possible to interpret.
 
@@ -23,13 +23,13 @@ With both ends pinned, a job that runs produces traffic on the link you asked fo
 | State | Owner | If it’s lost |
 | --- | --- | --- |
 | Which jobs exist | HTCondor queue | The jobs are gone too. The next pass submits them again. |
-| The plan in force | Read-only version on the submit host | tckestrel adopts the operator’s files again. |
-| Retry timers and stopped links | tckestrel’s state file | Waits start over. Jobs aren’t duplicated. |
+| The plan in force | Read-only version on the submit host | TCKestrel adopts the operator’s files again. |
+| Retry timers and stopped links | TCKestrel’s state file | Waits start over. Jobs aren’t duplicated. |
 | Which files exist, and where | Rucio | Jobs keep the lists they have. New lists wait. |
-| Rate and credit | Each xrdhover process | That job’s slot is refilled. |
+| Rate and credit | Each XrdHover process | That job’s slot is refilled. |
 | Metrics | One file per job | The job writes a new one within about 30 seconds. |
 
-The queue is the only record of what’s running. tckestrel’s own file holds policy, such as how long to wait, and never a list of jobs. Two records of the same fact would eventually disagree.
+The queue is the only record of what’s running. TCKestrel’s own file holds policy, such as how long to wait, and never a list of jobs. Two records of the same fact would eventually disagree.
 
 ## Names do the coordination
 

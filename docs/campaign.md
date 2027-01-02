@@ -61,7 +61,7 @@ Change a rate in `matrix.csv` while it runs. `uv run python tests/fake_schedd.py
 - A grid proxy that outlives the longest job. `X509_USER_PROXY` names the file.
 - A directory that node_exporter reads, for [metrics](monitoring.md)
 
-tckestrel downloads the xrdhover version named in `payload.xrdhover_version`, so you don’t need to install it on the workers.
+TCKestrel downloads the XrdHover version named in `payload.xrdhover_version`, so you don’t need to install it on the workers.
 
 Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/7d528fb/examples/matrix.csv) into your campaign directory and edit both. The example is filled in for one specific CMS host. Replace the metrics path, pool, scheduler name and accounting settings with your own.
 

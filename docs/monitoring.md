@@ -2,10 +2,10 @@
 
 Jobs run behind other sites’ firewalls, so Prometheus can’t reach them. Each job sends its metrics home instead.
 
-1. Every 30 seconds xrdhover writes its counters to a small text file.
+1. Every 30 seconds XrdHover writes its counters to a small text file.
 2. HTCondor’s `condor_chirp` copies the file to the submit host, over the connection the job already has.
 3. node_exporter serves every file in that directory, and Prometheus scrapes it.
-4. tckestrel reads the same files directly. It doesn’t depend on Prometheus.
+4. TCKestrel reads the same files directly. It doesn’t depend on Prometheus.
 
 A failed upload can’t hold up the reads. Snapshots have their own thread, and each upload is stopped after 10 seconds.
 

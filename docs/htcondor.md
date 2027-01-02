@@ -1,6 +1,6 @@
 # HTCondor integration
 
-tckestrel uses the standard `condor_submit`, `condor_q` and `condor_rm` tools. HTCondor matches jobs to machines, moves files and carries the metrics home.
+TCKestrel uses the standard `condor_submit`, `condor_q` and `condor_rm` tools. HTCondor matches jobs to machines, moves files and carries the metrics home.
 
 ## Landing at the right site
 
@@ -22,7 +22,7 @@ Every submit gets a new working directory. A replacement never overwrites the lo
 
 ## Keeping failed jobs visible
 
-A finished job normally leaves the queue at once and takes its exit code with it. tckestrel asks HTCondor to keep some of them for 15 minutes:
+A finished job normally leaves the queue at once and takes its exit code with it. TCKestrel asks HTCondor to keep some of them for 15 minutes:
 
 ```text
 leave_in_queue = JobStatus == 4
@@ -39,14 +39,14 @@ Grid workers don’t have the XRootD 6 library, and you can’t install it there
 | Part | Requirement |
 | --- | --- |
 | Worker environment | EL9, requested with `REQUIRED_OS` |
-| xrdhover binary | Built on EL9 and sent with the job |
+| XrdHover binary | Built on EL9 and sent with the job |
 | XRootD 6 library | Taken from a CMS software release on CVMFS |
 
 A small wrapper script finds the release that fits the worker. It takes **only the library path** from that release. Loading the full environment would also replace Python, which breaks the HTCondor tool that sends metrics.
 
 ## Two sets of credentials
 
-HTCondor credentials let tckestrel manage jobs. The grid proxy lets xrdhover read from storage. They’re separate, and they fail differently. Without the first, nothing is submitted. With an expired proxy, jobs start and then exit with code 2.
+HTCondor credentials let TCKestrel manage jobs. The grid proxy lets XrdHover read from storage. They’re separate, and they fail differently. Without the first, nothing is submitted. With an expired proxy, jobs start and then exit with code 2.
 
 ??? info "In the code"
 

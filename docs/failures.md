@@ -7,7 +7,7 @@ Choose a fault and step through it. Each screen is one pass of the control loop,
 
 <div class="live" id="faults" data-live="faults">Loading the scenarios…</div>
 
-The decisions and log lines come from tckestrel’s own code, run against a simulated queue. [How they’re recorded](testing.md#scenarios)
+The decisions and log lines come from TCKestrel’s own code, run against a simulated queue. [How they’re recorded](testing.md#scenarios)
 
 [[transcript]]
 
@@ -25,9 +25,9 @@ There’s no separate recovery mode. A restarted controller does what it does ev
 
 ## Unknown is a real outcome
 
-A command that times out may or may not have worked. tckestrel treats that as a third outcome, next to success and failure. It records nothing, ends the pass, and lets the next look at the queue settle the question.
+A command that times out may or may not have worked. TCKestrel treats that as a third outcome, next to success and failure. It records nothing, ends the pass, and lets the next look at the queue settle the question.
 
-An error on one link is different. tckestrel notes it and carries on with the other links. The pass still counts as failed in the metrics, so someone can be alerted.
+An error on one link is different. TCKestrel notes it and carries on with the other links. The pass still counts as failed in the metrics, so someone can be alerted.
 
 ## Is it the worker, the files or the link?
 
