@@ -4,10 +4,10 @@ XrdHover is an XRootD load generator. It takes a list of files and a target rate
 
 ## Installation
 
-These pages describe version 0.7.1. On an EL9 machine with `xrootd-client` 6 installed:
+These pages describe version 0.7.2. On an EL9 machine with `xrootd-client` 6 installed:
 
 ```sh
-curl -fsSL https://github.com/dynamic-entropy/xrdhover/releases/latest/download/install.sh | sudo VERSION=0.7.1 bash
+curl -fsSL https://github.com/dynamic-entropy/xrdhover/releases/latest/download/install.sh | sudo VERSION=0.7.2 bash
 xrdhover version
 ```
 
@@ -98,4 +98,4 @@ TCKestrel uses the exit code to distinguish setup failures from an unreadable so
 | 2 | Bad configuration, credentials or file list |
 | 3 | Nothing could be read for 10 minutes |
 
-[Running a campaign](campaign.md) covers the same workload at fleet scale.
+The [workload reference](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/docs/workload.md) lists every field and metric. [Running a campaign](campaign.md) covers the same workload at fleet scale.

@@ -54,8 +54,8 @@ This is a circuit breaker with a half-open state. Three probe jobs bound the cos
 
 ## Source references
 
-- Link stop threshold: [`_setup_is_broken`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L717)
-- Probing and resumption: [`setup_stop`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L685)
-- Index suspension: [`waiting_indexes`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L642)
-- Per-link error isolation: [`_LinkErrors`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/run.py#L166)
-- Configuration adoption: [`poll`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/desired.py#L216)
+- Link stop threshold: [`_setup_is_broken`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/controller.py#L717)
+- Probing and resumption: [`setup_stop`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/controller.py#L685)
+- Index suspension: [`waiting_indexes`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/controller.py#L642)
+- Per-link error isolation: [`_LinkErrors`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/run.py#L166)
+- Configuration adoption: [`poll`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/desired.py#L216)

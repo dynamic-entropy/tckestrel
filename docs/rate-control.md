@@ -47,7 +47,7 @@ Idle jobs therefore count toward `n_target`. Job metrics can only inhibit submis
 
 ## Source references
 
-- Token bucket: [`TokenBucket::TryAcquire`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/token_bucket.cc#L26)
-- Bucket capacity: [`ComputeBucketCapacity`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/run_config.cc#L34)
-- Failure backoff: [`ReadBackoff::OnFail`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/read_backoff.cc#L17)
-- Refill inhibition on errors: [`link_failing`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L460)
+- Token bucket: [`TokenBucket::TryAcquire`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/src/token_bucket.cc#L26)
+- Bucket capacity: [`ComputeBucketCapacity`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/src/run_config.cc#L34)
+- Failure backoff: [`ReadBackoff::OnFail`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/src/read_backoff.cc#L17)
+- Refill inhibition on errors: [`link_failing`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/controller.py#L460)

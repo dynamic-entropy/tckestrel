@@ -50,6 +50,6 @@ HTCondor credentials authorise TCKestrel to submit and remove jobs; an X.509 gri
 
 ## Source references
 
-- Submit description: [`_batch_header`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/jdl.py#L152)
-- Worker wrapper: [`run_xrdhover.sh`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/run_xrdhover.sh#L1)
-- Command timeouts: [`_TIMEOUT_S`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/backends/condor.py#L26)
+- Submit description: [`_batch_header`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/jdl.py#L152)
+- Worker wrapper: [`run_xrdhover.sh`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/run_xrdhover.sh#L1)
+- Command timeouts: [`_TIMEOUT_S`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/backends/condor.py#L26)

@@ -44,8 +44,8 @@ A terminated job’s metrics file remains until a later pass deletes it, and its
 
 | Dashboard | Content |
 | --- | --- |
-| [Links](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/dashboards/xrdhover-dc27.json) | Achieved and target throughput, errors and latency per link |
-| [Jobs](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/dashboards/xrdhover-dc27-per-job.json) | Per-job series for locating outliers |
-| [Controller](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/dashboards/tckestrel-dc27.json) | Queue state, control decisions and resource use |
+| [Links](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/dashboards/xrdhover-dc27.json) | Achieved and target throughput, errors and latency per link |
+| [Jobs](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/dashboards/xrdhover-dc27-per-job.json) | Per-job series for locating outliers |
+| [Controller](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/dashboards/tckestrel-dc27.json) | Queue state, control decisions and resource use |
 
-Import the JSON into Grafana and set the `job` variable to the name of your Prometheus scrape job. The [monitoring notes](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/docs/monitoring.md) cover permissions and file layout.
+Import the JSON into Grafana and set the `job` variable to the name of your Prometheus scrape job. The [monitoring notes](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/docs/monitoring.md) cover permissions and file layout.

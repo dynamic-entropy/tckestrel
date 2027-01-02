@@ -75,7 +75,7 @@ To test a live edit, change a rate in `matrix.csv`. `uv run python tests/fake_sc
 
 TCKestrel downloads the XrdHover version named in `payload.xrdhover_version`, and transfers it with each job. Nothing is installed on the workers.
 
-Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/examples/matrix.csv) into the campaign directory. The example targets one specific CMS host, so the metrics path, pool, schedd name and accounting attributes must be replaced.
+Copy the [example controller file](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/examples/controller.yaml) and [matrix](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/examples/matrix.csv) into the campaign directory. Replace the placeholders for the metrics path, pool and schedd, and set the accounting group if the pool uses one.
 
 `--dry-run` prints the plan, and `--test` checks database and queue access. Neither submits jobs.
 
@@ -117,4 +117,4 @@ Terminating the controller leaves its jobs in the queue. To end a campaign and r
 | `submit.snapshot_interval_s` | Metrics interval of each job |
 | `scitag` | Flow identifier sent to the storage server for network flow marking |
 
-The [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/docs/configuration.md) documents every setting.
+The [configuration reference](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/docs/configuration.md) documents every setting, and the [operations page](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/docs/operations.md) covers installation, upgrades and the systemd service.

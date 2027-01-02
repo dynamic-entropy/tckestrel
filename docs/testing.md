@@ -22,7 +22,7 @@ CI starts a container with a two-site HTCondor pool, an XRootD server and the cu
 - a controller restart preserves running jobs, and `state: stopped` removes them
 - repeated setup failures suspend the index
 
-[Test source](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/integration/test_campaign.py) · [CI runs](https://github.com/dynamic-entropy/tckestrel/actions/workflows/test.yml)
+[Test source](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/integration/test_campaign.py) · [CI runs](https://github.com/dynamic-entropy/tckestrel/actions/workflows/test.yml)
 
 ## Coverage gaps
 

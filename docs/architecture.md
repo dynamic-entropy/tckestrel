@@ -48,8 +48,8 @@ The dashboards do depend on synchronised clocks. Each metrics file carries a tim
 
 ## Source references
 
-- Reconciliation pass: [`_one_pass`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/run.py#L492)
-- Decision function (no I/O): [`plan_tick`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L319)
-- Persistent loop state: [`LoopState`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/controller.py#L91)
-- Job ID format: [`scoped_job_id`](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/src/tckestrel/scheduler.py#L44)
-- XrdHover run loop: [`RunEngine`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.1/src/run_command.cc#L78)
+- Reconciliation pass: [`_one_pass`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/run.py#L492)
+- Decision function (no I/O): [`plan_tick`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/controller.py#L319)
+- Persistent loop state: [`LoopState`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/controller.py#L91)
+- Job ID format: [`scoped_job_id`](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/src/tckestrel/scheduler.py#L44)
+- XrdHover run loop: [`RunEngine`](https://github.com/dynamic-entropy/xrdhover/blob/v0.7.2/src/run_command.cc#L78)

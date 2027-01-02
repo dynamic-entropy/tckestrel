@@ -10,7 +10,7 @@ Data challenges need a known load on specific links for hours at a time. Batch j
 
 ## Target throughput matrix
 
-Rows are source sites, columns are destination sites, and cells are target rates in Gbps. Select a cell to see its job count, file volume and run times. The values are those of the [example matrix](https://github.com/dynamic-entropy/tckestrel/blob/3d844a2/examples/matrix.csv); [Workload matrix](matrix.md) documents the conversion.
+Rows are source sites, columns are destination sites, and cells are target rates in Gbps. Select a cell to see its job count, file volume and run times. The values are those of the [example matrix](https://github.com/dynamic-entropy/tckestrel/blob/v0.7.1/examples/matrix.csv); [Workload matrix](matrix.md) documents the conversion.
 
 <div class="live" id="matrix" data-live="matrix">Loading the matrix…</div>
 

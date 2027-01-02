@@ -20,7 +20,7 @@ jobs:
       # The commit that the recorded scenarios and the source links refer to.
       - uses: actions/checkout@v7
         with:
-          ref: 3d844a2be198a6973573a9be0343afc2c8dddc24
+          ref: b231590300d0183109c5230862ba7fea170f41aa  # v0.7.1
           path: .tckestrel
       - uses: actions/setup-python@v7
         with:
